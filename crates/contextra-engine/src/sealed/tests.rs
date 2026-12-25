@@ -312,7 +312,6 @@ fn sealed_cfg(dir: &Path) -> EngineConfig {
     EngineConfig::new(LsmConfig {
         path: dir.to_path_buf(),
         profile: Some(DeploymentProfile::Micro),
-        seal_documents_internal: true,
         ..LsmConfig::default()
     })
     .with_passphrase("test-passphrase".to_string())
