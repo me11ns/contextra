@@ -46,10 +46,21 @@ impl CommitApplier for RecordingVectorApplier {
                 } => {
                     vecs.insert((*tenant, *col, *slot), (*dim, values.clone()));
                 }
+                WalOp::PutSealedVector {
+                    tenant,
+                    col,
+                    slot,
+                    dim,
+                    sealed_bytes,
+                } => {
+                    let values = crate::versiegelt::klar_vektor(sealed_bytes);
+                    vecs.insert((*tenant, *col, *slot), (*dim, values));
+                }
                 WalOp::PutRecord {
                     slot, record_bytes, ..
                 } => {
-                    if let Ok(text) = std::str::from_utf8(record_bytes) {
+                    let record_bytes = crate::versiegelt::klar_record(record_bytes);
+                    if let Ok(text) = std::str::from_utf8(&record_bytes) {
                         for tok in text.split_whitespace() {
                             posts.entry(tok.to_string()).or_default().push((*slot, 1));
                         }
@@ -274,8 +285,8 @@ async fn t_enc_1_encrypted_store_segments_contain_no_plaintext_terms() {
         ..Default::default()
     };
     let applier = Arc::new(RecordingVectorApplier::default());
-    crate::bestand::uebernommen(cfg.clone()).await;
     let store = LsmStorage::open_with_applier(cfg, applier).await.unwrap();
+    assert!(store.is_sealed_since_genesis());
     let name = CollectionName::try_new("enc_seg").unwrap();
     assert!(matches!(
         store
@@ -301,16 +312,16 @@ async fn t_enc_1_encrypted_store_segments_contain_no_plaintext_terms() {
     ));
     let canary = "CANARY_SECRET_TERM_99887766";
     assert!(matches!(
-        store
-            .submit_commit(CommitRequest::SubmitBatch {
-                ops: vec![StagedOp::PutChunk {
-                    tenant: TenantId::SYSTEM,
-                    col: CatalogColId(1),
-                    record_bytes: Bytes::from(canary.as_bytes().to_vec()),
-                    vector: Some((4, vec![1.0, 2.0, 3.0, 4.0])),
-                }],
-            })
-            .await,
+        crate::versiegelt::submit(
+            &store,
+            vec![StagedOp::PutChunk {
+                tenant: TenantId::SYSTEM,
+                col: CatalogColId(1),
+                record_bytes: Bytes::from(canary.as_bytes().to_vec()),
+                vector: Some((4, vec![1.0, 2.0, 3.0, 4.0])),
+            }],
+        )
+        .await,
         CommitOutcome::Committed(_)
     ));
     store.force_flush().await.unwrap();

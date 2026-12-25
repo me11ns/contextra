@@ -438,6 +438,30 @@ async fn orphan_dek_wird_beim_oeffnen_nach_replay_eingesammelt() {
     store.close().await.unwrap();
 }
 
+/// `AP3-7`: Die Sammlung läuft **nach** dem Replay. Ein Commit, der nur im WAL steht (kein
+/// `close`, keine SSTable), behält seinen DEK.
+#[tokio::test]
+async fn orphan_sammlung_sieht_den_wal_only_commit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = LsmStorage::open(config(tmp.path())).await.unwrap();
+    let live = commit_sealed_doc(&store, "live").await;
+    drop(store);
+    assert!(
+        std::fs::read_dir(tmp.path())
+            .unwrap()
+            .all(|e| e.unwrap().path().extension() != Some("sst".as_ref())),
+        "Vorbedingung: der Commit steht nur im WAL"
+    );
+
+    let store = LsmStorage::open(config(tmp.path())).await.unwrap();
+    assert_eq!(store.open_report().orphan_deks_collected, 0);
+    let (rec, vec, src) = open(&store, T, C, "live", all(&live)).await;
+    assert_eq!(rec.unwrap(), record("live"));
+    assert_eq!(vec.unwrap(), vec![1.5, -2.0, 0.25]);
+    assert_eq!(src.unwrap(), source());
+    store.close().await.unwrap();
+}
+
 /// `AP3-7` Fail-Safe: Liegen Dateien in `quarantine/` oder `orphan/` (außer `.open_gen`),
 /// bricht die Bereinigung konservativ mit `orphan_deks_collected == 0` ab und behält jeden DEK.
 #[tokio::test]

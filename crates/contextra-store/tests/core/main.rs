@@ -12,14 +12,14 @@
 #![cfg(not(contextra_loom))]
 #![allow(dead_code, unused_imports)]
 
-#[path = "../support/bestand.rs"]
-mod bestand;
 #[path = "../support/delta_applier.rs"]
 mod delta_applier;
 #[path = "../support/manifest_v3.rs"]
 mod manifest_v3;
 #[path = "../support/mod.rs"]
 pub mod support;
+#[path = "../support/versiegelt.rs"]
+mod versiegelt;
 
 mod b583_segment_loss;
 mod blocking_util_pool_measurement;
