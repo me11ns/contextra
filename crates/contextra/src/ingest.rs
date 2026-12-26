@@ -8,7 +8,9 @@
 //! committen. Quellen unter der Wurzel, deren Datei fehlt, werden zurückgezogen (Retire).
 //! Was nicht oder nur eingeschränkt aufgenommen wird, steht im Bericht. Hat sich eine solche Datei geändert (zu groß,
 //! nicht zerlegbar, zu groß für einen Commit), wird ihr alter Stand ausgeblendet; bei Lese- und
-//! Provider-Fehlern, die vorübergehen können, bleibt er stehen.
+//! Provider-Fehlern, die vorübergehen können, bleibt er stehen. Weist eine neue
+//! [`CHUNKER_VERSION`] eine unveränderte Datei ab, wird der Stand der früheren Zerlegung
+//! ebenfalls ausgeblendet (`B-775`), außer dem Build fehlt nur der Parser.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -24,6 +26,7 @@ use contextra_ingest::format::FormatId;
 use contextra_ingest::limits::{ExtractPolicy, IngestLimits, MAX_INGEST_DOC_BYTES};
 use contextra_ingest::registry::ExtractorRegistry;
 use contextra_ingest::sections::{sections, Section, MIN_CHARS};
+use contextra_ingest::IngestError;
 use contextra_types::{ContextraError, DocKey, ErrorClass};
 
 use crate::ProviderStatus;
@@ -94,6 +97,22 @@ struct Listing {
     unreadable: Vec<SkippedFile>,
 }
 
+/// Warum eine Datei nicht zerlegt werden konnte.
+struct Rejection {
+    reason: String,
+    /// `true`: Dieser Build liest das Format nicht; über den Inhalt sagt das nichts.
+    parser_missing: bool,
+}
+
+impl From<IngestError> for Rejection {
+    fn from(e: IngestError) -> Self {
+        Self {
+            parser_missing: matches!(e, IngestError::UnsupportedFormat { .. }),
+            reason: e.to_string(),
+        }
+    }
+}
+
 struct Extracted {
     sections: Vec<Section>,
     mime: &'static str,
@@ -160,8 +179,7 @@ pub(crate) async fn run(
             }
         };
         let hash = format!("{CHUNKER_VERSION}:{}", blake3::hash(&bytes).to_hex());
-        // Ausgeblendet wird nur, was sich geändert hat: Eine neue `CHUNKER_VERSION` oder ein
-        // Build ohne Office-Parser darf unveränderte Quellen nicht entfernen.
+        // Geändert: Der Bestand ist veraltet, gleich warum die Datei abgewiesen wird.
         let mut stale = None;
         if let Some(key) = &previous {
             let stored = stored_hash(col, key, &principal).await?;
@@ -179,9 +197,15 @@ pub(crate) async fn run(
         };
         let extracted = match extracted {
             Ok(extracted) => extracted,
-            Err(mut reason) => {
-                note_kept(&mut reason, previous.as_ref(), stale);
-                reject(col, &mut report, &path, reason, stale).await?;
+            Err(Rejection {
+                mut reason,
+                parser_missing,
+            }) => {
+                // Unverändert, aber heute abgewiesen: Der alte Stand kann Text tragen, den die
+                // Zerlegung jetzt auslässt (`B-775`). Ein Build ohne Parser entfernt nichts.
+                let outdated = stale.or(previous.as_ref().filter(|_| !parser_missing));
+                note_kept(&mut reason, previous.as_ref(), outdated);
+                reject(col, &mut report, &path, reason, outdated).await?;
                 continue;
             }
         };
@@ -219,9 +243,8 @@ pub(crate) async fn run(
             Ok(WriteOutcome::Committed { .. }) => report.added += 1,
             // Zu groß für einen Commit oder sonst ungültig: betrifft nur diese Datei.
             Err(e) if e.class() == ErrorClass::Input => {
-                let mut reason = e.to_string();
-                note_kept(&mut reason, previous.as_ref(), stale);
-                reject(col, &mut report, &path, reason, stale).await?;
+                // Wie bei der Extraktion: Die heutige Zerlegung nimmt die Datei nicht auf.
+                reject(col, &mut report, &path, e.to_string(), previous.as_ref()).await?;
             }
             Err(e) => return Err(e),
         }
@@ -356,13 +379,17 @@ fn read_limited(path: &Path) -> Result<Vec<u8>, ReadError> {
     Ok(bytes)
 }
 
-fn extract(registry: &ExtractorRegistry, path: &Path, bytes: &[u8]) -> Result<Extracted, String> {
+fn extract(
+    registry: &ExtractorRegistry,
+    path: &Path,
+    bytes: &[u8],
+) -> Result<Extracted, Rejection> {
     let filename = path.file_name().and_then(|n| n.to_str());
     let hints = DetectHints {
         filename,
         mime: None,
     };
-    let format = detect(bytes, &hints).map_err(|e| e.to_string())?.format;
+    let format = detect(bytes, &hints)?.format;
     let mime = match format {
         FormatId::Txt => "text/plain",
         FormatId::Markdown => "text/markdown",
@@ -374,7 +401,12 @@ fn extract(registry: &ExtractorRegistry, path: &Path, bytes: &[u8]) -> Result<Ex
         FormatId::AsciiDoc => "text/asciidoc",
         FormatId::Eml => "message/rfc822",
         FormatId::Mbox => "application/mbox",
-        _ => return Err("Dateityp wird nicht unterstützt".to_string()),
+        _ => {
+            return Err(Rejection {
+                reason: "Dateityp wird nicht unterstützt".to_string(),
+                parser_missing: true,
+            })
+        }
     };
     let limits = IngestLimits::default();
     let policy = ExtractPolicy::default();
@@ -386,12 +418,13 @@ fn extract(registry: &ExtractorRegistry, path: &Path, bytes: &[u8]) -> Result<Ex
         registry,
         filename,
     };
-    let ir = registry
-        .extract(format, bytes, &context)
-        .map_err(|e| e.to_string())?;
+    let ir = registry.extract(format, bytes, &context)?;
     let sections = sections(&ir);
     if sections.len() > MAX_SECTIONS_PER_DOCUMENT {
-        return Err(format!("mehr als {MAX_SECTIONS_PER_DOCUMENT} Abschnitte"));
+        return Err(Rejection {
+            reason: format!("mehr als {MAX_SECTIONS_PER_DOCUMENT} Abschnitte"),
+            parser_missing: false,
+        });
     }
     let warnings = ir
         .warnings
@@ -798,6 +831,70 @@ mod tests {
             fingerprint: b"fest".to_vec(),
             dim: 4,
         };
+
+        let report = db.ingest_path(&col, docs.path()).await.unwrap();
+        assert_eq!((report.removed, report.skipped.len()), (0, 1), "{report:?}");
+        assert!(
+            report.skipped[0].reason.contains("früheren Zerlegung"),
+            "{report:?}"
+        );
+        db.close().await.unwrap();
+    }
+
+    /// Legt unter `datei` einen Bestand der Zerlegung 3 mit passendem Inhaltshash an.
+    async fn alter_stand_zur_datei(
+        db: &crate::Contextra,
+        col: &CollectionName,
+        datei: &Path,
+        text: &str,
+    ) {
+        let handle = db.create_collection(col.clone(), 0, b"").await.unwrap();
+        let uri = std::fs::canonicalize(datei).unwrap();
+        let uri = uri.to_str().unwrap().to_string();
+        let bytes = std::fs::read(datei).unwrap();
+        let alt = format!("3:{}", blake3::hash(&bytes).to_hex());
+        let extracted = Extracted {
+            sections: chunk_text(text),
+            mime: "text/plain",
+            warnings: Vec::new(),
+        };
+        let key = doc_key_for(&handle, &uri).unwrap();
+        let write = document(&handle, &db.provider, key, uri, extracted, &alt)
+            .await
+            .unwrap();
+        handle.upsert(write).await.unwrap();
+    }
+
+    /// `B-775`: Weist die heutige Zerlegung eine unveränderte Datei als beschädigt ab, bleibt
+    /// der alte Stand nicht suchbar.
+    #[cfg(feature = "ingest-office")]
+    #[tokio::test]
+    async fn abgewiesene_neuzerlegung_blendet_den_alten_stand_aus() {
+        let data = tempfile::tempdir().unwrap();
+        let docs = tempfile::tempdir().unwrap();
+        let datei = docs.path().join("a.pdf");
+        std::fs::write(&datei, b"%PDF-1.7\nkaputt").unwrap();
+        let col = CollectionName::try_new("kaputt".to_string()).unwrap();
+        let db = crate::open(data.path()).await.unwrap();
+        alter_stand_zur_datei(&db, &col, &datei, "altbestandkanarie").await;
+
+        let report = db.ingest_path(&col, docs.path()).await.unwrap();
+        assert_eq!((report.removed, report.skipped.len()), (1, 1), "{report:?}");
+        let hits = db.search_text(&col, "altbestandkanarie", 5).await.unwrap();
+        assert!(hits.hits.is_empty(), "{:?}", hits.hits);
+        db.close().await.unwrap();
+    }
+
+    /// `B-775`: Fehlt dem Build nur der Parser, bleibt der Stand einer unveränderten Datei.
+    #[tokio::test]
+    async fn fehlender_parser_laesst_den_alten_stand_stehen() {
+        let data = tempfile::tempdir().unwrap();
+        let docs = tempfile::tempdir().unwrap();
+        let datei = docs.path().join("a.bin");
+        std::fs::write(&datei, [0u8, 159, 146, 150, 0, 1, 2, 3]).unwrap();
+        let col = CollectionName::try_new("parser".to_string()).unwrap();
+        let db = crate::open(data.path()).await.unwrap();
+        alter_stand_zur_datei(&db, &col, &datei, "altbestandkanarie").await;
 
         let report = db.ingest_path(&col, docs.path()).await.unwrap();
         assert_eq!((report.removed, report.skipped.len()), (0, 1), "{report:?}");
