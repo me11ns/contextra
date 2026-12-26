@@ -478,3 +478,8 @@ Alles Folgende beschreibt den **alten Kern** (Format 8) und entfällt mit `B-537
 ## Übernahme Prüfwelle 2026-12-26 (`wt/prod-store`)
 
 Die Änderungen aus `wt/prod-store` (`a2bdbc532`) wurden in den Hauptarbeitsbaum übernommen (`src/lsm/actor.rs` für `B-565`, `tests/fault/drop_collection_replay.rs` + `tests/fault/main.rs` erweitert um `close`+Reopen-Persistenzprüfung, `tests/core/wal_systematic_crash.rs` auf echtes `CrashVfs` für `B-914`). Die Befunde `B-565` (P0) und `B-566` (P3) stehen oben in der Haupttabelle. Kompilierung, Tests, Clippy und Rot-Proben laufen zentral über den Orchestrator; die Textsegmentkette nach Analyzer-Wechsel bleibt offen.
+
+## `AP3`-Abschluss (2026-12-26, Zweig `wt/cc-ap3`)
+
+- `wt/ap3-abschluss` übernommen (`344568512`): `LsmConfig::seal_documents_internal` entfernt (Schnittstellenänderung), verschlüsselte Löschketten-Tests schreiben versiegelt (`tests/support/versiegelt.rs`), neu `tests/fault/versiegelt_absturz.rs`. Belege und Rot-Proben in `D-229` „Abnahme der Teilschritte 4 bis 8“.
+- Verifiziert unter Linux: Fault-Suite 115 von 115, `loom_gate` 5 von 5, `cargo test -p contextra-store` ohne Fehlschlag, Clippy (`-D warnings`, mit `fault-injection`, Zero-Panic `--lib --bins`), `tests/arch`, `check_release_without_fault_code.sh`.
