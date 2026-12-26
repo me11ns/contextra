@@ -503,7 +503,7 @@ Vollständig optional, Default aus, ≤ 2 % CPU-Budget, verpflichtender Schatten
 
 - Kein Löschweg widerruft einen Schlüssel (`B-308`, `B-573`); die Stufe `CryptoErased` lehnt ab. `Purged` beruht auf physischer Entfernung, Grundlage nach Nr. 4 (`D-226`). Die Registratur für Schlüssel je Dokument ist im Bau (`D-229`).
 - `DeletionProof` v4 ist als Format in `contextra-crypto` vorhanden, aber an keinen Löschweg angeschlossen; `contextra verify-proof` gibt es nicht.
-- Kein Löschweg erzeugt `Restricted`, `LegalHold` sperrt und schlüsselt nichts um.
+- `LegalHold` je Dokument (`D-231`, nur Engine-API): Der Hold steht in `erasure/holds.bin`; eine verlangte Löschung wird als `Restricted` angenommen und nach der Aufhebung nachgeholt. Die Datensätze werden nicht auf den `Hold-DEK` umgeschlüsselt, der Beleg nennt keine Ausnahme, Fassade, CLI und MCP bieten den Hold nicht an.
 - Das `ErasureLedger` und der Löschreplay beim Öffnen gibt es nicht: **Eine zurückgespielte Sicherung macht spätere Löschungen rückgängig** (Betrieb: [`BETRIEB-LOESCHUNG.md`](BETRIEB-LOESCHUNG.md)).
 - `drop_collection` ist nicht unterstützt.
 
@@ -511,7 +511,7 @@ Vollständig optional, Default aus, ≤ 2 % CPU-Budget, verpflichtender Schatten
 
 Arbeit an diesen Kriterien geht jeder anderen P0- und P1-Arbeit vor. „Rest“ heißt Text, Metadaten, URI, Dokumentschlüssel, Terme oder Vektorbytes einer gelöschten Quelle, auch als ungeschlüsselter Hash, in einer aktiven Datei im `data_dir`. Die Grenze aus §9.2 Nr. 7 gilt; darüber hinaus wird nichts zugesagt.
 
-**Die Tabelle ist Soll.** Kein Kriterium ist vollständig nachgewiesen. **Ist (Stand `31e5a2a2a`):** `Purged` gelingt auch im verschlüsselten Store, dort mit `basis=seal`; `CryptoShred`, `DeletionProof` v4, `LegalHold` und `drop_collection` fehlen (siehe §9.2); die E2E-Abnahme ist noch nicht vollständig grün (`B-1004`). Offene Punkte und Reihenfolge: Wurzel-`BACKLOG.md`, Abschnitte „Aufträge des Besitzers“ und „Löschkette“.
+**Die Tabelle ist Soll.** Kein Kriterium ist vollständig nachgewiesen. **Ist (Stand `31e5a2a2a`):** `Purged` gelingt auch im verschlüsselten Store, dort mit `basis=seal`; `CryptoShred`, `DeletionProof` v4 und `drop_collection` fehlen, `LegalHold` ist nur in der Engine vorhanden (siehe §9.2); die E2E-Abnahme ist noch nicht vollständig grün (`B-1004`). Offene Punkte und Reihenfolge: Wurzel-`BACKLOG.md`, Abschnitte „Aufträge des Besitzers“ und „Löschkette“.
 
 | # | Kriterium (prüfbar) |
 | --- | --- |

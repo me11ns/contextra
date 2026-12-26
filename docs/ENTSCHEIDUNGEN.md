@@ -51,11 +51,12 @@ Eine Datei je Entscheidung unter `docs/entscheidungen/`. Kennung suchen: `tools/
 | [`D-228`](entscheidungen/D-228-worktree-je-auftrag.md) | Jeder Implementierungsauftrag läuft in einem eigenen Git-Worktree; Integration nur durch den Orchestrator als Fast-Forward |
 | [`D-229`](entscheidungen/D-229-dek-je-dokument.md) | Ein DEK je Dokument im Schreibpfad; Schutzart je Persistenzstelle, höchstens 519.178 Dokumente je Store, Bestandsstores nie `crypto_erased` (Entwurf) |
 | [`D-230`](entscheidungen/D-230-exit-codes.md) | Exit-Codes folgen der Fehlerklasse; `erase`/`delete` melden Erfolg nur bei erreichter Zielstufe |
+| [`D-231`](entscheidungen/D-231-legal-hold.md) | Legal Hold je Dokument (`erasure/holds.bin`): kein Schreiben, kein Löschauftrag, kein Schlüsselwiderruf; verlangte Löschung wird `Restricted` und nachgeholt. Umschlüsselung auf den `Hold-DEK` offen |
 
 Ältere Kennungen (`D-01`…`D-179`, `E-xx`, `W-xx`, `PA-xx`): [`00-historische-kennungen.md`](entscheidungen/00-historische-kennungen.md). Ihre Herleitungstexte sind entfernt, der verbindliche Wortlaut steht in der SPEC.
 
 **Regeln (`D-181`):**
-- Kennungen werden nie wiederverwendet. Die nächste freie ist D-230; D-218 ist reserviert.
+- Kennungen werden nie wiederverwendet. Die nächste freie ist D-232; D-218 ist reserviert.
 - Jede Datei beschreibt den geltenden Stand und wird bei Änderungen umgeschrieben. Eine neue Kennung gibt es nur für ein neues Thema.
 - Wer an Contextra arbeitet, entscheidet selbst, wenn es dem Produkt hilft. SPEC, Entscheidung, Code und Backlog ändern sich im selben Commit.
 - Bei Widerspruch gilt die SPEC, danach die neuere Entscheidung.
