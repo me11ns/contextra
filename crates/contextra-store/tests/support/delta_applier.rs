@@ -126,7 +126,8 @@ impl CommitApplier for DeltaApplier {
                 } => {
                     let st = slots.entry((*tenant, *col, slot.as_u32())).or_default();
                     st.ins = seq;
-                    for tok in std::str::from_utf8(record_bytes)
+                    let record_bytes = crate::versiegelt::klar_record(record_bytes);
+                    for tok in std::str::from_utf8(&record_bytes)
                         .unwrap()
                         .split_whitespace()
                     {
@@ -142,6 +143,16 @@ impl CommitApplier for DeltaApplier {
                 } => {
                     let st = slots.entry((*tenant, *col, slot.as_u32())).or_default();
                     st.vector = Some(values.clone());
+                }
+                WalOp::PutSealedVector {
+                    tenant,
+                    col,
+                    slot,
+                    sealed_bytes,
+                    ..
+                } => {
+                    let st = slots.entry((*tenant, *col, slot.as_u32())).or_default();
+                    st.vector = Some(crate::versiegelt::klar_vektor(sealed_bytes));
                 }
                 WalOp::Retire {
                     tenant, col, slot, ..
@@ -226,8 +237,6 @@ pub(crate) async fn put_chunks(store: &LsmStorage, first: u32, n: u32) {
             vector: Some((DIM, (0..DIM).map(|d| (i * DIM + d) as f32).collect())),
         })
         .collect();
-    let o = store
-        .submit_commit(CommitRequest::SubmitBatch { ops })
-        .await;
+    let o = crate::versiegelt::submit(store, ops).await;
     assert!(matches!(o, CommitOutcome::Committed(_)), "{o:?}");
 }

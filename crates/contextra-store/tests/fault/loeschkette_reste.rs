@@ -136,6 +136,8 @@ fn config(disk: &Disk, encrypted: bool) -> LsmConfig {
     LsmConfig {
         encryption_passphrase: encrypted
             .then(|| Arc::new(contextra_crypto::SecretString::new("l2-passphrase".into()))),
+        // Günstigste zulässige KDF-Kosten: Die Absturzläufe öffnen hunderte Male.
+        profile: encrypted.then_some(contextra_types::DeploymentProfile::Micro),
         ..disk.cfg()
     }
 }
@@ -247,9 +249,7 @@ fn read(disk: &Disk, path: &Path) -> Vec<u8> {
 }
 
 async fn batch(store: &LsmStorage, ops: Vec<StagedOp>) {
-    let out = store
-        .submit_commit(CommitRequest::SubmitBatch { ops })
-        .await;
+    let out = crate::versiegelt::submit(store, ops).await;
     assert!(matches!(out, CommitOutcome::Committed(_)), "{out:?}");
 }
 
@@ -307,8 +307,14 @@ async fn source(store: &LsmStorage) -> Option<contextra_store::lsm::SourceRecord
 /// - Kopien davon in `quarantine/`, `wal.quarantine/` und `orphan/` samt nicht prüfbarer Datei,
 /// - Nachbarn vor, zwischen und nach den Fassungen; ein unbetroffenes Segment in `orphan/`.
 async fn filled(disk: &Disk, encrypted: bool) -> LsmStorage {
-    crate::bestand::uebernommen(config(disk, encrypted)).await;
+    let uebernommen = disk
+        .vfs
+        .inner
+        .exists(&disk.dir().join("MANIFEST"))
+        .expect("exists");
     let store = open(disk, encrypted).await.expect("open");
+    // Neu angelegt: verschlüsselt heißt hier auch streng versiegelnd (`D-229`).
+    assert_eq!(store.is_sealed_since_genesis(), encrypted && !uebernommen);
     setup(&store).await;
     put_chunks(&store, 0, OLD_SLOT).await;
     batch(&store, victim_version(None, 1)).await;
@@ -575,6 +581,20 @@ async fn same_process(encrypted: bool) {
         Vec::<(String, &str)>::new(),
         "{case}, close"
     );
+}
+
+/// Übernommener Bestand (`keys.hdr` v1 → v2): Er nimmt Klartext-Records weiter an und muss sie
+/// ebenso restlos löschen. Neu angelegte Stores prüfen alle übrigen verschlüsselten Fälle.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn uebernommener_bestand_erase_leaves_no_residue() {
+    let disk = Disk::new();
+    crate::bestand::uebernommen(config(&disk, true)).await;
+    let store = filled(&disk, true).await;
+    assert_positive_controls(&disk, &store, true).await;
+    erase(&store, &AtomicBool::new(false)).await.expect("erase");
+    assert_erased(&disk, &store, "übernommener Bestand").await;
+    store.close().await.expect("close");
+    assert_eq!(residue(&disk), Vec::<(String, &str)>::new());
 }
 
 async fn after_restart(encrypted: bool) {
@@ -887,6 +907,33 @@ async fn encrypted_index_snapshot_is_not_stored_in_plaintext() {
         .collect();
     assert!(plain.is_empty(), "{plain:?}");
     store.close().await.expect("close");
+}
+
+/// `AP3-6` (`L-3`): Der Plan eines offenen Auftrags nennt den Dokumentschlüssel. Im
+/// verschlüsselten Store steht er im Journal nur unter dem Store-DEK.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn offener_auftrag_nennt_den_dokumentschluessel_im_journal_nur_unverschluesselt() {
+    for encrypted in [false, true] {
+        let disk = Disk::new();
+        let store = filled(&disk, encrypted).await;
+        let (req, scope) = order();
+        let kernel = store.erasure_kernel();
+        kernel.accept(&req, &scope).await.expect("accept");
+        kernel.publish_gate(req.id).await.expect("publish_gate");
+        let needle = [("Dokumentschlüssel", DOC_KEY.as_bytes().to_vec())];
+        let journal: Vec<_> = hits(&disk, &needle)
+            .into_iter()
+            .filter(|(f, _)| JOURNAL_FILES.contains(&f.as_str()))
+            .collect();
+        assert!(
+            files_in(&disk).contains(&disk.dir().join(JOURNAL_FILES[0])),
+            "Vorbedingung: Journal vorhanden"
+        );
+        assert_eq!(journal.is_empty(), encrypted, "{journal:?}");
+        drop(kernel);
+        erase(&store, &AtomicBool::new(false)).await.expect("erase");
+        store.close().await.expect("close");
+    }
 }
 
 /// `L-4`, `B-593`: Ein nur weich gelöschtes Dokument verliert seine gelöschten Manifest-Fassungen

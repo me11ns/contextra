@@ -649,11 +649,10 @@ impl LsmStorage {
         self.key_registry.is_some() && self.manifest.state().sealed_since_genesis()
     }
 
-    /// `true`, wenn der Store Dokument-DEKs verwendet (`INCOMPAT_DOC_DEK` oder internes Flag, `D-229`).
+    /// `true`, wenn der Store Dokument-DEKs verwendet (`INCOMPAT_DOC_DEK`, `D-229`).
     #[must_use]
     pub fn uses_document_keys(&self) -> bool {
-        self.key_registry.is_some()
-            && (self.manifest.state().doc_dek() || self.config.seal_documents_internal)
+        self.key_registry.is_some() && self.manifest.state().doc_dek()
     }
 
     /// `true`, wenn der Store ab Generation 1 strikt mit Dokument-DEKs versiegelt angelegt wurde

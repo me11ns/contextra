@@ -18,6 +18,8 @@ mod bestand;
 mod delta_applier;
 #[path = "../support/manifest_v3.rs"]
 mod manifest_v3;
+#[path = "../support/versiegelt.rs"]
+mod versiegelt;
 
 mod b514_manifest_poison;
 mod b528_absturzzyklen;
@@ -38,6 +40,7 @@ mod st_befunde_fault;
 mod t_apply_1_replay_over_budget;
 mod t_out_1_flusher_drop;
 mod v3_actor_faults;
+mod versiegelt_absturz;
 mod wal_boundary;
 mod wal_groups;
 mod wal_write_failure_recovery;

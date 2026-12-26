@@ -89,16 +89,16 @@ pub(crate) async fn drive_purge(storage: &LsmStorage, id: ErasureId) {
 }
 
 async fn put_canary(store: &LsmStorage) {
-    let o = store
-        .submit_commit(CommitRequest::SubmitBatch {
-            ops: vec![StagedOp::PutChunk {
-                tenant: TenantId::SYSTEM,
-                col: CatalogColId(1),
-                record_bytes: Bytes::from(format!("{CANARY} geheim")),
-                vector: Some((DIM, vec![4711.0; DIM as usize])),
-            }],
-        })
-        .await;
+    let o = crate::versiegelt::submit(
+        store,
+        vec![StagedOp::PutChunk {
+            tenant: TenantId::SYSTEM,
+            col: CatalogColId(1),
+            record_bytes: Bytes::from(format!("{CANARY} geheim")),
+            vector: Some((DIM, vec![4711.0; DIM as usize])),
+        }],
+    )
+    .await;
     assert!(matches!(o, CommitOutcome::Committed(_)), "{o:?}");
 }
 
@@ -271,23 +271,23 @@ async fn erase_purges_encrypted_text_segments_with_analyzer_fingerprint() {
         let mut applier = DeltaApplier::default();
         applier.analyzer_fp = Some(0x1234_5678_9abc_def0);
         let applier = Arc::new(applier);
-        crate::bestand::uebernommen(cfg.clone()).await;
         let store = LsmStorage::open_with_applier(cfg, applier).await.unwrap();
+        assert!(store.is_sealed_since_genesis());
         setup(&store).await;
         put_chunks(&store, 0, VICTIM).await;
         if with_vectors {
             put_canary(&store).await;
         } else {
-            let o = store
-                .submit_commit(CommitRequest::SubmitBatch {
-                    ops: vec![StagedOp::PutChunk {
-                        tenant: TenantId::SYSTEM,
-                        col: CatalogColId(1),
-                        record_bytes: Bytes::from(format!("{CANARY} geheim")),
-                        vector: None,
-                    }],
-                })
-                .await;
+            let o = crate::versiegelt::submit(
+                &store,
+                vec![StagedOp::PutChunk {
+                    tenant: TenantId::SYSTEM,
+                    col: CatalogColId(1),
+                    record_bytes: Bytes::from(format!("{CANARY} geheim")),
+                    vector: None,
+                }],
+            )
+            .await;
             assert!(matches!(o, CommitOutcome::Committed(_)), "{o:?}");
         }
         put_chunks(&store, VICTIM + 1, 5).await;
