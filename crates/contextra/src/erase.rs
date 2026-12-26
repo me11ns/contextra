@@ -270,6 +270,10 @@ pub async fn proof_verifying_key(db: &crate::Contextra) -> Result<[u8; 32], Cont
 /// Liefert den signierten kryptografischen Löschnachweis ([`DeletionProofV4`], kanonische
 /// TLV-Bytes) für `source` in `collection`, falls vorhanden (`AP5`).
 ///
+/// Ein Nachweis belegt **ein Dokument**, nicht die Quelle: Tragen mehrere Dokumente dieselbe
+/// URI, ist jedes mit eigenem [`DocKey`] über seinen Schlüssel als `source` abzufragen. Nach dem
+/// Löschen findet die URI solche Dokumente nicht mehr, denn Nachweise nennen keine URI
+/// (`B-774`).
 /// Löst `source` analog zu [`Contextra::verify_erased`](crate::Contextra::verify_erased) über
 /// alle Schlüsselkandidaten (einschließlich MAC-`DocKey` bei `SEALED_SINCE_GENESIS`) auf.
 ///
@@ -883,7 +887,7 @@ async fn hide_batch(
 
 /// Blendet ein Dokument aus (`Retired`) und liefert die Zahl seiner Abschnitte.
 async fn delete_logically(col: &CollectionHandle, key: &DocKey) -> Result<usize, ContextraError> {
-    let chunks = col
+    let found = col
         .get(
             key,
             &Principal::for_tenant(col.tenant()),
@@ -891,9 +895,14 @@ async fn delete_logically(col: &CollectionHandle, key: &DocKey) -> Result<usize,
                 exclude_tainted: false,
             },
         )
-        .await?
-        .chunks
-        .len();
+        .await;
+    // `NotFound` trifft auch ein Dokument mit ACL-Label: Ob es eines gibt, entscheidet `delete`.
+    // Seine Abschnitte bleiben ungezählt (`B-773`).
+    let chunks = match found {
+        Ok(document) => document.chunks.len(),
+        Err(ContextraError::NotFound(_)) => 0,
+        Err(e) => return Err(e),
+    };
     col.delete(key, ExpectedVersion::Any).await?;
     Ok(chunks)
 }
@@ -1012,16 +1021,22 @@ async fn resolve(
     source: &str,
 ) -> Result<Vec<DocKey>, ContextraError> {
     let path = absolute_path(source).await?;
-    let principal = Principal::for_tenant(col.tenant());
     let direct = crate::ingest::doc_key_for(col, &path)?;
+    // Der Pfad selbst als gewählter Schlüssel: Ohne MAC-Ableitung ist das `direct`.
+    let own = crate::ingest::doc_key(&path)?;
     let mut keys = Vec::new();
-    match col
-        .get(&direct, &principal, contextra_engine::ScopeOpts::default())
-        .await
-    {
-        Ok(_) => keys.push(direct.clone()),
-        Err(ContextraError::NotFound(_)) => {}
-        Err(e) => return Err(e),
+    // Die Löschauskunft des Kerns statt `get`: Sie sieht auch Dokumente mit ACL-Label und
+    // ganz als verdächtig markierte (`B-773`).
+    let own_evidence = if own == direct {
+        None
+    } else {
+        Some(col.erasure_evidence(&own).await?)
+    };
+    if col.erasure_evidence(&direct).await? == ErasureEvidence::Active {
+        keys.push(direct.clone());
+    }
+    if own_evidence == Some(ErasureEvidence::Active) {
+        keys.push(own.clone());
     }
     for uri in [source, path.as_str()] {
         for key in by_uri.get(uri).into_iter().flatten() {
@@ -1031,11 +1046,8 @@ async fn resolve(
         }
     }
     if keys.is_empty() {
-        // Ein weich gelöschtes Dokument mit dem Pfad als selbst gewähltem Schlüssel: Ohne
-        // MAC-Ableitung ist das `direct` selbst.
-        let own = crate::ingest::doc_key(&path)?;
-        let known_own =
-            own != direct && col.erasure_evidence(&own).await? != ErasureEvidence::Unknown;
+        // Ein weich gelöschtes Dokument unter dem selbst gewählten Schlüssel.
+        let known_own = own_evidence.is_some_and(|e| e != ErasureEvidence::Unknown);
         keys.push(if known_own { own } else { direct });
     }
     Ok(keys)
