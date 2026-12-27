@@ -140,7 +140,7 @@ fn run_command(cmd: Command, env: &BTreeMap<String, String>) -> Result<(), CliEr
             emit(&build_runtime()?.block_on(commands::ingest(&dir, args, env))?)
         }
         Command::Search(args) => {
-            let dir = resolve_and_ensure_data_dir(args.data_dir.clone(), env)?;
+            let dir = resolve_existing_data_dir(args.data_dir.clone(), env)?;
             emit(&build_runtime()?.block_on(commands::search(&dir, args, env))?)
         }
         Command::Delete(args) => {
@@ -189,7 +189,7 @@ fn run_command(cmd: Command, env: &BTreeMap<String, String>) -> Result<(), CliEr
         }
         Command::VerifyProof(args) => emit(&commands::verify_proof(&args)?),
         Command::Doctor(args) => {
-            let dir = resolve_and_ensure_data_dir(args.data_dir.clone(), env)?;
+            let dir = resolve_existing_data_dir(args.data_dir.clone(), env)?;
             let (out, code) = build_runtime()?.block_on(commands::doctor(&dir, args, env))?;
             emit_with_code(&out, code, "doctor meldet Befunde (siehe Ausgabe)")
         }

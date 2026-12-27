@@ -236,3 +236,24 @@ fn verify_proof_liest_fremddateien_begrenzt() {
     ]);
     assert_eq!(out.status.code(), Some(2), "{out:?}");
 }
+
+/// `B-871`: `doctor` und `search` auf einem vertippten Pfad legen keinen Store an und melden
+/// ihn nicht als gesund.
+#[test]
+fn lesende_befehle_legen_keinen_store_an() {
+    let base = tempfile::tempdir().unwrap();
+    let missing = base.path().join("vertippt");
+    let dir = missing.to_str().unwrap();
+    for args in [vec!["doctor"], vec!["search", "a"]] {
+        let out = run(&[&args[..], &["--data-dir", dir]].concat());
+        assert_eq!(out.status.code(), Some(3), "{args:?}: {out:?}");
+        assert!(out.stdout.is_empty(), "{args:?}: {out:?}");
+        assert!(!missing.exists(), "{args:?}");
+    }
+    // Ein Pfad unter einer Datei bleibt ein I/O-Fehler (`e2e`, Exit 1).
+    let file = base.path().join("datei");
+    std::fs::write(&file, "x").unwrap();
+    let under = file.join("unter");
+    let out = run(&["doctor", "--data-dir", under.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+}
