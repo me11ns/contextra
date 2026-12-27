@@ -117,6 +117,10 @@ pub struct DoctorReport {
     /// Öffentlicher Ed25519-Prüfschlüssel für [`DeletionProofV4`] bei verschlüsseltem
     /// v2-Store (`None` bei unverschlüsseltem Store oder `keys.hdr` v1).
     pub proof_verifying_key: Option<[u8; 32]>,
+    /// Dateisystemklasse des Datenverzeichnisses (`B-203`, rein lesend).
+    pub storage_fs_class: Option<String>,
+    /// Auffälligkeiten und Unbekanntes der Speicherumgebung (`B-203`, rein lesend).
+    pub storage_env_hints: Vec<String>,
 }
 
 impl DoctorReport {
@@ -478,12 +482,21 @@ impl Contextra {
             Err(ContextraError::CapabilityUnsupported(_)) => None,
             Err(e) => return Err(e),
         };
+        let storage_env = contextra_sys::diagnose_storage_env(&self.data_dir);
+        let storage_fs_class = Some(format!("{:?}", storage_env.fs_class));
+        let storage_env_hints = storage_env
+            .hints()
+            .into_iter()
+            .map(|h| format!("{h:?}"))
+            .collect();
         Ok(DoctorReport {
             retired_records: retired.records,
             oldest_retired_at_ms: retired.oldest_unix_ms,
             retired_age_unknown: retired.unknown_age,
             store_id,
             proof_verifying_key,
+            storage_fs_class,
+            storage_env_hints,
             collections,
             provider_ready: self.provider.ready().is_some(),
             provider_unreachable: matches!(self.provider, ProviderStatus::Unreachable(_)),

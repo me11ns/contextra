@@ -808,6 +808,8 @@ pub fn format_doctor_checked(
             "retired_records": report.retired_records,
             "oldest_retired_at_ms": report.oldest_retired_at_ms,
             "retired_age_unknown": report.retired_age_unknown,
+            "storage_fs_class": report.storage_fs_class,
+            "storage_env_hints": report.storage_env_hints,
         });
         if let Some(vk) = report.proof_verifying_key {
             if let Some(map) = payload.as_object_mut() {
@@ -830,6 +832,15 @@ pub fn format_doctor_checked(
         format!("provider={provider}"),
         backlog_line(&report.erasures),
         "free_space=nicht_geprueft (Reserve von der Fassade nicht angeboten)".to_string(),
+        format!(
+            "storage_fs_class={} storage_env_hints={}",
+            report.storage_fs_class.as_deref().unwrap_or("unbekannt"),
+            if report.storage_env_hints.is_empty() {
+                "keine".to_string()
+            } else {
+                report.storage_env_hints.join(",")
+            }
+        ),
         format!(
             "retired_records={} oldest_retired_at_ms={} retired_age_unknown={}",
             report.retired_records,
