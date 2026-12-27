@@ -366,14 +366,7 @@ pub async fn drop_collection(
     collection: &CollectionName,
     options: impl Into<SourceEraseOptions>,
 ) -> Result<EraseReport, ContextraError> {
-    let opts = options.into();
-    check_keep_derived_confirmation(&opts)?;
-    if !opts.soft && opts.await_level == AwaitLevel::CryptoErased && !db.encrypted {
-        return Err(ContextraError::capability_unsupported(
-            "erase.crypto_erased",
-            "Kryptolöschung erfordert einen verschlüsselten Store",
-        ));
-    }
+    let opts = db.validated_erase_options(options)?;
     let engine_opts = EraseOptions {
         reason: opts.reason,
         policy: opts.policy,
@@ -400,14 +393,7 @@ pub async fn erase_tenant(
     db: &crate::Contextra,
     options: impl Into<SourceEraseOptions>,
 ) -> Result<EraseReport, ContextraError> {
-    let opts = options.into();
-    check_keep_derived_confirmation(&opts)?;
-    if !opts.soft && opts.await_level == AwaitLevel::CryptoErased && !db.encrypted {
-        return Err(ContextraError::capability_unsupported(
-            "erase.crypto_erased",
-            "Kryptolöschung erfordert einen verschlüsselten Store",
-        ));
-    }
+    let opts = db.validated_erase_options(options)?;
     let engine_opts = EraseOptions {
         reason: opts.reason,
         policy: opts.policy,
@@ -422,7 +408,7 @@ pub fn unix_timestamp_s() -> u64 {
     SystemClock::new().now_unix_nanos() / 1_000_000_000
 }
 
-fn is_encrypted_dir(data_dir: &Path) -> bool {
+pub(crate) fn is_encrypted_dir(data_dir: &Path) -> bool {
     data_dir.join(KEYS_HEADER_FILE).exists()
 }
 
@@ -593,7 +579,6 @@ pub(crate) async fn delete_source(
     source: &str,
     options: SourceEraseOptions,
 ) -> Result<EraseReport, ContextraError> {
-    check_keep_derived_confirmation(&options)?;
     let selection = EraseSelection::Sources(vec![source.to_string()]);
     let mut batch = erase_batch(col, scan, selection, options).await?;
     match batch.sources.pop().map(|s| s.outcome) {
@@ -609,17 +594,6 @@ pub(crate) async fn erase_batch(
     selection: EraseSelection,
     options: SourceEraseOptions,
 ) -> Result<BatchEraseReport, ContextraError> {
-    check_keep_derived_confirmation(&options)?;
-    if !options.soft
-        && options.await_level == AwaitLevel::CryptoErased
-        && !scan.encrypted
-        && !is_encrypted_dir(scan.data_dir)
-    {
-        return Err(ContextraError::capability_unsupported(
-            "erase.crypto_erased",
-            "Kryptolöschung erfordert einen verschlüsselten Store",
-        ));
-    }
     let count = match &selection {
         EraseSelection::Sources(sources) => sources.len(),
         EraseSelection::Documents(keys) => keys.len(),

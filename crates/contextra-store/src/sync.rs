@@ -4,14 +4,6 @@
 //! Unter `cfg(contextra_loom)` die Loom-Typen hinter derselben, an `parking_lot`
 //! angelehnten Schnittstelle (kein Poisoning). [`Condvar`] nimmt den Guard als Wert und gibt
 //! ihn zurück, weil Loom (wie `std`) es nicht anders kann.
-//!
-//! `cfg(contextra_shuttle)` ist reserviert, aber noch ohne Abhängigkeit (`B-553`).
-
-#[cfg(all(contextra_loom, contextra_shuttle))]
-compile_error!("contextra_loom und contextra_shuttle dürfen nicht gleichzeitig aktiv sein");
-
-#[cfg(all(contextra_shuttle, not(contextra_loom)))]
-compile_error!("contextra_shuttle ist noch nicht eingebunden (B-553)");
 
 #[cfg(not(contextra_loom))]
 mod imp {

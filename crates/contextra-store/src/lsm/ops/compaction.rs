@@ -387,11 +387,6 @@ async fn write_collection_segments(
     km: Option<&contextra_crypto::KeyManager>,
     out: &mut Vec<crate::manifest::SegmentRef>,
 ) -> Result<()> {
-    // Messprobe `B-1060` (KV-Last ohne CSG2). Ein so erzeugter Store taugt nur zum Messen:
-    // Ohne Segmente fehlen Vektor- und Textindex nach dem nächsten Öffnen.
-    if cfg!(feature = "exp1-sst-only-probe") {
-        return Ok(());
-    }
     use crate::csg2::Csg2Kind;
     let in_range = |s: &contextra_types::ChunkSlot| (lo..hi).contains(&s.as_u32());
 

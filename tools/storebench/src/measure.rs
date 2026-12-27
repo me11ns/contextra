@@ -899,35 +899,41 @@ pub fn worker_search(
     lat_1t.sort_unstable();
 
     // Zusätzliche Vektor- und Hybrid-Suchmessung (1 Thread), falls `dim > 0`.
-    let (vec_p50_1t_ms, vec_p95_1t_ms, vec_p99_1t_ms, hybrid_p50_1t_ms, hybrid_p95_1t_ms, hybrid_p99_1t_ms) =
-        if dim > 0 {
-            let query_vecs: Vec<Vec<f32>> = (0..gold.len())
-                .map(|i| generate_chunk(seed ^ 0x51ed, i, total_chunks.max(10), dim).vector)
-                .collect();
-            let mut lat_vec = Vec::with_capacity(gold.len());
-            let mut lat_hyb = Vec::with_capacity(gold.len());
-            for (q, vec) in gold.iter().zip(query_vecs.iter()) {
-                let t0 = Instant::now();
-                let _ = be.search_dyn(None, Some(vec), 10)?;
-                lat_vec.push(u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX));
+    let (
+        vec_p50_1t_ms,
+        vec_p95_1t_ms,
+        vec_p99_1t_ms,
+        hybrid_p50_1t_ms,
+        hybrid_p95_1t_ms,
+        hybrid_p99_1t_ms,
+    ) = if dim > 0 {
+        let query_vecs: Vec<Vec<f32>> = (0..gold.len())
+            .map(|i| generate_chunk(seed ^ 0x51ed, i, total_chunks.max(10), dim).vector)
+            .collect();
+        let mut lat_vec = Vec::with_capacity(gold.len());
+        let mut lat_hyb = Vec::with_capacity(gold.len());
+        for (q, vec) in gold.iter().zip(query_vecs.iter()) {
+            let t0 = Instant::now();
+            let _ = be.search_dyn(None, Some(vec), 10)?;
+            lat_vec.push(u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX));
 
-                let t1 = Instant::now();
-                let _ = be.search_dyn(Some(&q.query), Some(vec), 10)?;
-                lat_hyb.push(u64::try_from(t1.elapsed().as_nanos()).unwrap_or(u64::MAX));
-            }
-            lat_vec.sort_unstable();
-            lat_hyb.sort_unstable();
-            (
-                Some(percentile_ms(&lat_vec, 0.50)),
-                Some(percentile_ms(&lat_vec, 0.95)),
-                Some(percentile_ms(&lat_vec, 0.99)),
-                Some(percentile_ms(&lat_hyb, 0.50)),
-                Some(percentile_ms(&lat_hyb, 0.95)),
-                Some(percentile_ms(&lat_hyb, 0.99)),
-            )
-        } else {
-            (None, None, None, None, None, None)
-        };
+            let t1 = Instant::now();
+            let _ = be.search_dyn(Some(&q.query), Some(vec), 10)?;
+            lat_hyb.push(u64::try_from(t1.elapsed().as_nanos()).unwrap_or(u64::MAX));
+        }
+        lat_vec.sort_unstable();
+        lat_hyb.sort_unstable();
+        (
+            Some(percentile_ms(&lat_vec, 0.50)),
+            Some(percentile_ms(&lat_vec, 0.95)),
+            Some(percentile_ms(&lat_vec, 0.99)),
+            Some(percentile_ms(&lat_hyb, 0.50)),
+            Some(percentile_ms(&lat_hyb, 0.95)),
+            Some(percentile_ms(&lat_hyb, 0.99)),
+        )
+    } else {
+        (None, None, None, None, None, None)
+    };
 
     // 8-Thread-Messung
     let gold_arc = Arc::new(gold);

@@ -327,20 +327,31 @@ impl Contextra {
     /// zu allen relevanten Quellen und Dokumentschlüsseln (einschließlich beiläufiger
     /// Erwähnungen) führt die Host-Anwendung selbst; Originaldateien außerhalb des `data_dir`
     /// entfernt Contextra nicht.
+    /// Prüft Bestätigung bei [`DerivedPolicy::Keep`] und Verschlüsselung bei
+    /// [`AwaitLevel::CryptoErased`] an genau einer Stelle.
+    pub(crate) fn validated_erase_options(
+        &self,
+        options: impl Into<SourceEraseOptions>,
+    ) -> Result<SourceEraseOptions, ContextraError> {
+        let options = options.into();
+        erase::check_keep_derived_confirmation(&options)?;
+        let encrypted = self.encrypted || erase::is_encrypted_dir(&self.data_dir);
+        if !options.soft && options.await_level == AwaitLevel::CryptoErased && !encrypted {
+            return Err(ContextraError::capability_unsupported(
+                "erase.crypto_erased",
+                "Kryptolöschung erfordert einen verschlüsselten Store",
+            ));
+        }
+        Ok(options)
+    }
+
     pub async fn delete_source(
         &self,
         collection: &CollectionName,
         source: &str,
         options: impl Into<SourceEraseOptions>,
     ) -> Result<EraseReport, ContextraError> {
-        let options = options.into();
-        erase::check_keep_derived_confirmation(&options)?;
-        if !options.soft && options.await_level == AwaitLevel::CryptoErased && !self.encrypted {
-            return Err(ContextraError::capability_unsupported(
-                "erase.crypto_erased",
-                "Kryptolöschung erfordert einen verschlüsselten Store",
-            ));
-        }
+        let options = self.validated_erase_options(options)?;
         let handle = self.collection(collection).await?;
         let scan = self.scan_context().await?;
         erase::delete_source(&handle, scan, source, options).await
@@ -407,14 +418,7 @@ impl Contextra {
         selection: impl Into<EraseSelection>,
         options: impl Into<SourceEraseOptions>,
     ) -> Result<BatchEraseReport, ContextraError> {
-        let options = options.into();
-        erase::check_keep_derived_confirmation(&options)?;
-        if !options.soft && options.await_level == AwaitLevel::CryptoErased && !self.encrypted {
-            return Err(ContextraError::capability_unsupported(
-                "erase.crypto_erased",
-                "Kryptolöschung erfordert einen verschlüsselten Store",
-            ));
-        }
+        let options = self.validated_erase_options(options)?;
         let handle = self.collection(collection).await?;
         let scan = self.scan_context().await?;
         erase::erase_batch(&handle, scan, selection.into(), options).await

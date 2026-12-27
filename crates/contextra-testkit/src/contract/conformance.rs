@@ -9,25 +9,15 @@
 /// and semantically valid in generic contexts.
 pub mod check {
     use crate::index_api::VectorIndexUnderTest;
-    use contextra_ports::checkpoint::{Checkpoint, CheckpointCoordinator};
-    #[allow(deprecated)]
-    use contextra_ports::embedding::TextGenerator;
+    use contextra_ports::checkpoint::Checkpoint;
     use contextra_ports::embedding::{
         ContextSegment, EmbeddingProvider, LlmTextGenerator, LlmTextGeneratorStreaming,
         TextEmbeddingEngine,
     };
-    use contextra_ports::graph_index::{AllSources, GraphIndex};
-    use contextra_ports::lifecycle::{
-        ContextPreparer, GroundingAssessment, GroundingValidator, ResponseGroundingValidator,
-    };
-    use contextra_ports::observability::DriftStatusProvider;
-    use contextra_ports::reranker::Reranker;
     use contextra_ports::storage::StorageEngine;
     use contextra_ports::text_index::{SegmentSynthesizer, SyncTextIndex};
-    use contextra_ports::vector_index::HybridSearchProvider;
     use contextra_ports::{
-        BoxFuture, BoxStream, ContextChunk, DocId, EntityId, RequestContext, RerankResult, Result,
-        TenantId, TokenBudget, TxId, WorkflowState,
+        BoxFuture, BoxStream, DocId, RequestContext, Result, TenantId, TxId, WorkflowState,
     };
     use std::mem::drop;
     use std::ops::Bound;
@@ -40,58 +30,16 @@ pub mod check {
         drop(fut);
     }
 
-    /// Verifies that [`CheckpointCoordinator`] methods can be invoked in generic contexts.
-    pub async fn assert_checkpoint_coordinator_contract<T: CheckpointCoordinator>(t: &T, tx: TxId) {
-        drop(
-            t.create_named_checkpoint("name", "coll", 0, tx, Default::default())
-                .await,
-        );
-        drop(t.restore_named_checkpoint("name").await);
-        drop(t.drop_named_checkpoint("name").await);
-        drop(t.list_named_checkpoints().await);
-    }
-
-    /// Verifies that [`VectorIndexUnderTest`] and [`HybridSearchProvider`] methods can be invoked.
-    pub fn assert_vector_index_contract<T: VectorIndexUnderTest + HybridSearchProvider>(
-        t: &T,
-        doc: DocId,
-    ) {
+    /// Verifies that [`VectorIndexUnderTest`] methods can be invoked.
+    pub fn assert_vector_index_contract<T: VectorIndexUnderTest>(t: &T, doc: DocId) {
         drop(t.all_doc_ids());
-        drop(t.search_hybrid("query", &[0.0; 4], 10));
         drop(t.search(&[0.0; 4], 10));
         drop(t.insert(TxId(1), doc, &[0.0; 4]));
     }
 
-    /// Verifies that [`GraphIndex`] methods can be invoked.
-    pub fn assert_graph_index_contract<T: GraphIndex>(t: &T, e1: EntityId, e2: EntityId) {
-        drop(t.traverse_at(e1, 2, &AllSources));
-        drop(t.multi_traverse_at(&[e1, e2], 2, &AllSources));
-        drop(t.stats());
-    }
-
-    /// Verifies that [`GroundingValidator`], [`ResponseGroundingValidator`], and [`ContextPreparer`] can be invoked.
-    pub fn assert_lifecycle_contract<
-        T: GroundingValidator + ResponseGroundingValidator + ContextPreparer,
-    >(
-        t: &T,
-        chunks: &[ContextChunk],
-        assessment: &GroundingAssessment,
-        budget: &TokenBudget,
-    ) {
-        drop(t.validate_grounding("resp", chunks));
-        drop(t.score_grounding("resp", &["src"]));
-        drop(t.prepare_context(chunks.to_vec(), budget, 0.5));
-        let _ = assessment.is_grounded;
-    }
-
-    /// Verifies that [`EmbeddingProvider`], [`LlmTextGeneratorStreaming`], [`LlmTextGenerator`], and [`TextGenerator`] can be invoked.
-    #[allow(deprecated)]
+    /// Verifies that [`EmbeddingProvider`], [`LlmTextGeneratorStreaming`], and [`LlmTextGenerator`] can be invoked.
     pub fn assert_embedding_contract<
-        T: EmbeddingProvider
-            + LlmTextGeneratorStreaming
-            + TextEmbeddingEngine
-            + LlmTextGenerator
-            + TextGenerator,
+        T: EmbeddingProvider + LlmTextGeneratorStreaming + TextEmbeddingEngine + LlmTextGenerator,
     >(
         t: &T,
         tenant: TenantId,
@@ -99,23 +47,9 @@ pub mod check {
     ) {
         let _ = t.provider_name();
         let _ = t.embedding_dim();
-        let fut: BoxFuture<'_, Result<String>> = t.generate_text("prompt");
-        drop(fut);
         let stream: BoxStream<'_, Result<String>> = t.generate_stream("prompt");
         drop(stream);
         drop(t.generate_with_context(tenant, seg));
-    }
-
-    /// Verifies that [`DriftStatusProvider`] methods can be invoked.
-    pub fn assert_observability_contract<T: DriftStatusProvider>(t: &T) {
-        let _ = t.overall_drift_status();
-    }
-
-    /// Verifies that [`Reranker`] methods can be invoked.
-    pub fn assert_reranker_contract<T: Reranker>(t: &T, results: &[RerankResult]) {
-        drop(t.rerank("q", &[]));
-        t.record_implicit_feedback(results, 1);
-        let _ = t.rerank_deadline_ms();
     }
 
     /// Verifies that [`SyncTextIndex`] and [`SegmentSynthesizer`] methods can be invoked.

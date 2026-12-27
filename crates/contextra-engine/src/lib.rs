@@ -31,8 +31,6 @@ pub(crate) mod commit;
 pub mod compute_pool;
 pub(crate) mod engine;
 pub(crate) mod erasure;
-#[cfg(feature = "decay-controller")]
-pub mod maintenance;
 pub(crate) mod packer;
 pub mod relations;
 pub(crate) mod sealed;

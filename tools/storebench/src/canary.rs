@@ -727,10 +727,7 @@ fn dir_fingerprint(root: &Path) -> Result<(u64, u64), ContextraError> {
     let mut total = 0u64;
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     for path in files {
-        let rel = path
-            .strip_prefix(root)
-            .map_err(internal)?
-            .to_string_lossy();
+        let rel = path.strip_prefix(root).map_err(internal)?.to_string_lossy();
         for b in rel.as_bytes() {
             hash ^= u64::from(*b);
             hash = hash.wrapping_mul(0x0100_0000_01b3);
@@ -1077,7 +1074,8 @@ impl Runner {
             },
         )?];
         let (bytes_after, fp_after) = dir_fingerprint(&case.root.join("db"))?;
-        let ciphertext_changed = encrypted.then_some(bytes_after != bytes_before || fp_after != fp_before);
+        let ciphertext_changed =
+            encrypted.then_some(bytes_after != bytes_before || fp_after != fp_before);
         let mut sites_hit = BTreeSet::new();
         eprintln!(
             "[kanarie] {label}: {} Abbruchpunkte aus {points_total}, {} Schreibstellen",

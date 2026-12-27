@@ -1,10 +1,9 @@
-//! Indexing subsystem port contracts (SyncTextIndex, GraphIndex).
+//! Indexing subsystem port contracts (SyncTextIndex, VectorIndexStats).
 
-pub use crate::graph_index::{GraphIndex, GraphIndexStats};
 pub use crate::text_index::{SegmentSynthesizer, SyncTextIndex, TextIndexStats};
-pub use crate::vector_index::{HybridSearchProvider, VectorIndexStats};
+pub use crate::vector_index::VectorIndexStats;
 
 /// Prelude for indexing ports.
 pub mod prelude {
-    pub use super::{GraphIndex, SyncTextIndex};
+    pub use super::SyncTextIndex;
 }

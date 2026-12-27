@@ -1,8 +1,5 @@
-//! Vector index statistics and hybrid search port contracts.
+//! Vector index statistics port contracts.
 
-use super::BoxFuture;
-use crate::types::ContextChunk;
-use crate::Result;
 use serde::{Deserialize, Serialize};
 
 /// Statistics for a vector index.
@@ -20,17 +17,6 @@ pub struct VectorIndexStats {
     /// Number of full index rebuilds completed.
     #[serde(default)]
     pub rebuild_count: u64,
-}
-
-/// Contract for executing hybrid (vector + text) queries for profile routing.
-pub trait HybridSearchProvider: Send + Sync {
-    /// Executes a hybrid query returning matched context chunks with relevance scores.
-    fn search_hybrid<'a>(
-        &'a self,
-        query_text: &'a str,
-        query_embedding: &'a [f32],
-        top_k: usize,
-    ) -> BoxFuture<'a, Result<Vec<ContextChunk>>>;
 }
 
 #[cfg(test)]

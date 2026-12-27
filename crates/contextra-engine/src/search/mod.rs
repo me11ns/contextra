@@ -4,11 +4,7 @@
 //! `TextSignal`), gewichtete RRF-Fusion (`fuse_weighted`), einmalige Hydration
 //! (`hydrate_once`).
 
-#[cfg(feature = "calibration")]
-pub mod calibration;
 pub(crate) mod deadline;
-#[cfg(feature = "dibud")]
-pub mod dibud;
 pub mod fusion;
 pub mod hydrate;
 pub(crate) mod rescore;

@@ -48,9 +48,6 @@ pub mod commit_applier;
 pub mod commit_sink;
 /// Embedding provider and LLM generation traits.
 pub mod embedding;
-/// Graph mutation and CSR traversal port traits.
-/// Graph index traits and CSR statistics.
-pub mod graph_index;
 /// Unique ID generator port trait and atomic implementation.
 pub mod id_gen;
 /// Synchroner Persistenz-Port `IndexCache` für ableitbare Schichten (`Z-9`, `B-152`).
@@ -59,14 +56,8 @@ pub mod index_cache;
 pub mod index_cache_format;
 /// Synchroner Lese-Port `KvRead` und leihender Cursor `KvCursor` (`B-152`).
 pub mod kv_read;
-/// Grounding validator traits and context preparer contracts.
-pub mod lifecycle;
 /// Metrics reporting port trait.
 pub mod metrics;
-/// Observability and lifecycle re-exports.
-pub mod observability;
-/// Reranker port trait for cross-encoder post-retrieval ranking.
-pub mod reranker;
 /// Random number generator port trait and SplitMix64 implementation.
 pub mod rng;
 /// Storage layer scanners and physical purgers (Vertrag V1, SPEC §12.7.4).
@@ -84,9 +75,9 @@ pub mod vfs;
 pub mod env;
 /// Filesystem abstractions (Vfs, VfsFile) with sub-prelude.
 pub mod fs;
-/// Indexing subsystem abstractions (VectorIndex, TextIndex, GraphIndex) with sub-prelude.
+/// Indexing subsystem abstractions (SyncTextIndex) with sub-prelude.
 pub mod index;
-/// Inference subsystem abstractions (Embedding, Reranker) with sub-prelude.
+/// Inference subsystem abstractions (Embedding) with sub-prelude.
 pub mod inference;
 /// Policy subsystem abstractions (`EgressPolicy`) with sub-prelude.
 pub mod policy;
@@ -97,7 +88,6 @@ pub use clock::*;
 pub use commit_applier::*;
 pub use commit_sink::{CommitHandle, CommitSink, CommitStatus};
 pub use embedding::*;
-pub use graph_index::*;
 pub use id_gen::*;
 pub use index_cache::{IndexCache, IndexCacheMeta};
 pub use index_cache_format::{
@@ -105,10 +95,7 @@ pub use index_cache_format::{
     INDEX_CACHE_HEADER_LEN, MAX_INDEX_CACHE_BYTES,
 };
 pub use kv_read::{KvCursor, KvRead};
-pub use lifecycle::*;
 pub use metrics::*;
-pub use observability::*;
-pub use reranker::*;
 pub use rng::*;
 pub use scanner::{LayerScanner, LayerWitness, ScanSession, ScanTechnique, WitnessLayer};
 pub use storage::*;
@@ -126,13 +113,10 @@ mod dyn_safety {
 
     fn _assert_dyn_storage(_: Option<&dyn StorageEngine>) {}
     fn _assert_dyn_metrics_sink(_: Option<&dyn MetricsSink>) {}
-    fn _assert_dyn_graph(_: Option<&dyn GraphIndex>) {}
     fn _assert_dyn_embedding(_: Option<&dyn TextEmbeddingEngine>) {}
-    fn _assert_dyn_response_grounding_validator(_: Option<&dyn ResponseGroundingValidator>) {}
     fn _assert_dyn_clock(_: Option<&dyn Clock>) {}
     fn _assert_dyn_rng(_: Option<&dyn Rng>) {}
     fn _assert_dyn_id_gen(_: Option<&dyn IdGen>) {}
-    fn _assert_dyn_reranker(_: Option<&dyn Reranker>) {}
     fn _assert_dyn_layer_scanner(_: Option<&dyn LayerScanner>) {}
     fn _assert_dyn_read_gate(_: Option<&dyn ReadGate>) {}
     fn _assert_dyn_erasure_layer(_: Option<&dyn ErasureLayer>) {}
@@ -193,12 +177,10 @@ mod dyn_safety {
     fn test_dyn_safety_compiles() {
         _assert_dyn_storage(None);
         _assert_dyn_metrics_sink(None);
-        _assert_dyn_graph(None);
         _assert_dyn_embedding(None);
         _assert_dyn_clock(None);
         _assert_dyn_rng(None);
         _assert_dyn_id_gen(None);
-        _assert_dyn_reranker(None);
         _assert_dyn_layer_scanner(None);
         _assert_dyn_read_gate(None);
         _assert_dyn_erasure_layer(None);

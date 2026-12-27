@@ -15,12 +15,6 @@ ring = "3"
 
 [features]
 test-utils = []
-# Gruppe 05: adaptiver Decay-Controller (reine Berechnung), Default aus.
-decay-controller = []
-# Gruppe 09: Kalibrierung (Platt, Konformal), Default aus.
-calibration = []
-# Gruppe 09: DiBuD (budgetierte RRF-Fusion mit zertifiziertem Präfix), Default aus.
-dibud = []
 
 [dependencies]
 contextra-types = { workspace = true }

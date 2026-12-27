@@ -256,13 +256,18 @@ fn async_spuren(src: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// `I-GRA-4` (graph `G4`, `D-72`): `GraphIndex` ist synchron und ohne I/O.
+/// `I-GRA-4` (graph `G4`, `D-72`): `GraphIndex` wurde entfernt; wird die Datei je wieder
+/// angelegt, muss sie synchron und ohne I/O bleiben.
 #[test]
 fn g4_graph_index_synchron() -> Result<(), String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut verstoesse = Vec::new();
     for rel in GRAPH_TRAIT_DATEIEN {
-        let src = std::fs::read_to_string(root.join(rel)).map_err(|e| format!("{rel}: {e}"))?;
+        let path = root.join(rel);
+        if !path.exists() {
+            continue;
+        }
+        let src = std::fs::read_to_string(&path).map_err(|e| format!("{rel}: {e}"))?;
         let treffer = async_spuren(&src);
         if !treffer.is_empty() {
             verstoesse.push(format!("{rel}: {treffer:?}"));

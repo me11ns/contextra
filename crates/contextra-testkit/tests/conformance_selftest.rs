@@ -13,15 +13,15 @@
 #![allow(clippy::panic, clippy::unwrap_used)]
 
 use contextra_ports::{
-    AllSources, BoxFuture, Clock, GraphIndex, GraphIndexStats, MetricsSink, Rng, SeededRng,
-    SourceScope, StorageEngine, StorageStats, TextIndexStats, VectorIndexStats, Vfs,
+    BoxFuture, Clock, MetricsSink, Rng, SeededRng, StorageEngine, StorageStats, TextIndexStats,
+    VectorIndexStats, Vfs,
 };
 use contextra_testkit::conformance::*;
 use contextra_testkit::{
-    FaultVfs, InMemoryGraphIndex, InMemoryStorageEngine, InMemoryTextIndex, InMemoryVectorIndex,
-    ManualClock, TestMetricsSink, TextIndexUnderTest, VectorIndexUnderTest,
+    FaultVfs, InMemoryStorageEngine, InMemoryTextIndex, InMemoryVectorIndex, ManualClock,
+    TestMetricsSink, TextIndexUnderTest, VectorIndexUnderTest,
 };
-use contextra_types::{DocId, EntityId, PprConfig, Result, ScoredDocument, TxId};
+use contextra_types::{DocId, Result, ScoredDocument, TxId};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -201,66 +201,6 @@ impl TextIndexUnderTest for BuggyDeleteTextIndex {
     }
 }
 
-// ANCHOR[contextra-testkit:SELFTEST-MUTANT-GRAPH-001]
-/// Mutante GraphIndex, die `max_hops` ignoriert und nur einen Hop weit sucht.
-#[derive(Clone, Debug)]
-struct BuggyOneHopGraphIndex(InMemoryGraphIndex);
-
-impl GraphIndex for BuggyOneHopGraphIndex {
-    fn traverse_at(
-        &self,
-        start_node: EntityId,
-        _max_hops: usize,
-        scope: &dyn SourceScope,
-    ) -> Result<Vec<(EntityId, f32)>> {
-        // BUG: immer nur ein Hop.
-        self.0.traverse_at(start_node, 1, scope)
-    }
-
-    fn personalized_page_rank_at(
-        &self,
-        seed_nodes: &[EntityId],
-        config: &PprConfig,
-        scope: &dyn SourceScope,
-    ) -> Result<Vec<(EntityId, f32)>> {
-        self.0.personalized_page_rank_at(seed_nodes, config, scope)
-    }
-
-    fn stats(&self) -> Result<GraphIndexStats> {
-        self.0.stats()
-    }
-}
-
-/// Mutante GraphIndex, die den Herkunfts-Scope ignoriert (`D-150`, `E-53`).
-#[derive(Clone, Debug)]
-struct ScopeBlindGraphIndex(InMemoryGraphIndex);
-
-impl GraphIndex for ScopeBlindGraphIndex {
-    fn traverse_at(
-        &self,
-        start_node: EntityId,
-        max_hops: usize,
-        _scope: &dyn SourceScope,
-    ) -> Result<Vec<(EntityId, f32)>> {
-        // BUG: zurückgezogene Quellen bleiben sichtbar.
-        self.0.traverse_at(start_node, max_hops, &AllSources)
-    }
-
-    fn personalized_page_rank_at(
-        &self,
-        seed_nodes: &[EntityId],
-        config: &PprConfig,
-        _scope: &dyn SourceScope,
-    ) -> Result<Vec<(EntityId, f32)>> {
-        self.0
-            .personalized_page_rank_at(seed_nodes, config, &AllSources)
-    }
-
-    fn stats(&self) -> Result<GraphIndexStats> {
-        self.0.stats()
-    }
-}
-
 // ANCHOR[contextra-testkit:SELFTEST-MUTANT-CLOCK-001]
 /// Mutante Uhr, deren monotone Zeit bei jedem Abruf sinkt.
 #[derive(Debug)]
@@ -394,45 +334,6 @@ async fn test_text_index_conformance_mutant_red() {
             assert_eq!(failure.test_case, "delete_never_retrievable");
         }
         Ok(_) => panic!("BuggyDeleteTextIndex must fail conformance test suite"),
-    }
-}
-
-// ANCHOR[contextra-testkit:SELFTEST-RUN-GRP-GREEN-001]
-// Prüft, dass der In-Memory-Graphindex alle Verträge der GraphIndex-Suite erfüllt.
-#[test]
-fn test_graph_index_conformance_reference_green() {
-    let res = run_graph_index_suite(InMemoryGraphIndex::from_parts);
-    assert!(
-        res.is_ok(),
-        "InMemoryGraphIndex must pass conformance: {res:?}"
-    );
-}
-
-// ANCHOR[contextra-testkit:SELFTEST-RUN-GRP-RED-001]
-// Prüft, dass der Graph-Mutant mit abgeschnittener Traversierung als ConformanceFailure erkannt wird.
-#[test]
-fn test_graph_index_conformance_mutant_red() {
-    let res = run_graph_index_suite(|entities, edges| {
-        BuggyOneHopGraphIndex(InMemoryGraphIndex::from_parts(entities, edges))
-    });
-    match res {
-        Err(failure) => {
-            assert_eq!(failure.suite_name, "GraphIndex");
-            assert_eq!(failure.test_case, "traversal");
-        }
-        Ok(_) => panic!("BuggyOneHopGraphIndex must fail conformance test suite"),
-    }
-}
-
-// Prüft, dass ein Graph, der den Herkunfts-Scope ignoriert, rot wird (`D-150`).
-#[test]
-fn test_graph_index_conformance_scope_mutant_red() {
-    let res = run_graph_index_suite(|entities, edges| {
-        ScopeBlindGraphIndex(InMemoryGraphIndex::from_parts(entities, edges))
-    });
-    match res {
-        Err(failure) => assert_eq!(failure.test_case, "source_scope"),
-        Ok(_) => panic!("ScopeBlindGraphIndex must fail conformance test suite"),
     }
 }
 

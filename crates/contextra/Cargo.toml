@@ -74,3 +74,7 @@ path = "tests/key_provider.rs"
 [[test]]
 name = "tenant"
 path = "tests/tenant.rs"
+
+[[test]]
+name = "reingest_nach_loeschung"
+path = "tests/reingest_nach_loeschung.rs"

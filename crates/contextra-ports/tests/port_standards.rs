@@ -13,10 +13,9 @@ use contextra_ports::policy::EgressDecision;
 use contextra_ports::scanner::{MeasureKind, ScanSession};
 use contextra_ports::{
     BoxFuture, CatalogColId, CollectionName, CommitRequest, CommitSeq, ContextSegment,
-    GenerationId, GroundingAssessment, InMemoryMetricsSink, KvPair, LayerError, LayerScanner,
-    MetricKey, MetricsSink, RequestContext, ResolvedScope, Result, ScanMethod, ScanTechnique,
-    StorageEngine, StorageStats, SystemClock, TenantId, TxId, VerifiedVia, Vfs, VfsFile,
-    VfsOpenOptions, WitnessLayer,
+    GenerationId, InMemoryMetricsSink, KvPair, LayerError, LayerScanner, MetricKey, MetricsSink,
+    RequestContext, ResolvedScope, Result, ScanMethod, ScanTechnique, StorageEngine, StorageStats,
+    SystemClock, TenantId, TxId, VerifiedVia, Vfs, VfsFile, VfsOpenOptions, WitnessLayer,
 };
 use contextra_types::{DocKey, ErasureError, ErasureId, LayerErrorKind, TargetKind};
 use futures_util::FutureExt;
@@ -76,17 +75,11 @@ fn debug_von_inhaltstypen_zeigt_nur_laengen() {
         EgressDecision::Redact("GEHEIM".into()),
         EgressDecision::Deny("regel-4".into()),
     ];
-    let grounding = GroundingAssessment {
-        score: 0.5,
-        is_grounded: false,
-        reason: Some("GEHEIM".into()),
-    };
-    let ausgabe = format!("{segment:?} {egress:?} {grounding:?}");
+    let ausgabe = format!("{segment:?} {egress:?}");
     assert!(!ausgabe.contains("GEHEIM"), "{ausgabe}");
     assert!(ausgabe.contains("text_len: 6"), "{ausgabe}");
     assert!(ausgabe.contains("Redact(len=6)"), "{ausgabe}");
     assert!(ausgabe.contains("regel-4"), "{ausgabe}");
-    assert!(ausgabe.contains("reason_len: Some(6)"), "{ausgabe}");
 }
 
 // ── `VfsFile`-Standardmethoden (B-157) ──

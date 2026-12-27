@@ -9,15 +9,15 @@
 
 use bytes::Bytes;
 use contextra_ports::{
-    BoxFuture, Clock, GraphIndex, GraphIndexStats, Rng, SourceScope, StorageEngine, StorageStats,
-    TextIndexStats, VectorIndexStats, Vfs, VfsFile, VfsOpenOptions,
+    BoxFuture, Clock, Rng, StorageEngine, StorageStats, TextIndexStats, VectorIndexStats, Vfs,
+    VfsFile, VfsOpenOptions,
 };
 use contextra_testkit::conformance::*;
 use contextra_testkit::{
-    FaultVfs, InMemoryGraphIndex, InMemoryStorageEngine, InMemoryTextIndex, InMemoryVectorIndex,
-    TextIndexUnderTest, VectorIndexUnderTest,
+    FaultVfs, InMemoryStorageEngine, InMemoryTextIndex, InMemoryVectorIndex, TextIndexUnderTest,
+    VectorIndexUnderTest,
 };
-use contextra_types::{DocId, EntityId, PprConfig, Result, ScoredDocument, TxId};
+use contextra_types::{DocId, Result, ScoredDocument, TxId};
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -367,102 +367,6 @@ async fn text_suite_every_case_can_fail() {
             }
         })
         .await;
-        assert_red(result, case, bug);
-    }
-}
-
-// ────────────────────────────────────── GraphIndex ───────────────────────────────────────
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum GraphBug {
-    OneHop,
-    PhantomOnSelfLoop,
-    MultiAscending,
-    PprToEveryone,
-    ScopeBlind,
-    StatsOffByOne,
-}
-
-struct Graph {
-    inner: InMemoryGraphIndex,
-    bug: GraphBug,
-}
-
-impl GraphIndex for Graph {
-    fn traverse_at(
-        &self,
-        start: EntityId,
-        hops: usize,
-        scope: &dyn SourceScope,
-    ) -> Result<Vec<(EntityId, f32)>> {
-        let hops = if self.bug == GraphBug::OneHop {
-            1
-        } else {
-            hops
-        };
-        let scope: &dyn SourceScope = if self.bug == GraphBug::ScopeBlind {
-            &contextra_ports::AllSources
-        } else {
-            scope
-        };
-        let mut hits = self.inner.traverse_at(start, hops, scope)?;
-        if self.bug == GraphBug::PhantomOnSelfLoop && start.inner() == 50 {
-            hits.push((EntityId::try_new(999).unwrap(), 0.1));
-        }
-        Ok(hits)
-    }
-    fn multi_traverse_at(
-        &self,
-        starts: &[EntityId],
-        hops: usize,
-        scope: &dyn SourceScope,
-    ) -> Result<Vec<(EntityId, f32)>> {
-        let mut all = Vec::new();
-        for start in starts {
-            all.extend(self.traverse_at(*start, hops, scope)?);
-        }
-        all.sort_by(|a, b| b.1.total_cmp(&a.1));
-        if self.bug == GraphBug::MultiAscending {
-            all.push((EntityId::try_new(999).unwrap(), 2.0));
-        }
-        Ok(all)
-    }
-    fn personalized_page_rank_at(
-        &self,
-        seeds: &[EntityId],
-        config: &PprConfig,
-        scope: &dyn SourceScope,
-    ) -> Result<Vec<(EntityId, f32)>> {
-        let mut hits = self.inner.personalized_page_rank_at(seeds, config, scope)?;
-        if self.bug == GraphBug::PprToEveryone {
-            hits.push((EntityId::try_new(12).unwrap(), 0.1));
-        }
-        Ok(hits)
-    }
-    fn stats(&self) -> Result<GraphIndexStats> {
-        let mut stats = self.inner.stats()?;
-        if self.bug == GraphBug::StatsOffByOne {
-            stats.num_edges += 1;
-        }
-        Ok(stats)
-    }
-}
-
-#[test]
-fn graph_suite_every_case_can_fail() {
-    use GraphBug::*;
-    for (bug, case) in [
-        (OneHop, "traversal"),
-        (PhantomOnSelfLoop, "self_loop"),
-        (MultiAscending, "multi_traverse"),
-        (PprToEveryone, "ppr"),
-        (ScopeBlind, "source_scope"),
-        (StatsOffByOne, "stats"),
-    ] {
-        let result = run_graph_index_suite(|entities, edges| Graph {
-            inner: InMemoryGraphIndex::from_parts(entities, edges),
-            bug,
-        });
         assert_red(result, case, bug);
     }
 }

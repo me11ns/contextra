@@ -18,10 +18,10 @@
 | `contextra-text` | Ring 0 | beta | ja | `crates/contextra-text` | `contextra-ports`, `contextra-types` | `domain-vocabs` (Default: `domain-vocabs`) |
 | `contextra-types` | Ring 0 | beta | ja | `crates/contextra-types` | – | – |
 | `contextra-vector` | Ring 0 | beta | ja | `crates/contextra-vector` | `contextra-ports`, `contextra-simd`, `contextra-types` | `adaptive-ef`, `rabitq` |
-| `contextra-store` | Ring 1 | beta | ja | `crates/contextra-store` | `contextra-crypto`, `contextra-ports`, `contextra-sys`, `contextra-types` | `exp1-sst-only-probe`, `fault-injection`, `memory-only-storage`, `test-hooks` |
+| `contextra-store` | Ring 1 | beta | ja | `crates/contextra-store` | `contextra-crypto`, `contextra-ports`, `contextra-sys`, `contextra-types` | `fault-injection`, `memory-only-storage`, `test-hooks` |
 | `contextra-infer-http` | Ring 2 | alpha | nein | `crates/contextra-infer-http` | `contextra-ports`, `contextra-types` (opt) | `client`, `ports-compat` (Default: `client`, `ports-compat`) |
 | `contextra-ingest` | Ring 2 | alpha | ja | `crates/contextra-ingest` | `contextra-types` | `all-formats`, `fmt-docx`, `fmt-email`, `fmt-pdf`, `ingest-office`, `xml`, `zip-container` (Default: `ingest-office`) |
-| `contextra-engine` | Ring 3 | beta | ja | `crates/contextra-engine` | `contextra-crypto`, `contextra-ports`, `contextra-store`, `contextra-text`, `contextra-types`, `contextra-vector` | `calibration`, `decay-controller`, `dibud`, `test-utils` |
+| `contextra-engine` | Ring 3 | beta | ja | `crates/contextra-engine` | `contextra-crypto`, `contextra-ports`, `contextra-store`, `contextra-text`, `contextra-types`, `contextra-vector` | `test-utils` |
 | `contextra` | Ring 4 | beta | ja | `crates/contextra` | `contextra-engine`, `contextra-infer-http` (opt), `contextra-ingest`, `contextra-ports`, `contextra-store`, `contextra-sys`, `contextra-types` | `http-embeddings`, `ingest-office` (Default: `http-embeddings`, `ingest-office`) |
 | `contextra-cli` | Ring 4 | alpha | ja | `crates/contextra-cli` | `contextra-mcp`, `contextra-sys`, `contextra` | `ingest-office` (Default: `ingest-office`) |
 | `contextra-mcp` | Ring 4 | beta | ja | `crates/contextra-mcp` | `contextra-ports`, `contextra-sys`, `contextra-types`, `contextra` | `ingest-office`, `test-utils` (Default: `ingest-office`) |

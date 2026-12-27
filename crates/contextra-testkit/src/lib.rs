@@ -74,10 +74,6 @@ pub mod erasure_model;
 /// Virtuelles Dateisystem mit deterministischer Fehlerinjektion (I/O- und fsync-Failures).
 pub mod fault_vfs;
 
-// ANCHOR[contextra-testkit:MOD-IN-MEM-GRAPH-001]
-/// Deterministische In-Memory-Referenzimplementierung des `GraphIndex`-Ports.
-pub mod in_memory_graph;
-
 // ANCHOR[contextra-testkit:MOD-IN-MEM-STORE-001]
 /// Transaktionale In-Memory-Referenzimplementierung des `StorageEngine`-Ports.
 pub mod in_memory_store;
@@ -111,7 +107,6 @@ pub mod bench_support;
 
 /// Baukasten-Zielmodul `doubles`: Test-Doubles, In-Memory-Referenzen und steuerbare Uhren.
 pub mod doubles {
-    pub use crate::in_memory_graph::InMemoryGraphIndex;
     pub use crate::in_memory_store::InMemoryStorageEngine;
     pub use crate::in_memory_text::InMemoryTextIndex;
     pub use crate::in_memory_vector::InMemoryVectorIndex;
@@ -131,7 +126,6 @@ pub mod model {
 
 // Re-Exports der zentralen Typen für bequemen Zugriff in Testsuiten
 pub use fault_vfs::{FaultConfig, FaultVfs};
-pub use in_memory_graph::InMemoryGraphIndex;
 pub use in_memory_store::InMemoryStorageEngine;
 pub use in_memory_text::InMemoryTextIndex;
 pub use in_memory_vector::InMemoryVectorIndex;
