@@ -154,7 +154,10 @@ pub fn recall_at_k(retrieved: &[u64], ground_truth: &[usize], k: usize) -> f64 {
     (hits as f64) / (gt_limit as f64)
 }
 
-/// Führt ANN-Benchmark durch: variiert ef_search, misst QPS vs Recall Trade-off
+/// Führt ANN-Benchmark durch: variiert ef_search, misst QPS vs Recall Trade-off.
+///
+/// Schreibt nur dann eine JSON-Datei, wenn `output_path` gesetzt ist (oder über
+/// [`run_ann_benchmark_to_path`]), sodass `cargo test` `benchmarks/results/` nicht verändert.
 pub async fn run_ann_benchmark(
     base_vectors: Vec<Vec<f32>>,
     query_vectors: Vec<Vec<f32>>,
@@ -164,9 +167,106 @@ pub async fn run_ann_benchmark(
     ef_construction: usize,
     ef_search_values: &[usize],
 ) -> Result<AnnBenchResult> {
+    run_ann_benchmark_to_path(
+        base_vectors,
+        query_vectors,
+        ground_truth,
+        dataset_name,
+        DistanceMetric::Euclidean,
+        m,
+        ef_construction,
+        ef_search_values,
+        None,
+    )
+    .await
+}
+
+/// Führt eine einzelne `ef_search`-Messung durch. Nur die Dauer von `reader.search(...)`
+/// fließt in `search_time` (und damit in `QPS`) ein — nicht `on_result` / Recall-Berechnung.
+fn measure_ef_point<F>(
+    reader: &contextra_vector::index::VectorReader<'_>,
+    query_vectors: &[Vec<f32>],
+    allowed: &RoaringBitmap,
+    k: usize,
+    ef: usize,
+    mut on_result: F,
+) -> Result<(EfPoint, Histogram<u64>)>
+where
+    F: FnMut(usize, &[u64]) -> f64,
+{
+    let mut ef_hist = Histogram::<u64>::new_with_bounds(1, 60_000_000, 3)?;
+    let mut total_recall = 0.0f64;
+    let mut search_time = std::time::Duration::ZERO;
+
+    for (q_idx, q) in query_vectors.iter().enumerate() {
+        let q_start = Instant::now();
+        let results = reader.search(&SearchRequest::new(q, k, allowed).with_ef(ef))?;
+        let elapsed = q_start.elapsed();
+        search_time += elapsed;
+        let elapsed_us = elapsed.as_micros() as u64;
+
+        let _ = ef_hist.record(elapsed_us.max(1));
+
+        #[allow(clippy::cast_possible_truncation)]
+        let retrieved_ids: Vec<u64> = results
+            .into_iter()
+            .map(|(slot, _)| u64::from(slot.0))
+            .collect();
+        total_recall += on_result(q_idx, &retrieved_ids);
+    }
+
+    let total_time_sec = search_time.as_secs_f64();
+    let qps = if total_time_sec > 0.0 {
+        (query_vectors.len() as f64) / total_time_sec
+    } else {
+        0.0
+    };
+
+    let mean_recall = if !query_vectors.is_empty() {
+        total_recall / (query_vectors.len() as f64)
+    } else {
+        0.0
+    };
+
+    Ok((
+        EfPoint {
+            ef_search: ef,
+            recall_at_10: mean_recall,
+            qps,
+        },
+        ef_hist,
+    ))
+}
+
+/// Wie [`run_ann_benchmark`], jedoch mit expliziter Distanzmetrik und optionalem Ausgabepfad.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_ann_benchmark_to_path(
+    base_vectors: Vec<Vec<f32>>,
+    query_vectors: Vec<Vec<f32>>,
+    ground_truth: Vec<Vec<usize>>,
+    dataset_name: &str,
+    metric: DistanceMetric,
+    m: usize,
+    ef_construction: usize,
+    ef_search_values: &[usize],
+    output_path: Option<&Path>,
+) -> Result<AnnBenchResult> {
     let n_vectors = base_vectors.len();
     let dimension = base_vectors.first().map(|v| v.len()).unwrap_or(128);
     let k = 10;
+
+    if m != 16 || ef_construction != 100 {
+        eprintln!(
+            "WARNUNG: ann_benchmarks nutzt HnswConfig::default (m=16, ef_construction=100); \
+             übergeben wurden m={m}, ef_construction={ef_construction}"
+        );
+    }
+    match metric {
+        DistanceMetric::Euclidean | DistanceMetric::Cosine | DistanceMetric::DotProduct => {}
+        other => {
+            anyhow::bail!("nicht unterstützte Distanzmetrik in ann_benchmarks: {other:?}");
+        }
+    }
 
     let mut qps_recalls: Vec<(f64, f64)> = Vec::new();
     let mut per_ef: Vec<EfPoint> = Vec::new();
@@ -175,11 +275,9 @@ pub async fn run_ann_benchmark(
     let mut last_hist = Histogram::<u64>::new_with_bounds(1, 60_000_000, 3)?;
 
     // Ein Aufbau für alle `ef`-Werte: Flat-Tail füllen, HNSW-Präfix über alle Slots bauen und
-    // veröffentlichen (Weg der Engine, `VectorWriter` + `BuildJob`). `m` und `ef_construction`
-    // sind im Index fest (`HnswConfig::default`); die Parameter bleiben für die Ergebnisbeschriftung.
-    let _ = (m, ef_construction);
+    // veröffentlichen (Weg der Engine, `VectorWriter` + `BuildJob`).
     let mut writer = VectorWriter::new(VectorConfig {
-        metric: DistanceMetric::Euclidean,
+        metric,
         flat_threshold: 1_000,
         tail_limit: n_vectors.saturating_add(1),
         build_seed: 42,
@@ -198,7 +296,7 @@ pub async fn run_ann_benchmark(
     let build_secs = build_start.elapsed().as_secs_f64();
     let outcome = writer.publish_build(built)?;
     println!(
-        "  HNSW-Aufbau: {build_secs:.2} s, Ergebnis {outcome:?}, abgedeckt {}",
+        "  HNSW-Aufbau ({metric:?}): {build_secs:.2} s, Ergebnis {outcome:?}, abgedeckt {}",
         writer.hnsw_covered()
     );
     let reader = writer.reader();
@@ -206,54 +304,18 @@ pub async fn run_ann_benchmark(
     allowed.insert_range(0..upto);
 
     for &ef in ef_search_values {
-        let mut ef_hist = Histogram::<u64>::new_with_bounds(1, 60_000_000, 3)?;
-        let mut total_recall = 0.0f64;
+        let (point, ef_hist) =
+            measure_ef_point(&reader, &query_vectors, &allowed, k, ef, |q_idx, ids| {
+                recall_at_k(ids, &ground_truth[q_idx], k)
+            })?;
 
-        // Nur die Suche zählt für QPS, nicht die Recall-Berechnung.
-        let mut search_time = std::time::Duration::ZERO;
-
-        for (q_idx, q) in query_vectors.iter().enumerate() {
-            let q_start = Instant::now();
-            let results = reader.search(&SearchRequest::new(q, k, &allowed).with_ef(ef))?;
-            let elapsed = q_start.elapsed();
-            search_time += elapsed;
-            let elapsed_us = elapsed.as_micros() as u64;
-
-            let _ = ef_hist.record(elapsed_us.max(1));
-
-            #[allow(clippy::cast_possible_truncation)]
-            let retrieved_ids: Vec<u64> = results
-                .into_iter()
-                .map(|(slot, _)| u64::from(slot.0))
-                .collect();
-            let rec = recall_at_k(&retrieved_ids, &ground_truth[q_idx], k);
-            total_recall += rec;
-        }
-
-        let total_time_sec = search_time.as_secs_f64();
-        let qps = if total_time_sec > 0.0 {
-            (query_vectors.len() as f64) / total_time_sec
-        } else {
-            0.0
-        };
-
-        let mean_recall = if !query_vectors.is_empty() {
-            total_recall / (query_vectors.len() as f64)
-        } else {
-            0.0
-        };
-
-        if mean_recall > max_recall {
-            max_recall = mean_recall;
+        if point.recall_at_10 > max_recall {
+            max_recall = point.recall_at_10;
         }
 
         last_hist = ef_hist;
-        qps_recalls.push((qps, mean_recall));
-        per_ef.push(EfPoint {
-            ef_search: ef,
-            recall_at_10: mean_recall,
-            qps,
-        });
+        qps_recalls.push((point.qps, point.recall_at_10));
+        per_ef.push(point);
     }
 
     let find_qps_for_recall = |target_recall: f64| -> f64 {
@@ -285,13 +347,15 @@ pub async fn run_ann_benchmark(
         per_ef,
     };
 
-    // Save to benchmarks/results/ann_results.json per APM-5
-    let results_dir = Path::new("benchmarks/results");
-    if !results_dir.exists() {
-        std::fs::create_dir_all(results_dir)?;
+    if let Some(path) = output_path {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() && !parent.exists() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let json = serde_json::to_string_pretty(&res)?;
+        std::fs::write(path, json)?;
     }
-    let json = serde_json::to_string_pretty(&res)?;
-    std::fs::write(results_dir.join("ann_results.json"), json)?;
 
     Ok(res)
 }
@@ -318,14 +382,16 @@ pub async fn run_ann_benchmark_synthetic() -> Result<AnnBenchResult> {
     let base = generate_synthetic_vectors(20_000, 128, 42);
     let queries = generate_synthetic_vectors(200, 128, 99);
     let gt = compute_ground_truth(&base, &queries, 10, DistanceMetric::Euclidean);
-    run_ann_benchmark(
+    run_ann_benchmark_to_path(
         base,
         queries,
         gt,
         "synthetic-20k-128d",
+        DistanceMetric::Euclidean,
         16,
         100,
         &[10, 50, 100, 200, 400],
+        Some(Path::new("benchmarks/results/ann_results.json")),
     )
     .await
 }
@@ -365,5 +431,45 @@ mod latenz_tests {
             .await
             .expect("ann");
         assert_eq!(res.latency_ef_search, 64);
+    }
+
+    #[test]
+    fn qps_misst_nur_suchzeit_ohne_recall_berechnung() {
+        let base = generate_synthetic_vectors(200, 8, 7);
+        let queries = generate_synthetic_vectors(10, 8, 8);
+        let mut writer = VectorWriter::new(VectorConfig {
+            metric: DistanceMetric::Euclidean,
+            flat_threshold: 1_000,
+            tail_limit: 256,
+            build_seed: 42,
+            store_raw: true,
+        });
+        for (idx, v) in base.iter().enumerate() {
+            let _ = writer
+                .insert(ChunkSlot(u32::try_from(idx).expect("slot")), v)
+                .expect("insert");
+        }
+        let mut allowed = RoaringBitmap::new();
+        allowed.insert_range(0..200u32);
+        let reader = writer.reader();
+
+        // 10 * 25ms künstliche Verzögerung im Recall-Callback -> Wandzeit > 250ms (< 40 QPS).
+        // Da QPS nur die reine Suchzeit misst, muss QPS deutlich darüber liegen.
+        let wall_start = Instant::now();
+        let (point, _hist) = measure_ef_point(&reader, &queries, &allowed, 10, 32, |_i, _ids| {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            1.0
+        })
+        .expect("measure_ef_point");
+        let wall_qps = (queries.len() as f64) / wall_start.elapsed().as_secs_f64();
+        assert!(
+            wall_qps < 50.0,
+            "Testannahme verletzt: wall_qps={wall_qps:.1}"
+        );
+        assert!(
+            point.qps > wall_qps * 5.0,
+            "QPS darf Recall-Verzögerung nicht enthalten: qps={:.1}, wall_qps={wall_qps:.1}",
+            point.qps
+        );
     }
 }

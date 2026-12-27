@@ -29,7 +29,7 @@ from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_lib.stats import git_state  # noqa: E402
-from bench_lib import hygiene  # noqa: E402
+from bench_lib import hygiene, testparse  # noqa: E402
 from bench_lib import (  # noqa: E402
     E2E_BIN_CMD,
     E2E_CRATE,
@@ -56,9 +56,30 @@ from bench_lib import (  # noqa: E402
 )
 
 ALL_SUITES = ["static", "fsync", "stress", "loom", "miri", "asan", "tsan", "fuzz"]
-STRESS_FEATURES = ("fault-injection", "test-hooks", "inspect")
+STRESS_FEATURES = testparse.TEST_FEATURES
+UNSAFE_ISLANDS = {"contextra-simd", "contextra-sys"}
 LOOM_CRITICAL = {"store", "engine", "testkit"}  # Workspace-Crates mit Loom-Modellen (vgl. bench_all.py)
 TSAN_CRATES = {"store", "engine", "vector"}
+
+
+def _host_triple(root: Path, env: dict[str, str]) -> str:
+    """Ermittelt das Host-Triple ueber `rustc -vV` (Fallback x86_64-unknown-linux-gnu)."""
+    try:
+        p = subprocess.run(
+            ["rustc", "-vV"],
+            cwd=root,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if p.returncode == 0:
+            m = re.search(r"^host:\s*(\S+)", p.stdout, re.M)
+            if m:
+                return m.group(1)
+    except (subprocess.SubprocessError, OSError):
+        pass
+    return "x86_64-unknown-linux-gnu"
 
 FSYNC_TRACE_LINE = re.compile(
     r"^\s*(?:\[pid\s+\d+\]\s+|\d+\s+)?"
@@ -188,7 +209,7 @@ def _write_outputs(
 
     fails = ["# Fehlerauszuege (`bench_verify.py`)", ""]
     for s in steps:
-        if s["status"] in ("FAIL", "TIMEOUT", "PARTIAL", "UNGUELTIG"):
+        if s["status"] in ("FAIL", "TIMEOUT", "PARTIAL", "UNGUELTIG", "ABGEBROCHEN", "SKIPPED"):
             fails += [f"## `{s['schritt']}` ({s['status']})", "", s["detail"], ""]
             lp = outdir / s["log"] if s.get("log") else None
             if lp and lp.is_file():
@@ -244,6 +265,7 @@ def main() -> int:
     ap.add_argument("--data-dir")
     ap.add_argument("--resume")
     ap.add_argument("--out-dir")
+    ap.add_argument("--gaps-ok", action="store_true", help="SKIPPED/PENDING/PARTIAL erlauben (Exit 0)")
     ap.add_argument("--list", action="store_true", help="Geplante Schritte anzeigen")
     args = ap.parse_args()
 
@@ -360,20 +382,28 @@ def main() -> int:
         # 1. STATIC SUITE
         if "static" in suites:
             print("=== Suite: static ===")
-            # unsafe inventory
+            # unsafe inventory (Nicht-Insel-Crates mit Produktions-unsafe sind rot)
             step_idx += 1
             u_map = {short_crate_name(c): unsafe_count(pkgs[c]["dir"]) for c in sel_crates}
             u_nz = {k: v for k, v in u_map.items() if v}
+            u_bad = [f"{short_crate_name(c)}={u_map[short_crate_name(c)]}" for c in sel_crates
+                     if u_map[short_crate_name(c)] > 0 and c not in UNSAFE_ISLANDS]
+            u_status = "FAIL" if u_bad else "PASS"
+            u_detail = (
+                f"{sum(u_nz.values())} unsafe in {len(u_nz)} Crates: "
+                + ", ".join(f"{k}={v}" for k, v in sorted(u_nz.items(), key=lambda kv: -kv[1]))
+            )
+            if u_bad:
+                u_detail += " | verboten ausserhalb Unsafe-Inseln: " + ", ".join(u_bad)
             _record(
                 {
                     "schritt": "unsafe_inventar",
                     "gruppe": "static",
-                    "status": "PASS",
-                    "rc": 0,
+                    "status": u_status,
+                    "rc": 0 if u_status == "PASS" else 1,
                     "sekunden": 0.1,
                     "rss_mb": 0.0,
-                    "detail": f"{sum(u_nz.values())} unsafe in {len(u_nz)} Crates: "
-                    + ", ".join(f"{k}={v}" for k, v in sorted(u_nz.items(), key=lambda kv: -kv[1])),
+                    "detail": u_detail,
                     "log": "",
                 }
             )
@@ -384,15 +414,23 @@ def main() -> int:
             p_tot = {k: sum(v.values()) for k, v in p_map.items()}
             p_status = "PASS"
             p_detail = f"{sum(p_tot.values())} Panic-Stellen im Nicht-Test-Code"
-            if args.panic_baseline and Path(args.panic_baseline).is_file():
-                try:
-                    base = json.loads(Path(args.panic_baseline).read_text(encoding="utf-8"))
-                    worse = [f"{k}:{v}>{base[k]}" for k, v in p_tot.items() if k in base and v > int(base[k])]
-                    if worse:
+            if args.panic_baseline:
+                pb_path = Path(args.panic_baseline)
+                if not pb_path.is_file():
+                    p_status = "FAIL"
+                    p_detail += f" | Panic-Baseline fehlt: {pb_path}"
+                else:
+                    try:
+                        base = json.loads(pb_path.read_text(encoding="utf-8"))
+                        if not isinstance(base, dict):
+                            raise ValueError("JSON-Objekt erwartet")
+                        worse = [f"{k}:{v}>{base[k]}" for k, v in p_tot.items() if k in base and v > int(base[k])]
+                        if worse:
+                            p_status = "FAIL"
+                            p_detail += " | Ratchet verletzt: " + ", ".join(worse)
+                    except (OSError, ValueError, TypeError) as exc:
                         p_status = "FAIL"
-                        p_detail += " | Ratchet verletzt: " + ", ".join(worse)
-                except (OSError, ValueError):
-                    pass
+                        p_detail += f" | Panic-Baseline unlesbar ({pb_path}): {exc}"
             _record(
                 {
                     "schritt": "panic_flaeche",
@@ -419,9 +457,15 @@ def main() -> int:
             if shutil.which("cargo-deny", path=run_env.get("PATH")):
                 step_idx += 1
                 _record(_run_cmd_step("deny", "static", ["cargo", "deny", "check"], root, run_env, outdir, step_idx, 900))
+            else:
+                step_idx += 1
+                _record({"schritt": "deny", "gruppe": "static", "status": "SKIPPED", "rc": None, "sekunden": 0.0, "rss_mb": 0.0, "detail": "cargo-deny fehlt", "log": ""})
             if shutil.which("cargo-audit", path=run_env.get("PATH")):
                 step_idx += 1
                 _record(_run_cmd_step("audit", "static", ["cargo", "audit"], root, run_env, outdir, step_idx, 900))
+            else:
+                step_idx += 1
+                _record({"schritt": "audit", "gruppe": "static", "status": "SKIPPED", "rc": None, "sekunden": 0.0, "rss_mb": 0.0, "detail": "cargo-audit fehlt", "log": ""})
 
             # Per-Crate Clippy (--no-deps)
             for c in sel_crates:
@@ -509,6 +553,8 @@ def main() -> int:
                 s_env["CARGO_BUILD_JOBS"] = str(jobs_now)
                 if fast_build:
                     # Nur fuer Stress-Testkompilierung: verhindert 3600s-OOM/Link-Timeouts auf 9.7 GiB Host
+                    # Eigenes Target-Dir, damit Release-Artefakte ohne LTO nicht andere Laeufe vergiften.
+                    s_env["CARGO_TARGET_DIR"] = str(target_dir / "stress-fast")
                     s_env["CARGO_PROFILE_RELEASE_LTO"] = "off"
                     s_env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"] = "4"
 
@@ -574,6 +620,8 @@ def main() -> int:
                 _record({"schritt": sname, "gruppe": "stress", "status": status, "rc": 0 if status == "PASS" else 1, "sekunden": round(time.time() - t0, 1), "rss_mb": round(peak_rss, 1), "detail": detail, "log": log_rel})
 
         # 4. DEEP SUITES (loom, miri, asan, tsan, fuzz)
+        host_triple = _host_triple(root, run_env) if ("asan" in suites or "tsan" in suites) else ""
+
         if "loom" in suites:
             print("=== Suite: loom ===")
             preempt = args.loom_preemptions or (2 if args.profil in ("smoke", "laptop") else 3)
@@ -589,11 +637,20 @@ def main() -> int:
                     continue
                 step_idx += 1
                 l_env = dict(run_env)
-                l_env["RUSTFLAGS"] = (l_env.get("RUSTFLAGS", "") + " --cfg loom --cfg contextra_loom").strip()
+                cfg = testparse.loom_cfg(d)
+                l_env["RUSTFLAGS"] = (l_env.get("RUSTFLAGS", "") + f" --cfg {cfg}").strip()
                 l_env["CARGO_TARGET_DIR"] = str(target_dir / "loom")
                 l_env["LOOM_MAX_PREEMPTIONS"] = str(preempt)
                 t_args = [x for tname in loom_tests for x in ("--test", tname)]
-                _record(_run_cmd_step(f"loom__{sc}", "loom", ["cargo", "test", "--release", "-p", c, "--locked", "--no-fail-fast"] + t_args, root, l_env, outdir, step_idx, 1200, mem_limit_mb))
+                st = _run_cmd_step(f"loom__{sc}", "loom", ["cargo", "test", "--release", "-p", c, "--locked", "--no-fail-fast"] + t_args, root, l_env, outdir, step_idx, 1200, mem_limit_mb)
+                if st["status"] == "PASS" and st.get("log"):
+                    ltxt = read_text(outdir / st["log"])
+                    ran = sum(int(m.group(1)) for m in re.finditer(r"^test result: \w+\. (\d+) passed", ltxt, re.M))
+                    if ran == 0:
+                        st["status"] = "FAIL"
+                        st["rc"] = 1
+                        st["detail"] = f"Loom-Test lief mit 0 ausgefuehrten Tests (cfg={cfg})"
+                _record(st)
 
         if "miri" in suites:
             print("=== Suite: miri ===")
@@ -617,7 +674,7 @@ def main() -> int:
                 a_env["RUSTFLAGS"] = (a_env.get("RUSTFLAGS", "") + " -Zsanitizer=address").strip()
                 a_env["CARGO_TARGET_DIR"] = str(target_dir / "asan")
                 step_idx += 1
-                _record(_run_cmd_step(f"san__asan__{sc}", "asan", ["cargo", f"+{nightly}", "test", "-p", c, "--locked", "--lib", "--target", "x86_64-unknown-linux-gnu", "-Zbuild-std"], root, a_env, outdir, step_idx, 1200, mem_limit_mb))
+                _record(_run_cmd_step(f"san__asan__{sc}", "asan", ["cargo", f"+{nightly}", "test", "-p", c, "--locked", "--lib", "--target", host_triple, "-Zbuild-std"], root, a_env, outdir, step_idx, 1200, mem_limit_mb))
 
         if "tsan" in suites:
             print("=== Suite: tsan ===")
@@ -629,7 +686,7 @@ def main() -> int:
                 t_env["RUSTFLAGS"] = (t_env.get("RUSTFLAGS", "") + " -Zsanitizer=thread").strip()
                 t_env["CARGO_TARGET_DIR"] = str(target_dir / "tsan")
                 step_idx += 1
-                _record(_run_cmd_step(f"san__tsan__{sc}", "tsan", ["cargo", f"+{nightly}", "test", "-p", c, "--locked", "--lib", "--target", "x86_64-unknown-linux-gnu", "-Zbuild-std"], root, t_env, outdir, step_idx, 1200, mem_limit_mb))
+                _record(_run_cmd_step(f"san__tsan__{sc}", "tsan", ["cargo", f"+{nightly}", "test", "-p", c, "--locked", "--lib", "--target", host_triple, "-Zbuild-std"], root, t_env, outdir, step_idx, 1200, mem_limit_mb))
 
         if "fuzz" in suites:
             print("=== Suite: fuzz ===")
@@ -652,12 +709,17 @@ def main() -> int:
 
     meta["duration_min"] = round((time.time() - t_start) / 60.0, 2)
     _write_outputs(outdir, root, meta, steps, clippy_rows)
-    bad = [s for s in steps if s["status"] in ("FAIL", "TIMEOUT", "UNGUELTIG", "ABGEBROCHEN")]
-    print(f"\nFertig in {meta['duration_min']} min. Schritte={len(steps)}, rot={len(bad)} -> {outdir}/summary.md")
+    bad = [s for s in steps if s["status"] in ("FAIL", "TIMEOUT", "UNGUELTIG", "ABGEBROCHEN", "PARTIAL")]
+    gaps = [s for s in steps if s["status"] in ("SKIPPED", "PENDING")]
+    print(f"\nFertig in {meta['duration_min']} min. Schritte={len(steps)}, rot={len(bad)}, luecken={len(gaps)} -> {outdir}/summary.md")
     if not steps and not meta.get("abbruchgrund"):
         print("Fehler: Auswahl ergibt 0 Schritte (Suites/Crates passen nicht), nichts gemessen", file=sys.stderr)
         return 1
-    return 1 if (bad or meta.get("abbruchgrund")) else 0
+    if bad or meta.get("abbruchgrund"):
+        return 1
+    if gaps and not args.gaps_ok:
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

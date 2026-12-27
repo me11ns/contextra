@@ -212,7 +212,8 @@ impl HygieneReport {
 
 /// Leert den Seiten-Cache für alle regulären Dateien unter `dir` via `POSIX_FADV_DONTNEED`.
 /// Versucht zusätzlich `/proc/sys/vm/drop_caches`, falls der Prozess Schreibrechte (root) hat.
-pub fn evict_dir_page_cache(dir: &Path) -> Result<usize, ContextraError> {
+/// Gibt `(Dateianzahl, Methode)` zurück (`"drop_caches"` oder `"fadvise_dontneed"`).
+pub fn evict_dir_page_cache(dir: &Path) -> Result<(usize, &'static str), ContextraError> {
     fn walk(path: &Path, count: &mut usize) -> Result<(), ContextraError> {
         let entries = std::fs::read_dir(path)?;
         for entry in entries {
@@ -234,17 +235,23 @@ pub fn evict_dir_page_cache(dir: &Path) -> Result<usize, ContextraError> {
     if dir.exists() {
         walk(dir, &mut count)?;
     }
-    drop_caches(Path::new("/proc/sys/vm/drop_caches"))?;
-    Ok(count)
+    let method = drop_caches(Path::new("/proc/sys/vm/drop_caches"))?;
+    Ok((count, method))
 }
 
 /// Ohne Root reicht `DONTNEED`: fehlende Rechte oder ein fehlendes bzw. schreibgeschütztes
-/// `/proc` sind kein Fehler. Jeder andere Fehler bricht ab, sonst gälte ein warmer Lauf als kalt.
-fn drop_caches(control: &Path) -> Result<(), ContextraError> {
+/// `/proc` sind kein Fehler, werden aber explizit als `"fadvise_dontneed"` ausgewiesen.
+/// Jeder andere Fehler bricht ab, sonst gälte ein warmer Lauf als kalt.
+fn drop_caches(control: &Path) -> Result<&'static str, ContextraError> {
     use std::io::ErrorKind::{NotFound, PermissionDenied, ReadOnlyFilesystem};
     match std::fs::OpenOptions::new().write(true).open(control) {
-        Ok(mut dc) => Ok(dc.write_all(b"3\n")?),
-        Err(e) if matches!(e.kind(), NotFound | PermissionDenied | ReadOnlyFilesystem) => Ok(()),
+        Ok(mut dc) => {
+            dc.write_all(b"3\n")?;
+            Ok("drop_caches")
+        }
+        Err(e) if matches!(e.kind(), NotFound | PermissionDenied | ReadOnlyFilesystem) => {
+            Ok("fadvise_dontneed")
+        }
         Err(e) => Err(e.into()),
     }
 }
@@ -358,6 +365,9 @@ pub struct ColdStartSample {
     pub first_search_ms: f64,
     pub total_ms: f64,
     pub hits: usize,
+    /// Tatsächlich angewendete Cache-Leerung (`"drop_caches"`, `"fadvise_dontneed"` oder `"none"`).
+    #[serde(default)]
+    pub page_cache_eviction: String,
 }
 
 /// Einzelmessung Physical-AI-Latenz unter gleichzeitigem Schreiben (offene Last + Coordinated Omission).
@@ -395,6 +405,20 @@ pub struct SearchSample {
     pub recall_at_10: f64,
     pub mrr: f64,
     pub queries: usize,
+    /// Optionale Vektor-Suchlatenzen (1 Thread), falls `dim > 0`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vec_p50_1t_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vec_p95_1t_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vec_p99_1t_ms: Option<f64>,
+    /// Optionale Hybrid-Suchlatenzen (1 Thread, Text + Vektor), falls `dim > 0`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hybrid_p50_1t_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hybrid_p95_1t_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hybrid_p99_1t_ms: Option<f64>,
     /// Speicher nach den Suchen, Seitencache der Datenbank inbegriffen.
     #[serde(default)]
     pub cgroup: Option<CgroupMemory>,
@@ -563,6 +587,18 @@ pub struct BackendResults {
     pub search_8t_p50_ms: Measured<SummaryStats>,
     pub search_8t_p95_ms: Measured<SummaryStats>,
     pub search_8t_p99_ms: Measured<SummaryStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_vec_1t_p50_ms: Option<Measured<SummaryStats>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_vec_1t_p95_ms: Option<Measured<SummaryStats>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_vec_1t_p99_ms: Option<Measured<SummaryStats>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_hybrid_1t_p50_ms: Option<Measured<SummaryStats>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_hybrid_1t_p95_ms: Option<Measured<SummaryStats>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_hybrid_1t_p99_ms: Option<Measured<SummaryStats>>,
     pub recall_at_10: Measured<SummaryStats>,
     pub mrr: Measured<SummaryStats>,
     pub write_docs_per_sec: Measured<SummaryStats>,
@@ -641,11 +677,22 @@ fn parse_proc_status(content: &str) -> Result<RssSample, ContextraError> {
     })
 }
 
-/// Erzeugt ein temporäres Arbeitsverzeichnis auf der realen Platte (`target/storebench-tmp`),
-/// um `/tmp` (`tmpfs`) nicht zu füllen und reale `ext4`/`fsync`-Kosten zu messen.
+/// Bestimmt das Basisverzeichnis für temporäre Messdaten (`BENCH_DATA_DIR`, Rückfall
+/// `"target/storebench-tmp"`).
+fn bench_tempdir_base(env_val: Option<&str>) -> PathBuf {
+    match env_val {
+        Some(v) if !v.trim().is_empty() => PathBuf::from(v),
+        _ => PathBuf::from("target/storebench-tmp"),
+    }
+}
+
+/// Erzeugt ein temporäres Arbeitsverzeichnis auf der realen Platte (`BENCH_DATA_DIR` oder
+/// `target/storebench-tmp`), um `/tmp` (`tmpfs`) nicht zu füllen und reale `ext4`/`fsync`-Kosten
+/// zu messen.
 pub fn bench_tempdir() -> Result<tempfile::TempDir, ContextraError> {
-    let base = Path::new("target/storebench-tmp");
-    std::fs::create_dir_all(base)?;
+    let env_dir = std::env::var("BENCH_DATA_DIR").ok();
+    let base = bench_tempdir_base(env_dir.as_deref());
+    std::fs::create_dir_all(&base)?;
     Ok(tempfile::tempdir_in(base)?)
 }
 fn parse_kib(s: &str) -> Option<u64> {
@@ -687,6 +734,8 @@ pub trait DynBackend: Send + Sync {
     fn delete_doc_dyn(&mut self, doc_key: &str) -> Result<(), ContextraError>;
     fn close_dyn(self: Box<Self>) -> Result<(), ContextraError>;
     fn doctor_check_dyn(&self) -> Result<String, ContextraError>;
+    fn wait_quiesce_dyn(&self, timeout: Duration) -> Result<(), ContextraError>;
+    fn compact_now_dyn(&self) -> Result<bool, ContextraError>;
 }
 
 impl<T: Backend + Sync + 'static> DynBackend for T {
@@ -713,6 +762,14 @@ impl<T: Backend + Sync + 'static> DynBackend for T {
 
     fn doctor_check_dyn(&self) -> Result<String, ContextraError> {
         self.doctor_check()
+    }
+
+    fn wait_quiesce_dyn(&self, timeout: Duration) -> Result<(), ContextraError> {
+        self.wait_quiesce(timeout)
+    }
+
+    fn compact_now_dyn(&self) -> Result<bool, ContextraError> {
+        self.compact_now()
     }
 }
 
@@ -767,9 +824,12 @@ pub fn worker_coldstart(
     dim: usize,
     cold_cache: bool,
 ) -> Result<ColdStartSample, ContextraError> {
-    if cold_cache {
-        let _ = evict_dir_page_cache(dir)?;
-    }
+    let page_cache_eviction = if cold_cache {
+        let (_, method) = evict_dir_page_cache(dir)?;
+        method.to_string()
+    } else {
+        "none".to_string()
+    };
     let dim_u32 =
         u32::try_from(dim).map_err(|_| ContextraError::InvalidInput("dim overflow".into()))?;
     let t0 = Instant::now();
@@ -791,6 +851,7 @@ pub fn worker_coldstart(
         first_search_ms,
         total_ms,
         hits: hits.len(),
+        page_cache_eviction,
     })
 }
 
@@ -803,8 +864,12 @@ pub fn worker_search(
 ) -> Result<SearchSample, ContextraError> {
     let dim_u32 =
         u32::try_from(dim).map_err(|_| ContextraError::InvalidInput("dim overflow".into()))?;
-    evict_dir_page_cache(dir)?;
+    let _ = evict_dir_page_cache(dir)?;
     let be: Arc<Box<dyn DynBackend>> = Arc::new(open_backend_dyn(kind, dir, dim_u32)?);
+    // Auf Hintergrundaufbau (insb. Vektorindex) warten, bevor die Suchlatenzen gemessen werden.
+    if dim > 0 {
+        be.wait_quiesce_dyn(Duration::from_secs(30))?;
+    }
     let gold = generate_gold_set(seed, total_chunks);
 
     // Warmup
@@ -812,7 +877,7 @@ pub fn worker_search(
         let _ = be.search_dyn(Some(&q.query), None, 10)?;
     }
 
-    // 1-Thread-Messung + Recall@10 / MRR
+    // 1-Thread-Messung (BM25) + Recall@10 / MRR
     let mut lat_1t = Vec::with_capacity(gold.len());
     let mut hits_at_10 = 0usize;
     let mut rr_sum = 0.0_f64;
@@ -832,6 +897,37 @@ pub fn worker_search(
         }
     }
     lat_1t.sort_unstable();
+
+    // Zusätzliche Vektor- und Hybrid-Suchmessung (1 Thread), falls `dim > 0`.
+    let (vec_p50_1t_ms, vec_p95_1t_ms, vec_p99_1t_ms, hybrid_p50_1t_ms, hybrid_p95_1t_ms, hybrid_p99_1t_ms) =
+        if dim > 0 {
+            let query_vecs: Vec<Vec<f32>> = (0..gold.len())
+                .map(|i| generate_chunk(seed ^ 0x51ed, i, total_chunks.max(10), dim).vector)
+                .collect();
+            let mut lat_vec = Vec::with_capacity(gold.len());
+            let mut lat_hyb = Vec::with_capacity(gold.len());
+            for (q, vec) in gold.iter().zip(query_vecs.iter()) {
+                let t0 = Instant::now();
+                let _ = be.search_dyn(None, Some(vec), 10)?;
+                lat_vec.push(u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX));
+
+                let t1 = Instant::now();
+                let _ = be.search_dyn(Some(&q.query), Some(vec), 10)?;
+                lat_hyb.push(u64::try_from(t1.elapsed().as_nanos()).unwrap_or(u64::MAX));
+            }
+            lat_vec.sort_unstable();
+            lat_hyb.sort_unstable();
+            (
+                Some(percentile_ms(&lat_vec, 0.50)),
+                Some(percentile_ms(&lat_vec, 0.95)),
+                Some(percentile_ms(&lat_vec, 0.99)),
+                Some(percentile_ms(&lat_hyb, 0.50)),
+                Some(percentile_ms(&lat_hyb, 0.95)),
+                Some(percentile_ms(&lat_hyb, 0.99)),
+            )
+        } else {
+            (None, None, None, None, None, None)
+        };
 
     // 8-Thread-Messung
     let gold_arc = Arc::new(gold);
@@ -881,6 +977,12 @@ pub fn worker_search(
         recall_at_10: (hits_at_10 as f64) / q_count,
         mrr: rr_sum / q_count,
         queries: gold_arc.len(),
+        vec_p50_1t_ms,
+        vec_p95_1t_ms,
+        vec_p99_1t_ms,
+        hybrid_p50_1t_ms,
+        hybrid_p95_1t_ms,
+        hybrid_p99_1t_ms,
         cgroup,
     })
 }
@@ -1088,9 +1190,10 @@ pub fn worker_erasure(
     let control = format!("Kj4Rt{seed}h{rep}Pf6Gd");
     let doc_key = "canary-doc";
     {
-        let mut be = open_backend_dyn(kind, dir, dim_u32)?;
-        // Ein paar Hintergrunddokumente + Canary
-        populate_corpus(be.as_ref(), seed, 20, dim)?;
+        let be = open_backend_dyn(kind, dir, dim_u32)?;
+        // Genug Hintergrunddokumente + Canary + explizite Verdichtung, damit die Kanarie
+        // vor dem Löschen in SSTables/Segmenten liegt (nicht nur in MemTable/WAL, `B-1111`).
+        populate_corpus(be.as_ref(), seed, 200, dim)?;
         let vec_opt = if dim > 0 {
             Some(vec![0.05_f32; dim])
         } else {
@@ -1110,7 +1213,18 @@ pub fn worker_erasure(
                 vector: vec_opt,
             }],
         )?;
+        // Einmal schließen und neu öffnen flusht MemTable/WAL sicher in persistente Dateien.
+        let _ = be.compact_now_dyn()?;
+        be.wait_quiesce_dyn(Duration::from_secs(30))?;
+        be.close_dyn()?;
+    }
+
+    {
+        let mut be = open_backend_dyn(kind, dir, dim_u32)?;
+        let _ = be.compact_now_dyn()?;
         be.delete_doc_dyn(doc_key)?;
+        let _ = be.compact_now_dyn()?;
+        be.wait_quiesce_dyn(Duration::from_secs(30))?;
         be.close_dyn()?;
     }
 
@@ -1387,12 +1501,13 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), ContextraError> {
     Ok(())
 }
 
-/// Zweites Öffnen/Schließen als Ersatz für `Contextra::quiesce(timeout)` (`B-750`),
-/// damit ausstehende Recovery-/Inventur-Schritte vor dem Kopieren abgeschlossen sind.
+/// Ruft `Contextra::quiesce(timeout)` (`B-750`) auf, damit ausstehende Recovery-/
+/// Vektorindex-Arbeiten vor dem Kopieren abgeschlossen sind.
 pub fn worker_quiesce(kind: BackendKind, dir: &Path, dim: usize) -> Result<(), ContextraError> {
     let dim_u32 =
         u32::try_from(dim).map_err(|_| ContextraError::InvalidInput("dim overflow".into()))?;
     let be = open_backend_dyn(kind, dir, dim_u32)?;
+    be.wait_quiesce_dyn(Duration::from_secs(30))?;
     be.close_dyn()?;
     Ok(())
 }
@@ -1448,8 +1563,13 @@ pub fn worker_consistency_check(
         u32::try_from(dim).map_err(|_| ContextraError::InvalidInput("dim overflow".into()))?;
     let be = open_backend_dyn(kind, dir, dim_u32)?;
     let doc_info = be.doctor_check_dyn()?;
-    let _hits = be.search_dyn(Some("Foerderung von Waerme Pumpen"), None, 5)?;
+    let hits = be.search_dyn(Some("Foerderung von Waerme Pumpen"), None, 5)?;
     be.close_dyn()?;
+    if hits.is_empty() {
+        return Err(ContextraError::Internal(
+            "Konsistenzpruefung: Rauchsuche lieferte keine Treffer".into(),
+        ));
+    }
     Ok(doc_info)
 }
 
@@ -1624,6 +1744,12 @@ pub struct SearchStatsBundle {
     pub p50_8t: SummaryStats,
     pub p95_8t: SummaryStats,
     pub p99_8t: SummaryStats,
+    pub vec_p50_1t: Option<SummaryStats>,
+    pub vec_p95_1t: Option<SummaryStats>,
+    pub vec_p99_1t: Option<SummaryStats>,
+    pub hybrid_p50_1t: Option<SummaryStats>,
+    pub hybrid_p95_1t: Option<SummaryStats>,
+    pub hybrid_p99_1t: Option<SummaryStats>,
     pub recall_at_10: SummaryStats,
     pub mrr: SummaryStats,
     pub cgroup: Measured<CgroupStats>,
@@ -1643,6 +1769,12 @@ pub fn measure_search(
     let mut p50_8t = Vec::with_capacity(repeats);
     let mut p95_8t = Vec::with_capacity(repeats);
     let mut p99_8t = Vec::with_capacity(repeats);
+    let mut vec_p50_1t = Vec::with_capacity(repeats);
+    let mut vec_p95_1t = Vec::with_capacity(repeats);
+    let mut vec_p99_1t = Vec::with_capacity(repeats);
+    let mut hybrid_p50_1t = Vec::with_capacity(repeats);
+    let mut hybrid_p95_1t = Vec::with_capacity(repeats);
+    let mut hybrid_p99_1t = Vec::with_capacity(repeats);
     let mut recall = Vec::with_capacity(repeats);
     let mut mrr = Vec::with_capacity(repeats);
     let mut cgroups = Vec::with_capacity(repeats);
@@ -1679,6 +1811,20 @@ pub fn measure_search(
         p50_8t.push(s.p50_8t_ms);
         p95_8t.push(s.p95_8t_ms);
         p99_8t.push(s.p99_8t_ms);
+        if let (Some(v50), Some(v95), Some(v99)) =
+            (s.vec_p50_1t_ms, s.vec_p95_1t_ms, s.vec_p99_1t_ms)
+        {
+            vec_p50_1t.push(v50);
+            vec_p95_1t.push(v95);
+            vec_p99_1t.push(v99);
+        }
+        if let (Some(h50), Some(h95), Some(h99)) =
+            (s.hybrid_p50_1t_ms, s.hybrid_p95_1t_ms, s.hybrid_p99_1t_ms)
+        {
+            hybrid_p50_1t.push(h50);
+            hybrid_p95_1t.push(h95);
+            hybrid_p99_1t.push(h99);
+        }
         recall.push(s.recall_at_10);
         mrr.push(s.mrr);
         cgroups.push(s.cgroup);
@@ -1691,6 +1837,15 @@ pub fn measure_search(
         p50_8t: SummaryStats::from_samples(p50_8t),
         p95_8t: SummaryStats::from_samples(p95_8t),
         p99_8t: SummaryStats::from_samples(p99_8t),
+        vec_p50_1t: (!vec_p50_1t.is_empty()).then(|| SummaryStats::from_samples(vec_p50_1t)),
+        vec_p95_1t: (!vec_p95_1t.is_empty()).then(|| SummaryStats::from_samples(vec_p95_1t)),
+        vec_p99_1t: (!vec_p99_1t.is_empty()).then(|| SummaryStats::from_samples(vec_p99_1t)),
+        hybrid_p50_1t: (!hybrid_p50_1t.is_empty())
+            .then(|| SummaryStats::from_samples(hybrid_p50_1t)),
+        hybrid_p95_1t: (!hybrid_p95_1t.is_empty())
+            .then(|| SummaryStats::from_samples(hybrid_p95_1t)),
+        hybrid_p99_1t: (!hybrid_p99_1t.is_empty())
+            .then(|| SummaryStats::from_samples(hybrid_p99_1t)),
         recall_at_10: SummaryStats::from_samples(recall),
         mrr: SummaryStats::from_samples(mrr),
         cgroup: cgroup_stats(&cgroups),
@@ -1845,7 +2000,7 @@ pub fn measure_crash(
             )
             .into()
         };
-        let mut child = Command::new(&exe)
+        let mut child = worker_command(&exe)
             .args([
                 "worker-crash-writer",
                 "--backend",
@@ -2169,7 +2324,26 @@ mod tests {
     fn drop_caches_meldet_schreibfehler_und_duldet_fehlende_rechte() {
         // `/dev/full` lässt sich öffnen, jedes Schreiben scheitert mit ENOSPC.
         assert!(drop_caches(Path::new("/dev/full")).is_err());
-        assert!(drop_caches(Path::new("/nicht/vorhanden")).is_ok());
+        assert_eq!(
+            drop_caches(Path::new("/nicht/vorhanden")).unwrap(),
+            "fadvise_dontneed"
+        );
+    }
+
+    #[test]
+    fn bench_tempdir_respektiert_env_var() {
+        assert_eq!(
+            bench_tempdir_base(None),
+            PathBuf::from("target/storebench-tmp")
+        );
+        assert_eq!(
+            bench_tempdir_base(Some("")),
+            PathBuf::from("target/storebench-tmp")
+        );
+        assert_eq!(
+            bench_tempdir_base(Some("/data/storebench")),
+            PathBuf::from("/data/storebench")
+        );
     }
 
     #[test]
@@ -2334,6 +2508,12 @@ mod load_and_erasure_tests {
         }
         fn doctor_check_dyn(&self) -> Result<String, ContextraError> {
             Ok(String::new())
+        }
+        fn wait_quiesce_dyn(&self, _timeout: Duration) -> Result<(), ContextraError> {
+            Ok(())
+        }
+        fn compact_now_dyn(&self) -> Result<bool, ContextraError> {
+            Ok(false)
         }
     }
 

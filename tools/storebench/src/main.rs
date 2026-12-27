@@ -19,6 +19,7 @@ use storebench::measure::{
 };
 use storebench::report::{
     evaluate_rule, red_findings, write_entscheidung_md, EnvironmentInfo, FullReport, StageReport,
+    MIN_DECISIVE_CRASH_CYCLES,
 };
 
 /// 30 s bei 50 Anfragen je Sekunde; p99,9 braucht mehr als 1.000 Werte.
@@ -43,6 +44,7 @@ struct CliArgs {
     start_seq: usize,
     stages: bool,
     cold_cache: bool,
+    allow_short: bool,
 }
 
 fn parse_args() -> Result<CliArgs, ContextraError> {
@@ -67,6 +69,7 @@ fn parse_args() -> Result<CliArgs, ContextraError> {
         start_seq: 0,
         stages: false,
         cold_cache: true,
+        allow_short: false,
     };
 
     while let Some(flag) = args.next() {
@@ -80,6 +83,10 @@ fn parse_args() -> Result<CliArgs, ContextraError> {
         }
         if flag == "--cold-cache" {
             cfg.cold_cache = true;
+            continue;
+        }
+        if flag == "--allow-short" {
+            cfg.allow_short = true;
             continue;
         }
         let val = args.next().ok_or_else(|| {
@@ -282,6 +289,12 @@ fn measure_backend(kind: BackendKind, cfg: &CliArgs) -> BackendResults {
         search_8t_p50_ms,
         search_8t_p95_ms,
         search_8t_p99_ms,
+        search_vec_1t_p50_ms,
+        search_vec_1t_p95_ms,
+        search_vec_1t_p99_ms,
+        search_hybrid_1t_p50_ms,
+        search_hybrid_1t_p95_ms,
+        search_hybrid_1t_p99_ms,
         recall_at_10,
         mrr,
         search_under_load,
@@ -298,6 +311,12 @@ fn measure_backend(kind: BackendKind, cfg: &CliArgs) -> BackendResults {
                 r.clone(),
                 r.clone(),
                 r.clone(),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
                 r.clone(),
                 r.clone(),
                 Some(Measured::from_reason(reason.clone())),
@@ -348,6 +367,12 @@ fn measure_backend(kind: BackendKind, cfg: &CliArgs) -> BackendResults {
                                     Measured::Ok { data: sb.p50_8t },
                                     Measured::Ok { data: sb.p95_8t },
                                     Measured::Ok { data: sb.p99_8t },
+                                    sb.vec_p50_1t.map(|d| Measured::Ok { data: d }),
+                                    sb.vec_p95_1t.map(|d| Measured::Ok { data: d }),
+                                    sb.vec_p99_1t.map(|d| Measured::Ok { data: d }),
+                                    sb.hybrid_p50_1t.map(|d| Measured::Ok { data: d }),
+                                    sb.hybrid_p95_1t.map(|d| Measured::Ok { data: d }),
+                                    sb.hybrid_p99_1t.map(|d| Measured::Ok { data: d }),
                                     Measured::Ok {
                                         data: sb.recall_at_10,
                                     },
@@ -367,6 +392,12 @@ fn measure_backend(kind: BackendKind, cfg: &CliArgs) -> BackendResults {
                                     r.clone(),
                                     r.clone(),
                                     r.clone(),
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
                                     r.clone(),
                                     r,
                                     load_res,
@@ -386,6 +417,12 @@ fn measure_backend(kind: BackendKind, cfg: &CliArgs) -> BackendResults {
                             r.clone(),
                             r.clone(),
                             r.clone(),
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
+                            None,
                             r.clone(),
                             r,
                             Some(Measured::failed(&e)),
@@ -409,6 +446,12 @@ fn measure_backend(kind: BackendKind, cfg: &CliArgs) -> BackendResults {
                         r.clone(),
                         r.clone(),
                         r.clone(),
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
+                        None,
                         r.clone(),
                         r,
                         Some(Measured::NichtGemessen {
@@ -430,6 +473,12 @@ fn measure_backend(kind: BackendKind, cfg: &CliArgs) -> BackendResults {
                     r.clone(),
                     r.clone(),
                     r.clone(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
                     r.clone(),
                     r,
                     Some(Measured::from_reason(e.to_string())),
@@ -489,6 +538,12 @@ fn measure_backend(kind: BackendKind, cfg: &CliArgs) -> BackendResults {
         search_8t_p50_ms,
         search_8t_p95_ms,
         search_8t_p99_ms,
+        search_vec_1t_p50_ms,
+        search_vec_1t_p95_ms,
+        search_vec_1t_p99_ms,
+        search_hybrid_1t_p50_ms,
+        search_hybrid_1t_p95_ms,
+        search_hybrid_1t_p99_ms,
         recall_at_10,
         mrr,
         write_docs_per_sec,
@@ -622,6 +677,15 @@ fn run(cfg: CliArgs) -> Result<(), ContextraError> {
             );
         }
         "all" => {
+            if !cfg.allow_short && cfg.crash_cycles < MIN_DECISIVE_CRASH_CYCLES {
+                return Err(ContextraError::InvalidInput(
+                    format!(
+                        "--crash-cycles {} < {MIN_DECISIVE_CRASH_CYCLES}; fuer Smoke-/Laptoplaefe explizit --allow-short angeben",
+                        cfg.crash_cycles
+                    )
+                    .into(),
+                ));
+            }
             // Sonst gälten nach einem Abbruch die Berichte des Vorlaufs.
             for stale in [&cfg.out, &cfg.entscheidung] {
                 match std::fs::remove_file(stale) {
@@ -661,6 +725,7 @@ fn run(cfg: CliArgs) -> Result<(), ContextraError> {
                         start_seq: cfg.start_seq,
                         stages: false,
                         cold_cache: cfg.cold_cache,
+                        allow_short: cfg.allow_short,
                     };
                     let ctx_s = measure_backend(BackendKind::Contextra, &stage_cfg);
                     let sql_s = measure_backend(BackendKind::Sqlite, &stage_cfg);
@@ -717,6 +782,8 @@ fn run(cfg: CliArgs) -> Result<(), ContextraError> {
                     std::fs::create_dir_all(parent)?;
                 }
             }
+            let hygiene_valid = report.hygiene.valid;
+            let hygiene_reasons = report.hygiene.invalid_reasons.clone();
             let json = serde_json::to_string_pretty(&report)
                 .map_err(|e| ContextraError::Internal(e.to_string().into()))?;
             std::fs::write(&cfg.out, json)?;
@@ -726,14 +793,28 @@ fn run(cfg: CliArgs) -> Result<(), ContextraError> {
                 cfg.out.display(),
                 report.rule_evaluation.recommendation
             );
+            if !hygiene_valid {
+                return Err(ContextraError::Internal(
+                    format!(
+                        "Messhygiene ungueltig (Bericht geschrieben): {}",
+                        hygiene_reasons.join("; ")
+                    )
+                    .into(),
+                ));
+            }
             if !red.is_empty() {
                 return Err(ContextraError::Internal(
                     format!("rote Befunde (Bericht geschrieben): {}", red.join("; ")).into(),
                 ));
             }
         }
-        _ => {
-            println!("Verwendung: storebench all --seed 42 --out results.json");
+        "help" | "-h" | "--help" => {
+            println!("Verwendung: storebench all --seed 42 --out results.json [--allow-short]");
+        }
+        other => {
+            return Err(ContextraError::InvalidInput(
+                format!("unbekanntes Unterkommando: {other}").into(),
+            ));
         }
     }
     Ok(())

@@ -80,8 +80,12 @@ fn bench_vector_index(c: &mut Criterion) {
         b.iter(|| {
             qi = (qi + 1) % queries.len();
             black_box(
-                flat.search(&SearchRequest::new(&queries[qi], 10, &all))
-                    .expect("s"),
+                flat.search(black_box(&SearchRequest::new(
+                    black_box(&queries[qi]),
+                    10,
+                    black_box(&all),
+                )))
+                .expect("s"),
             )
         })
     });
@@ -99,8 +103,14 @@ fn bench_vector_index(c: &mut Criterion) {
     group.bench_function(BenchmarkId::new("flat_20k_384_scratch", n), |b| {
         b.iter(|| {
             qi = (qi + 1) % queries.len();
-            raw.search_into(&queries[qi], 10, &all, &mut scratch, &mut out)
-                .expect("s");
+            raw.search_into(
+                black_box(&queries[qi]),
+                10,
+                black_box(&all),
+                &mut scratch,
+                &mut out,
+            )
+            .expect("s");
             black_box(&out);
         })
     });
@@ -113,11 +123,12 @@ fn bench_vector_index(c: &mut Criterion) {
     group.bench_function(BenchmarkId::new("flat_sq8_scan_only", n), |b| {
         b.iter(|| {
             qi = (qi + 1) % queries.len();
-            let q = &queries[qi];
+            let q = black_box(&queries[qi]);
             #[expect(clippy::cast_sign_loss, reason = "clamp hält den Wert in 0..=255")]
             for (dst, &x) in q_u8.iter_mut().zip(q.iter()) {
                 *dst = ((x + 1.0) * 127.5).clamp(0.0, 255.0) as u8;
             }
+            let q_u8_ref = black_box(q_u8.as_slice());
             let mut sum = 0u32;
             let mut dots = [0u32; 4];
             let mut off = 0usize;
@@ -127,7 +138,7 @@ fn bench_vector_index(c: &mut Criterion) {
                 let c1 = &sq8_buf[off + DIM..off + DIM * 2];
                 let c2 = &sq8_buf[off + DIM * 2..off + DIM * 3];
                 let c3 = &sq8_buf[off + DIM * 3..off + stride4];
-                contextra_simd::batch_dot_u8_u8_x4(&q_u8, [c0, c1, c2, c3], &mut dots)
+                contextra_simd::batch_dot_u8_u8_x4(q_u8_ref, [c0, c1, c2, c3], &mut dots)
                     .expect("batch_dot");
                 sum = sum
                     .wrapping_add(dots[0])
@@ -150,8 +161,12 @@ fn bench_vector_index(c: &mut Criterion) {
             for (slot, v) in raw_f32.iter().enumerate() {
                 let slot = slot as u32;
                 if all.contains(slot) {
-                    let d = compute_distance_trusted(&queries[qi], v, DistanceMetric::Cosine)
-                        .expect("d");
+                    let d = compute_distance_trusted(
+                        black_box(&queries[qi]),
+                        v,
+                        DistanceMetric::Cosine,
+                    )
+                    .expect("d");
                     dists.push((d, slot));
                 }
             }
@@ -169,8 +184,11 @@ fn bench_vector_index(c: &mut Criterion) {
             b.iter(|| {
                 qi = (qi + 1) % queries.len();
                 black_box(
-                    hnsw.search(&SearchRequest::new(&queries[qi], 10, &all).with_ef(64))
-                        .expect("s"),
+                    hnsw.search(black_box(
+                        &SearchRequest::new(black_box(&queries[qi]), 10, black_box(&all))
+                            .with_ef(64),
+                    ))
+                    .expect("s"),
                 )
             })
         });
@@ -178,8 +196,11 @@ fn bench_vector_index(c: &mut Criterion) {
             b.iter(|| {
                 qi = (qi + 1) % queries.len();
                 black_box(
-                    hnsw.search(&SearchRequest::new(&queries[qi], 10, &ten_pct).with_ef(64))
-                        .expect("s"),
+                    hnsw.search(black_box(
+                        &SearchRequest::new(black_box(&queries[qi]), 10, black_box(&ten_pct))
+                            .with_ef(64),
+                    ))
+                    .expect("s"),
                 )
             })
         });
@@ -187,8 +208,11 @@ fn bench_vector_index(c: &mut Criterion) {
             b.iter(|| {
                 qi = (qi + 1) % queries.len();
                 black_box(
-                    hnsw.search(&SearchRequest::new(&queries[qi], 10, &one_pct).with_ef(64))
-                        .expect("s"),
+                    hnsw.search(black_box(
+                        &SearchRequest::new(black_box(&queries[qi]), 10, black_box(&one_pct))
+                            .with_ef(64),
+                    ))
+                    .expect("s"),
                 )
             })
         });
@@ -243,8 +267,10 @@ fn bench_lifecycle(c: &mut Criterion) {
     group.bench_function(BenchmarkId::new("sq8_segment_ef64_k10", n), |b| {
         b.iter(|| {
             qi = (qi + 1) % queries.len();
-            let req = SearchRequest::new(&queries[qi], 10, &all).with_ef(64);
-            reader.search_into(&req, &mut scratch, &mut out).expect("s");
+            let req = SearchRequest::new(black_box(&queries[qi]), 10, black_box(&all)).with_ef(64);
+            reader
+                .search_into(black_box(&req), &mut scratch, &mut out)
+                .expect("s");
             black_box(&out);
         })
     });

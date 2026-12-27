@@ -479,12 +479,14 @@ class TelemetryWindow:
             "swap_io_pages": pin + pout,
             "major_faults": maj,
             "temp_before_c": t_before,
+            "temp_start_c": t_before,
             "temp_peak_c": t_peak,
             "temp_after_c": t_after,
             "freq_before_mhz": cpu_b.get("cur_mhz"),
             "freq_after_mhz": cpu_a.get("cur_mhz"),
             "governor": cpu_a.get("governor") or cpu_b.get("governor"),
             "amd_boost": cpu_a.get("amd_boost"),
+            "intel_no_turbo": cpu_a.get("intel_no_turbo"),
             "load_before": cpu_b.get("load1_per_cpu"),
             "load_after": cpu_a.get("load1_per_cpu"),
             "ncpu": cg.get("ncpu"),
@@ -576,7 +578,7 @@ def grade_quality(
 
 # Status, die einen Messschritt rot macht (Exit != 0). INVALID zaehlt dazu:
 # eine Messung unter ungueltigen Bedingungen ist kein PASS.
-RED_STATUSES = ("FAIL", "TIMEOUT", "ABGEBROCHEN", "INVALID")
+RED_STATUSES = ("FAIL", "TIMEOUT", "ABGEBROCHEN", "INVALID", "PARTIAL", "UNGUELTIG")
 
 
 def resolve_step_status(status: str, quality: str) -> str:

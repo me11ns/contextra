@@ -1,6 +1,7 @@
-// Bench für HNSW-Bauzeit / Insert-Latenz (V-02).
-// Misst den Aufbau von `n` Vektoren über `VectorIndex::build_hnsw_upto` (m = 16, ef_construction = 200)
-// für dim = 128 und dim = 384 (ein Thread, gleichverteilte normierte Zufallsvektoren).
+// Bench für HNSW-Batch-Aufbauzeit (V-02).
+// Misst ausschließlich den Batch-Aufbau von `n` bereits eingefügten Vektoren über
+// `VectorIndex::build_hnsw_upto` (m = 16, ef_construction = 200) — **kein** inkrementelles
+// Einzel-`insert` — für dim = 128 und dim = 384 (ein Thread, gleichverteilte normierte Zufallsvektoren).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -11,7 +12,7 @@
 
 use contextra_vector::types::{ChunkSlot, DistanceMetric};
 use contextra_vector::VectorIndex;
-use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
+use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
@@ -32,13 +33,13 @@ fn unit_vectors(n: usize, dim: usize, seed: u64) -> Vec<Vec<f32>> {
         .collect()
 }
 
-fn bench_hnsw_insert(c: &mut Criterion) {
+fn bench_hnsw_batch_build(c: &mut Criterion) {
     let n: usize = std::env::var("CONTEXTRA_BENCH_N")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(1_000);
 
-    let mut group = c.benchmark_group("hnsw_build_insert");
+    let mut group = c.benchmark_group("hnsw_build_upto_batch");
     group.sample_size(10);
 
     for &dim in &[128usize, 384usize] {
@@ -55,7 +56,10 @@ fn bench_hnsw_insert(c: &mut Criterion) {
                         index
                     },
                     |mut index| {
-                        index.build_hnsw_upto(n as u32).expect("build_hnsw_upto");
+                        index
+                            .build_hnsw_upto(black_box(n as u32))
+                            .expect("build_hnsw_upto");
+                        black_box(index)
                     },
                     criterion::BatchSize::PerIteration,
                 );
@@ -66,5 +70,5 @@ fn bench_hnsw_insert(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_hnsw_insert);
+criterion_group!(benches, bench_hnsw_batch_build);
 criterion_main!(benches);

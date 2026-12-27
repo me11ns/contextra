@@ -69,7 +69,7 @@ from bench_lib import (  # noqa: E402
     write_json_atomic,
 )
 
-DURABILITY_CRATES = {"durable-fs", "store", "sys", "checkpoint", "engine", "db"}
+DURABILITY_CRATES = {"store", "sys", "engine", "bench", "storebench"}
 
 # Feste n >= 5 in jedem Profil (F-15): weniger Läufe tragen keine Streuungsaussage.
 PROFILES = {
@@ -577,9 +577,38 @@ def main() -> int:
             elif mem_hit:
                 status = "PARTIAL" if step_rows else "FAIL"
             elif final_rc == 0:
-                status = "PASS" if (step_rows or not crit) else "FAIL"
+                if tgt["bench"] == "recovery_sigkill":
+                    rec_text = read_text(log_path)
+                    rec_ok = False
+                    rec_invalid: list[str] = []
+                    for line in rec_text.splitlines():
+                        line_s = line.strip()
+                        if not (line_s.startswith("{") and line_s.endswith("}")):
+                            continue
+                        try:
+                            obj = json.loads(line_s)
+                        except ValueError:
+                            continue
+                        if not isinstance(obj, dict):
+                            continue
+                        inv = obj.get("invalid_reasons")
+                        if isinstance(inv, list) and inv:
+                            rec_invalid.extend(str(x) for x in inv)
+                        if isinstance(obj.get("reopen_ms"), (int, float)) and not isinstance(obj.get("reopen_ms"), bool):
+                            rec_ok = True
+                    status = "PASS" if (rec_ok and not rec_invalid) else "FAIL"
+                    if not rec_ok:
+                        detail_extra = "recovery_sigkill: kein gueltiges JSON mit reopen_ms"
+                    elif rec_invalid:
+                        detail_extra = "recovery_sigkill UNGUELTIG: " + "; ".join(rec_invalid)
+                    else:
+                        detail_extra = ""
+                else:
+                    status = "PASS" if (step_rows or not crit) else "FAIL"
+                    detail_extra = ""
             else:
                 status = "PARTIAL" if (crit and step_rows) else "FAIL"
+                detail_extra = ""
 
             agg_step = aggregate_criterion_rows(step_rows)
             max_cv = max((r["cv_pct"] for r in agg_step if r["cv_pct"] is not None), default=None)
@@ -597,6 +626,8 @@ def main() -> int:
                 detail_parts.append(f"{len({r['benchmark'] for r in step_rows})} Benches x {run_idx} Laeufe")
             elif crit and final_rc == 0:
                 detail_parts.append("keine Criterion-Daten")
+            elif detail_extra:
+                detail_parts.append(detail_extra)
             elif final_rc != 0:
                 detail_parts.append(f"rc={final_rc}")
             if q_reasons:

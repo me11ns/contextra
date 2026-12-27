@@ -150,4 +150,23 @@ impl Backend for ContextraBackend {
         }
         Ok(format!("collections={}", rep.collections))
     }
+
+    fn wait_quiesce(&self, timeout: std::time::Duration) -> Result<(), ContextraError> {
+        let report = self.rt.block_on(self.db.quiesce(timeout))?;
+        if !report.is_quiescent() {
+            eprintln!(
+                "[storebench] Warnung: quiesce nach {:?} nicht vollstaendig ruhig (text={}, vector={}, erasure={})",
+                timeout,
+                report.text_rebuilds_pending,
+                report.vector_builds_pending,
+                report.open_erasure_jobs
+            );
+        }
+        Ok(())
+    }
+
+    fn compact_now(&self) -> Result<bool, ContextraError> {
+        let col = CollectionName::try_new(COLLECTION_NAME.to_string())?;
+        self.rt.block_on(self.db.compact_now(&col))
+    }
 }

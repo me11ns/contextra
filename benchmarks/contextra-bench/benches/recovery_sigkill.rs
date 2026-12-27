@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::time::Instant;
 
-use contextra_bench::r1::drop_page_cache_dir;
+use contextra_bench::r1::{drop_page_cache_dir, HostGuard};
 use contextra_bench::recovery::{run_until_ready_then_sigkill, READY};
 use contextra_ports::StorageEngine;
 use contextra_store::{LsmConfig, LsmStorage};
@@ -145,6 +145,7 @@ fn run() -> Result<(), String> {
     for engine in ENGINES {
         for rep in 0..repeats {
             let dir = tempfile::TempDir::new_in(&base).map_err(text)?;
+            let guard = HostGuard::start()?;
             run_until_ready_then_sigkill(
                 Command::new(&exe)
                     .args(["worker", engine])
@@ -153,8 +154,10 @@ fn run() -> Result<(), String> {
             )?;
             drop_page_cache_dir(dir.path())?;
             let ms = reopen_ms(engine, dir.path(), keys)?;
+            let invalid_reasons = guard.invalid_reasons()?;
+            let invalid_json = serde_json::to_string(&invalid_reasons).map_err(text)?;
             println!(
-                "{{\"engine\":\"{engine}\",\"keys\":{keys},\"rep\":{rep},\"reopen_ms\":{ms:.3}}}"
+                "{{\"engine\":\"{engine}\",\"keys\":{keys},\"rep\":{rep},\"reopen_ms\":{ms:.3},\"invalid_reasons\":{invalid_json}}}"
             );
         }
     }

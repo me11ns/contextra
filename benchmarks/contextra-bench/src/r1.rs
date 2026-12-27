@@ -694,8 +694,14 @@ pub struct R1Report {
     pub start_mit_wal_rest: bool,
     /// WAL-Bytes auf der Platte unmittelbar vor dem Öffnen im Messprozess.
     pub wal_rest_bytes: u64,
-    /// Page-Cache wird nicht geleert (benötigt Root); Kaltstart ist daher „warm“ im Dateicache.
+    /// Page-Cache wird nicht global geleert (benötigt Root); `fadvise` liefert keine Garantie.
     pub page_cache_dropped: bool,
+    /// Methode der Seitencache-Verdrängung vor dem Öffnen (z. B. `fadvise_dontneed`).
+    #[serde(default)]
+    pub page_cache_mode: String,
+    /// Anzahl der Dateien, auf denen `POSIX_FADV_DONTNEED` aufgerufen wurde.
+    #[serde(default)]
+    pub files_advised: usize,
     /// M7 Aufschlüsselung: reine Öffnungszeit (`Engine::open` + Collection) in Millisekunden.
     #[serde(default)]
     pub open_ms: f64,

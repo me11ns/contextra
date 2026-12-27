@@ -8,16 +8,17 @@
 //!
 //! Gemessen (je Iteration ein frischer Store unter `BENCH_DATA_DIR`):
 //! 1. `retire_delete_plain`: `CollectionHandle::delete` (logisches Ausblenden, `Retired`).
-//! 2. `erase_purged_plain`: `erase(Document, Purged)` mit Plattenscan.
+//! 2. `erase_purged_plain` / `erase_purged_encrypted`: `erase(Document, Purged)` mit Plattenscan.
 //! 3. `erase_cryptoerased_encrypted`: `erase(Document, CryptoErased)` auf verschlüsseltem Store.
-//! 4. `drop_collection_plain`: `Engine::drop_collection` bis `Purged`.
-//! 5. `erase_tenant_plain`: `Engine::erase_tenant` bis `Purged`, fremder Mandant bleibt.
+//! 4. `drop_collection_plain` / `drop_collection_encrypted`: `Engine::drop_collection` bis `Purged`.
+//! 5. `erase_tenant_plain` / `erase_tenant_encrypted`: `Engine::erase_tenant` bis `Purged`, fremder Mandant bleibt.
 //! 6. `seal_write_plain` / `seal_write_encrypted`: `upsert_batch` von 16 Dokumenten.
 //! 7. `seal_read_plain` / `seal_read_encrypted`: `get` von 16 Dokumenten.
 //!
-//! Nicht hier: `verify_erased`, `delete_source`, `purge`, `ingest_path` und `doctor` liegen nur
-//! in der Facade `contextra`, die `contextra-bench` laut `capabilities.toml` nicht nutzen darf.
-//! Die Laufzeit ist bewusst klein gehalten: Jede Iteration braucht einen frischen Store.
+//! Nicht hier: Die High-Level-Facade-Hilfen (`verify_erased`, `delete_source`, `purge`,
+//! `ingest_path`, `doctor`) werden separat über `contextra`-Tests/Benches geprüft; dieser
+//! Bench misst bewusst direkt die Engine-API. Die Laufzeit ist bewusst klein gehalten: Jede
+//! Iteration braucht einen frischen Store.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -82,14 +83,23 @@ fn marke(i: usize) -> String {
     format!("loeschkettemarke{i:06}")
 }
 
+/// Kleine MemTable-Grenze, damit das Befüllen vor der Löschung tatsächlich SSTables schreibt
+/// und `erase`/`drop_collection`/`erase_tenant` echte SSTable-Neuschreibungen messen.
+const BENCH_MEMTABLE_LIMIT_BYTES: usize = 4 * 1024;
+/// Deterministische Nutzlast-Ergänzung je Chunk (Bytes), damit 16 Dokumente sicher flushen.
+const CHUNK_PADDING_LEN: usize = 512;
+
 fn dokument(col: &CollectionHandle, i: usize) -> DocumentWrite {
+    let mut text = marke(i);
+    text.push(' ');
+    text.extend(std::iter::repeat_n('x', CHUNK_PADDING_LEN));
     DocumentWrite {
         collection: col.name().clone(),
         doc_key: schluessel_key(i),
         chunks: vec![IngestChunk {
             chunk_index: 0,
             section_id: "s0".to_string(),
-            text: marke(i),
+            text,
             vector: None,
             metadata: BTreeMap::new(),
             flags: RecordFlags::new(false, 0),
@@ -109,12 +119,28 @@ fn dokument(col: &CollectionHandle, i: usize) -> DocumentWrite {
 async fn oeffnen(pfad: &Path, verschluesselt: bool) -> Result<Engine, ContextraError> {
     let mut config = EngineConfig::new(LsmConfig {
         path: pfad.to_path_buf(),
+        memtable_size_limit: BENCH_MEMTABLE_LIMIT_BYTES,
         ..LsmConfig::default()
     });
     if verschluesselt {
         config = config.with_passphrase(PASSPHRASE.to_string());
     }
     Engine::open(config).await
+}
+
+/// Prüft rekursiv, ob unter `pfad` mindestens eine `.sst`-Datei existiert.
+fn hat_sstable(pfad: &Path) -> bool {
+    for eintrag in std::fs::read_dir(pfad).expect("Datenverzeichnis lesbar") {
+        let p = eintrag.expect("Verzeichniseintrag").path();
+        if p.is_dir() {
+            if hat_sstable(&p) {
+                return true;
+            }
+        } else if p.extension().is_some_and(|ext| ext == "sst") {
+            return true;
+        }
+    }
+    false
 }
 
 /// Ein frischer Store mit einer Collection; `dir` hält das Verzeichnis bis zum Schließen.
@@ -144,10 +170,16 @@ impl Labor {
         }
     }
 
-    /// Schreibt alle Messdokumente in einem Commit (Vorbereitung, nicht gemessen).
+    /// Schreibt alle Messdokumente in einem Commit (Vorbereitung, nicht gemessen)
+    /// und prüft, dass durch die kleine MemTable-Grenze tatsächlich SSTables geschrieben wurden.
     async fn fuelle(&self) {
         let docs: Vec<DocumentWrite> = (0..DOKUMENTE).map(|i| dokument(&self.col, i)).collect();
         self.col.upsert_batch(docs).await.expect("Schreiben");
+        assert!(
+            hat_sstable(self.dir.path()),
+            "Vorbedingung verletzt: keine .sst-Datei nach Befüllen in {}",
+            self.dir.path().display()
+        );
     }
 
     /// Schließt den Store und gibt das Verzeichnis für den Plattenscan frei.
@@ -270,46 +302,51 @@ fn retire(c: &mut Criterion, rt: &Runtime) {
 
 fn erase_purged(c: &mut Criterion, rt: &Runtime) {
     let mut group = gruppe(c);
-    group.bench_function("erase_purged_plain", |b| {
-        b.iter_custom(|iters| {
-            let mut summe = Duration::ZERO;
-            for _ in 0..iters {
-                let lab = rt.block_on(Labor::neu(false));
-                rt.block_on(lab.fuelle());
-                vorher_sichtbar(rt, &lab.col);
-                let ziel = 5;
-                let t0 = Instant::now();
-                let outcome = rt
-                    .block_on(lab.col.erase(
-                        EraseTarget::Document {
-                            doc_key: schluessel_key(ziel),
-                        },
-                        AwaitLevel::Purged,
-                    ))
-                    .expect("erase Purged");
-                summe += t0.elapsed();
-                assert_eq!(outcome.stage, EraseStage::Purged, "Stufe nicht Purged");
-                assert!(
-                    !rt.block_on(findet(&lab.col, TENANT, ziel)),
-                    "Purged: Dokument noch auffindbar"
-                );
-                assert!(
-                    rt.block_on(ist_geloescht(&lab.col, ziel)),
-                    "Purged: Dokument noch lesbar"
-                );
-                assert!(
-                    rt.block_on(findet(&lab.col, TENANT, ziel + 1)),
-                    "Purged: Nachbar verschwunden"
-                );
-                let dir = rt.block_on(lab.schliesse());
-                assert!(
-                    !enthaelt(dir.path(), marke(ziel).as_bytes()),
-                    "Purged: Klartext steht nach dem Schließen noch auf der Platte"
-                );
-            }
-            summe
-        })
-    });
+    for (name, verschluesselt) in [
+        ("erase_purged_plain", false),
+        ("erase_purged_encrypted", true),
+    ] {
+        group.bench_function(name, |b| {
+            b.iter_custom(|iters| {
+                let mut summe = Duration::ZERO;
+                for _ in 0..iters {
+                    let lab = rt.block_on(Labor::neu(verschluesselt));
+                    rt.block_on(lab.fuelle());
+                    vorher_sichtbar(rt, &lab.col);
+                    let ziel = 5;
+                    let t0 = Instant::now();
+                    let outcome = rt
+                        .block_on(lab.col.erase(
+                            EraseTarget::Document {
+                                doc_key: schluessel_key(ziel),
+                            },
+                            AwaitLevel::Purged,
+                        ))
+                        .expect("erase Purged");
+                    summe += t0.elapsed();
+                    assert_eq!(outcome.stage, EraseStage::Purged, "Stufe nicht Purged");
+                    assert!(
+                        !rt.block_on(findet(&lab.col, TENANT, ziel)),
+                        "Purged: Dokument noch auffindbar"
+                    );
+                    assert!(
+                        rt.block_on(ist_geloescht(&lab.col, ziel)),
+                        "Purged: Dokument noch lesbar"
+                    );
+                    assert!(
+                        rt.block_on(findet(&lab.col, TENANT, ziel + 1)),
+                        "Purged: Nachbar verschwunden"
+                    );
+                    let dir = rt.block_on(lab.schliesse());
+                    assert!(
+                        !enthaelt(dir.path(), marke(ziel).as_bytes()),
+                        "Purged: Klartext steht nach dem Schließen noch auf der Platte"
+                    );
+                }
+                summe
+            })
+        });
+    }
     group.finish();
 }
 
@@ -369,115 +406,125 @@ fn erase_cryptoerased(c: &mut Criterion, rt: &Runtime) {
 
 fn drop_collection(c: &mut Criterion, rt: &Runtime) {
     let mut group = gruppe(c);
-    group.bench_function("drop_collection_plain", |b| {
-        b.iter_custom(|iters| {
-            let mut summe = Duration::ZERO;
-            for _ in 0..iters {
-                let lab = rt.block_on(Labor::neu(false));
-                rt.block_on(lab.fuelle());
-                vorher_sichtbar(rt, &lab.col);
-                let t0 = Instant::now();
-                let outcome = rt
-                    .block_on(lab.engine.drop_collection(
-                        TENANT,
-                        &lab.name,
-                        &EraseOptions::default(),
-                    ))
-                    .expect("drop_collection");
-                summe += t0.elapsed();
-                assert_eq!(
-                    outcome.stage,
-                    EraseStage::Purged,
-                    "drop: Stufe nicht Purged"
-                );
-                assert!(
-                    matches!(
-                        rt.block_on(lab.engine.collection(TENANT, &lab.name)),
-                        Err(ContextraError::NotFound(_))
-                    ),
-                    "drop: Collection noch vorhanden"
-                );
-                assert!(
-                    !rt.block_on(lab.engine.collections(TENANT))
-                        .expect("collections")
-                        .contains(&lab.name),
-                    "drop: Collection noch im Katalog"
-                );
-                let dir = rt.block_on(lab.schliesse());
-                for i in 0..DOKUMENTE {
-                    assert!(
-                        !enthaelt(dir.path(), marke(i).as_bytes()),
-                        "drop: Klartext von Dokument {i} noch auf der Platte"
+    for (name, verschluesselt) in [
+        ("drop_collection_plain", false),
+        ("drop_collection_encrypted", true),
+    ] {
+        group.bench_function(name, |b| {
+            b.iter_custom(|iters| {
+                let mut summe = Duration::ZERO;
+                for _ in 0..iters {
+                    let lab = rt.block_on(Labor::neu(verschluesselt));
+                    rt.block_on(lab.fuelle());
+                    vorher_sichtbar(rt, &lab.col);
+                    let t0 = Instant::now();
+                    let outcome = rt
+                        .block_on(lab.engine.drop_collection(
+                            TENANT,
+                            &lab.name,
+                            &EraseOptions::default(),
+                        ))
+                        .expect("drop_collection");
+                    summe += t0.elapsed();
+                    assert_eq!(
+                        outcome.stage,
+                        EraseStage::Purged,
+                        "drop: Stufe nicht Purged"
                     );
+                    assert!(
+                        matches!(
+                            rt.block_on(lab.engine.collection(TENANT, &lab.name)),
+                            Err(ContextraError::NotFound(_))
+                        ),
+                        "drop: Collection noch vorhanden"
+                    );
+                    assert!(
+                        !rt.block_on(lab.engine.collections(TENANT))
+                            .expect("collections")
+                            .contains(&lab.name),
+                        "drop: Collection noch im Katalog"
+                    );
+                    let dir = rt.block_on(lab.schliesse());
+                    for i in 0..DOKUMENTE {
+                        assert!(
+                            !enthaelt(dir.path(), marke(i).as_bytes()),
+                            "drop: Klartext von Dokument {i} noch auf der Platte"
+                        );
+                    }
                 }
-            }
-            summe
-        })
-    });
+                summe
+            })
+        });
+    }
     group.finish();
 }
 
 fn erase_tenant(c: &mut Criterion, rt: &Runtime) {
     let mut group = gruppe(c);
-    group.bench_function("erase_tenant_plain", |b| {
-        b.iter_custom(|iters| {
-            let mut summe = Duration::ZERO;
-            for _ in 0..iters {
-                let lab = rt.block_on(Labor::neu(false));
-                rt.block_on(lab.fuelle());
-                vorher_sichtbar(rt, &lab.col);
-                // Fremder Mandant mit eigenem Dokument: muss die Löschung überleben.
-                let fremd_name = CollectionName::try_new(FREMD_COL).expect("Collection-Name");
-                let fremd = rt
-                    .block_on(lab.engine.create_collection(
-                        ANDERER,
-                        fremd_name.clone(),
-                        0,
-                        FINGERPRINT,
-                    ))
-                    .expect("fremder Mandant anlegen");
-                rt.block_on(fremd.upsert_batch(vec![dokument(&fremd, FREMD_INDEX)]))
-                    .expect("fremdes Dokument schreiben");
-                assert!(
-                    rt.block_on(findet(&fremd, ANDERER, FREMD_INDEX)),
-                    "fremdes Dokument vorher nicht auffindbar"
-                );
-                drop(fremd);
-                let t0 = Instant::now();
-                let outcome = rt
-                    .block_on(lab.engine.erase_tenant(TENANT, &EraseOptions::default()))
-                    .expect("erase_tenant");
-                summe += t0.elapsed();
-                assert_eq!(
-                    outcome.stage,
-                    EraseStage::Purged,
-                    "erase_tenant: Stufe nicht Purged"
-                );
-                assert!(
-                    rt.block_on(lab.engine.collections(TENANT))
-                        .expect("collections")
-                        .is_empty(),
-                    "erase_tenant: Mandant hat noch Collections"
-                );
-                let fremd2 = rt
-                    .block_on(lab.engine.collection(ANDERER, &fremd_name))
-                    .expect("fremder Mandant wurde mitgelöscht");
-                assert!(
-                    rt.block_on(findet(&fremd2, ANDERER, FREMD_INDEX)),
-                    "erase_tenant: fremdes Dokument verloren"
-                );
-                drop(fremd2);
-                let dir = rt.block_on(lab.schliesse());
-                for i in 0..DOKUMENTE {
+    for (name, verschluesselt) in [
+        ("erase_tenant_plain", false),
+        ("erase_tenant_encrypted", true),
+    ] {
+        group.bench_function(name, |b| {
+            b.iter_custom(|iters| {
+                let mut summe = Duration::ZERO;
+                for _ in 0..iters {
+                    let lab = rt.block_on(Labor::neu(verschluesselt));
+                    rt.block_on(lab.fuelle());
+                    vorher_sichtbar(rt, &lab.col);
+                    // Fremder Mandant mit eigenem Dokument: muss die Löschung überleben.
+                    let fremd_name = CollectionName::try_new(FREMD_COL).expect("Collection-Name");
+                    let fremd = rt
+                        .block_on(lab.engine.create_collection(
+                            ANDERER,
+                            fremd_name.clone(),
+                            0,
+                            FINGERPRINT,
+                        ))
+                        .expect("fremder Mandant anlegen");
+                    rt.block_on(fremd.upsert_batch(vec![dokument(&fremd, FREMD_INDEX)]))
+                        .expect("fremdes Dokument schreiben");
                     assert!(
-                        !enthaelt(dir.path(), marke(i).as_bytes()),
-                        "erase_tenant: Klartext von Dokument {i} noch auf der Platte"
+                        rt.block_on(findet(&fremd, ANDERER, FREMD_INDEX)),
+                        "fremdes Dokument vorher nicht auffindbar"
                     );
+                    drop(fremd);
+                    let t0 = Instant::now();
+                    let outcome = rt
+                        .block_on(lab.engine.erase_tenant(TENANT, &EraseOptions::default()))
+                        .expect("erase_tenant");
+                    summe += t0.elapsed();
+                    assert_eq!(
+                        outcome.stage,
+                        EraseStage::Purged,
+                        "erase_tenant: Stufe nicht Purged"
+                    );
+                    assert!(
+                        rt.block_on(lab.engine.collections(TENANT))
+                            .expect("collections")
+                            .is_empty(),
+                        "erase_tenant: Mandant hat noch Collections"
+                    );
+                    let fremd2 = rt
+                        .block_on(lab.engine.collection(ANDERER, &fremd_name))
+                        .expect("fremder Mandant wurde mitgelöscht");
+                    assert!(
+                        rt.block_on(findet(&fremd2, ANDERER, FREMD_INDEX)),
+                        "erase_tenant: fremdes Dokument verloren"
+                    );
+                    drop(fremd2);
+                    let dir = rt.block_on(lab.schliesse());
+                    for i in 0..DOKUMENTE {
+                        assert!(
+                            !enthaelt(dir.path(), marke(i).as_bytes()),
+                            "erase_tenant: Klartext von Dokument {i} noch auf der Platte"
+                        );
+                    }
                 }
-            }
-            summe
-        })
-    });
+                summe
+            })
+        });
+    }
     group.finish();
 }
 
@@ -537,7 +584,10 @@ fn seal_read(c: &mut Criterion, rt: &Runtime) {
                     }
                     summe += t0.elapsed();
                     for (i, text) in texte.iter().enumerate() {
-                        assert_eq!(text, &marke(i), "Lesepfad liefert falschen Text");
+                        assert!(
+                            text.starts_with(&marke(i)),
+                            "Lesepfad liefert falschen Text für Dokument {i}"
+                        );
                     }
                     rt.block_on(lab.schliesse());
                 }

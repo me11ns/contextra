@@ -117,7 +117,10 @@ fn bench_lsm_concurrent_commits(c: &mut Criterion) {
 
 fn bench_lsm_open_close(c: &mut Criterion) {
     let rt = Runtime::new().unwrap();
-    c.bench_function("lsm_open_close", |b| {
+    let mut group = c.benchmark_group("LSM_Open_Close");
+    group.sample_size(10);
+
+    group.bench_function("lsm_open_close_empty", |b| {
         b.to_async(&rt).iter_custom(|iters| async move {
             let mut measured = Duration::ZERO;
             for _ in 0..iters {
@@ -130,13 +133,61 @@ fn bench_lsm_open_close(c: &mut Criterion) {
                 let start = Instant::now();
                 let engine = LsmStorage::new(config).await.unwrap();
                 black_box(&engine);
-                drop(engine);
+                engine.close().await.unwrap();
                 measured += start.elapsed();
                 drop(tmp);
             }
             measured
         });
     });
+
+    // Zweiter Pfad: Wiederöffnen und Schließen eines nicht-leeren Stores mit geflushten Daten.
+    group.bench_function("lsm_reopen_close_nonempty", |b| {
+        b.to_async(&rt).iter_custom(|iters| async move {
+            let tmp = bench_temp_dir();
+            let path = tmp.path().to_path_buf();
+            {
+                let engine = LsmStorage::new(LsmConfig {
+                    path: path.clone(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+                let ops = (0..128u64)
+                    .map(|i| StagedOp::KvPut {
+                        key: Bytes::from(format!("reopen_key_{i:06}")),
+                        value: Bytes::from(vec![0x5Au8; 256]),
+                    })
+                    .collect();
+                let outcome = engine
+                    .submit_commit(CommitRequest::SubmitBatch { ops })
+                    .await;
+                assert!(
+                    matches!(outcome, CommitOutcome::Committed(_)),
+                    "{outcome:?}"
+                );
+                engine.force_flush().await.unwrap();
+                engine.close().await.unwrap();
+            }
+
+            let mut measured = Duration::ZERO;
+            for _ in 0..iters {
+                let config = LsmConfig {
+                    path: path.clone(),
+                    ..Default::default()
+                };
+                let start = Instant::now();
+                let engine = LsmStorage::new(config).await.unwrap();
+                black_box(&engine);
+                engine.close().await.unwrap();
+                measured += start.elapsed();
+            }
+            drop(tmp);
+            measured
+        });
+    });
+
+    group.finish();
 }
 
 fn bench_lsm_compaction_extreme_load(c: &mut Criterion) {
@@ -165,14 +216,13 @@ fn bench_lsm_compaction_extreme_load(c: &mut Criterion) {
                 let engine = LsmStorage::new(config).await.unwrap();
                 let start = Instant::now();
 
-                let mut peak_rss = 0usize;
                 let value_buf = vec![0xABu8; 16 * 1024];
 
                 let batch_size = 100;
                 let total_puts = 50_000usize;
                 let mut global_op_idx = 0u64;
 
-                for batch_idx in 0..(total_puts / batch_size) {
+                for _batch_idx in 0..(total_puts / batch_size) {
                     let ops = (0..batch_size)
                         .map(|_| {
                             let key = format!("extreme_load_key_{:08}", global_op_idx);
@@ -191,28 +241,18 @@ fn bench_lsm_compaction_extreme_load(c: &mut Criterion) {
                         matches!(outcome, CommitOutcome::Committed(_)),
                         "{outcome:?}"
                     );
-
-                    if batch_idx % 10 == 0 {
-                        let cur_rss = get_rss_bytes();
-                        if cur_rss > peak_rss {
-                            peak_rss = cur_rss;
-                        }
-                    }
                 }
-
-                let final_rss = get_rss_bytes();
-                if final_rss > peak_rss {
-                    peak_rss = final_rss;
-                }
-
-                eprintln!(
-                "[LSM_Compaction_Extreme_Load] 50,000 puts completed. Peak RSS: {} MB ({} bytes)",
-                peak_rss / (1024 * 1024),
-                peak_rss
-            );
 
                 black_box(&engine);
                 measured += start.elapsed();
+                // RSS außerhalb der inneren Messschleife erfassen, damit `/proc/self/statm`
+                // die Commit-Latenz nicht verfälscht.
+                let final_rss = get_rss_bytes();
+                eprintln!(
+                    "[LSM_Compaction_Extreme_Load] 50,000 puts completed. RSS after run: {} MB ({} bytes)",
+                    final_rss / (1024 * 1024),
+                    final_rss
+                );
                 // Abbau nach dem Stoppen der Uhr.
                 engine.close().await.unwrap();
                 drop(tmp);

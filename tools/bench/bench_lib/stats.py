@@ -67,6 +67,7 @@ def criterion_collect(home: Path, target: str) -> list[dict]:
                 "mean_ns": d["mean"]["point_estimate"],
                 "median_ns": d["median"]["point_estimate"],
                 "std_ns": d["std_dev"]["point_estimate"],
+                "mad_ns": d.get("median_abs_dev", {}).get("point_estimate"),
                 "ci_low_ns": d["mean"]["confidence_interval"]["lower_bound"],
                 "ci_high_ns": d["mean"]["confidence_interval"]["upper_bound"],
                 "tp_elems": None,
@@ -254,6 +255,19 @@ def scale_findings(d: dict, min_recall: float) -> tuple[dict, list[str]]:
                 problems.append(f"Positivkontrolle fehlt: Suche fand vor dem Loeschen nur {fb} von {n} Dokumenten")
             if fa != 0:
                 problems.append(f"Loeschnachweis verletzt: {fa} geloeschte Dokumente noch auffindbar")
+        # AB-6-Kennzahlen (geschriebene Bytes pro Festplatten-Byte) exponieren, ohne neue Schwellen zu erfinden.
+        for wk in ("written_per_disk_byte", "written_per_disk_byte_device", "written_per_disk_byte_cgroup"):
+            wv = erase.get(wk)
+            if wv is None:
+                continue
+            if isinstance(wv, bool) or not isinstance(wv, (int, float)) or not math.isfinite(wv) or wv < 0:
+                if wk == "written_per_disk_byte":
+                    problems.append(f"Loeschphase: {wk} ungueltig ({wv!r})")
+            else:
+                metrics[wk] = round(float(wv), 4)
+        for ak in ("ab6_ok", "ab6_pass"):
+            if ak in erase and erase[ak] is False:
+                problems.append(f"Loeschphase: {ak}=false (AB-6 verfehlt)")
     return metrics, problems
 
 

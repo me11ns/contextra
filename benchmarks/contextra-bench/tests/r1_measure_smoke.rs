@@ -25,7 +25,9 @@ fn bericht_vollstaendig_und_ohne_r1_ungeprueft() {
     assert!(r.questions >= 50);
     assert!(!r.start_mit_wal_rest);
     assert_eq!(r.queries, 30);
-    assert_eq!(r.metrics.len(), 16);
+    assert_eq!(r.page_cache_mode, "fadvise_dontneed");
+    assert!(r.files_advised > 0);
+    assert_eq!(r.metrics.len(), 20);
     assert!(r.metrics.iter().any(|m| m.name == "rss_nach_ingest"));
     assert!(r.metrics.iter().any(|m| m.name == "rss_nach_oeffnen"));
     assert!(r.metrics.iter().any(|m| m.name == "rss_nach_abfragen"));
@@ -35,6 +37,12 @@ fn bericht_vollstaendig_und_ohne_r1_ungeprueft() {
     assert!(r.metrics.iter().any(|m| m.name == "write_amplification"));
     assert!(r.metrics.iter().any(|m| m.name == "space_amplification"));
     assert!(r.metrics.iter().any(|m| m.name == "pss_anon_nach_oeffnen"));
+    assert!(r.metrics.iter().any(|m| m.name == "bm25_p50"));
+    assert!(r.metrics.iter().any(|m| m.name == "bm25_p95"));
+    assert!(r.metrics.iter().any(|m| m.name == "vector_p50"));
+    assert!(r.metrics.iter().any(|m| m.name == "vector_p95"));
+    assert!(r.metrics.iter().any(|m| m.name == "hybrid_p50"));
+    assert!(r.metrics.iter().any(|m| m.name == "hybrid_p95"));
     assert!(r.open_ms > 0.0);
     assert!(r.logical_payload_bytes > 0);
     assert!(r.disk_bytes_after_build > 0);

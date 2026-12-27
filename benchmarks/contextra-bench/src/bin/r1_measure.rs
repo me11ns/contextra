@@ -98,6 +98,7 @@ fn parse() -> Result<Option<Args>, String> {
 }
 
 async fn build(a: &Args, dir: &Path) -> Result<BuildInfo, BoxErr> {
+    require_real_fsync_in(dir)?;
     let qs = questions(a.docs)?;
     let anchors: BTreeMap<String, String> = qs
         .into_iter()
@@ -189,7 +190,7 @@ fn read_build_info(dir: &Path) -> Result<BuildInfo, BoxErr> {
 async fn measure(a: &Args, dir: &Path) -> Result<R1Report, BoxErr> {
     require_real_fsync_in(dir)?;
     let guard = HostGuard::start()?;
-    let _advised = drop_page_cache_dir(dir)?;
+    let files_advised = drop_page_cache_dir(dir)?;
     let qs = questions(a.docs)?;
     let build_info = read_build_info(dir)?;
     let host = HostInfo::detect(&dir.to_string_lossy())?;
@@ -202,6 +203,9 @@ async fn measure(a: &Args, dir: &Path) -> Result<R1Report, BoxErr> {
 
     // WAL-Rest vor dem Öffnen: Dateigrößen auf der Platte, kein Schätzwert.
     let wal_rest = wal_bytes(dir)?;
+    if (a.mit_wal_rest || build_info.mit_wal_rest) && wal_rest == 0 {
+        return Err("Start mit --mit-wal-rest, aber wal_rest_bytes == 0".into());
+    }
 
     // Kaltstart (M7): Öffnen (RSS + smaps_rollup danach) und erste BM25-Suche getrennt messen.
     #[allow(clippy::disallowed_methods)] // Benchmark misst Wandzeit
@@ -237,7 +241,7 @@ async fn measure(a: &Args, dir: &Path) -> Result<R1Report, BoxErr> {
         }
     }
 
-    // BM25-Latenz: Aufwärmen, dann Fragen reihum (`--queries` Abfragen, Standard 1000).
+    // BM25-Latenz (reiner Volltext, ohne Vektor): Aufwärmen, dann Fragen reihum (`--queries` Abfragen).
     for q in qs.iter().take(20) {
         store.search(Some(&q.text), None, 10).await?;
     }
@@ -250,6 +254,39 @@ async fn measure(a: &Args, dir: &Path) -> Result<R1Report, BoxErr> {
         lat.push(u64::try_from(s.elapsed().as_nanos().max(1))?);
     }
     lat.sort_unstable();
+
+    // Vektor- und Hybrid-Latenz mit deterministischen Anfragevektoren.
+    let mut vec_rng = SplitMix::new(a.seed ^ 0x7ec0_2026);
+    let query_vecs: Vec<Vec<f32>> = (0..QUESTION_COUNT)
+        .map(|_| vec_rng.next_vector(a.dim))
+        .collect();
+    for v in query_vecs.iter().take(20) {
+        store.search(None, Some(v), 10).await?;
+    }
+    let mut vec_lat = Vec::with_capacity(a.queries);
+    for i in 0..a.queries {
+        let v = query_vecs
+            .get(i % QUESTION_COUNT)
+            .ok_or("kein Anfragevektor")?;
+        #[allow(clippy::disallowed_methods)] // Benchmark misst Wandzeit
+        let s = Instant::now();
+        store.search(None, Some(v), 10).await?;
+        vec_lat.push(u64::try_from(s.elapsed().as_nanos().max(1))?);
+    }
+    vec_lat.sort_unstable();
+
+    let mut hybrid_lat = Vec::with_capacity(a.queries);
+    for i in 0..a.queries {
+        let q = qs.get(i % QUESTION_COUNT).ok_or("keine Frage")?;
+        let v = query_vecs
+            .get(i % QUESTION_COUNT)
+            .ok_or("kein Anfragevektor")?;
+        #[allow(clippy::disallowed_methods)] // Benchmark misst Wandzeit
+        let s = Instant::now();
+        store.search(Some(&q.text), Some(v), 10).await?;
+        hybrid_lat.push(u64::try_from(s.elapsed().as_nanos().max(1))?);
+    }
+    hybrid_lat.sort_unstable();
     let rss_end = proc_status_bytes("VmRSS")?;
     let rss_peak = proc_status_bytes("VmHWM")?;
     let smaps_end = match proc_smaps_rollup() {
@@ -319,6 +356,38 @@ async fn measure(a: &Args, dir: &Path) -> Result<R1Report, BoxErr> {
         m("bm25_p50", "ms", ms(percentile(&lat, 500)), 10.0, 10.0, Lo),
         m("bm25_p95", "ms", ms(percentile(&lat, 950)), 30.0, 30.0, Lo),
         m(
+            "vector_p50",
+            "ms",
+            ms(percentile(&vec_lat, 500)),
+            10.0,
+            10.0,
+            Lo,
+        ),
+        m(
+            "vector_p95",
+            "ms",
+            ms(percentile(&vec_lat, 950)),
+            30.0,
+            30.0,
+            Lo,
+        ),
+        m(
+            "hybrid_p50",
+            "ms",
+            ms(percentile(&hybrid_lat, 500)),
+            15.0,
+            15.0,
+            Lo,
+        ),
+        m(
+            "hybrid_p95",
+            "ms",
+            ms(percentile(&hybrid_lat, 950)),
+            45.0,
+            45.0,
+            Lo,
+        ),
+        m(
             "top1_nutzlast_median",
             "Byte",
             payload_median,
@@ -357,6 +426,8 @@ async fn measure(a: &Args, dir: &Path) -> Result<R1Report, BoxErr> {
         start_mit_wal_rest: build_info.mit_wal_rest,
         wal_rest_bytes: wal_rest,
         page_cache_dropped: false,
+        page_cache_mode: "fadvise_dontneed".into(),
+        files_advised,
         open_ms,
         open_engine_ms: open_t.engine_open_ms,
         open_collection_ms: open_t.collection_ms,
@@ -554,8 +625,8 @@ fn print_report(r: &R1Report) {
         r.r1_confirmed, r.host.logical_cpus, r.host.mem_total_kib, r.host.data_fs_type
     );
     println!(
-        "Start mit WAL-Rest: {} ({} Bytes auf der Platte), Abfragen: {}",
-        r.start_mit_wal_rest, r.wal_rest_bytes, r.queries
+        "Start mit WAL-Rest: {} ({} Bytes auf der Platte), Page-Cache: {} ({} Dateien), Abfragen: {}",
+        r.start_mit_wal_rest, r.wal_rest_bytes, r.page_cache_mode, r.files_advised, r.queries
     );
     for m in &r.metrics {
         println!(

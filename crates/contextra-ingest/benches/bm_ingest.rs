@@ -39,15 +39,19 @@ Das Chunking erfolgt strukturbewusst unter Berücksichtigung von Dokumenthierarc
 }
 
 /// Extraktion und Chunking wie im Produkt.
-fn ingest(format: FormatId, bytes: &[u8]) -> usize {
-    let registry = ExtractorRegistry::with_defaults();
-    let (limits, policy) = (IngestLimits::default(), ExtractPolicy::default());
+fn ingest(
+    registry: &ExtractorRegistry,
+    limits: &IngestLimits,
+    policy: &ExtractPolicy,
+    format: FormatId,
+    bytes: &[u8],
+) -> usize {
     let budget = ResourceBudget::new(limits.clone());
     let ctx = ExtractContext {
-        limits: &limits,
-        policy: &policy,
+        limits,
+        policy,
         budget: &budget,
-        registry: &registry,
+        registry,
         filename: None,
     };
     let ir = registry.extract(format, bytes, &ctx).unwrap();
@@ -55,9 +59,14 @@ fn ingest(format: FormatId, bytes: &[u8]) -> usize {
 }
 
 fn bench_format(c: &mut Criterion, name: &str, format: FormatId, bytes: &[u8]) {
+    let registry = ExtractorRegistry::with_defaults();
+    let limits = IngestLimits::default();
+    let policy = ExtractPolicy::default();
     let mut group = c.benchmark_group("bm_ingest_format");
     group.throughput(Throughput::Bytes(bytes.len() as u64));
-    group.bench_function(name, |b| b.iter(|| ingest(format, black_box(bytes))));
+    group.bench_function(name, |b| {
+        b.iter(|| ingest(&registry, &limits, &policy, format, black_box(bytes)))
+    });
     group.finish();
 }
 

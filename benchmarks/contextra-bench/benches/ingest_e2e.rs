@@ -355,7 +355,8 @@ fn bench_search_after_reopen(
     drop(col);
     rt.block_on(db.close()).expect("close");
 
-    // Neu öffnen: Die Commits müssen den Neustart überleben.
+    // Neu öffnen: Seitencache vorher verdrängen (Kaltstart-Reopen); Commits müssen überleben.
+    contextra_bench::r1::drop_page_cache_dir(&path).expect("drop_page_cache_dir");
     let db = rt.block_on(open_db(&path, encrypted)).expect("reopen");
     let col = rt
         .block_on(db.collection(&name))

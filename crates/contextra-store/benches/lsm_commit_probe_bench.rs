@@ -121,7 +121,9 @@ fn bench_commit_probe(c: &mut Criterion) {
                 drop(engine);
                 drop(tmp);
 
-                report_stages(&sink);
+                if std::env::var("CONTEXTRA_BENCH_VERBOSE").as_deref() == Ok("1") {
+                    report_stages(&sink);
+                }
             }
             measured
         });

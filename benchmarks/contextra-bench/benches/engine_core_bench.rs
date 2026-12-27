@@ -153,6 +153,7 @@ fn bench_relations_pathrag(c: &mut Criterion) {
             let hits = col
                 .relations_of(black_box("hub_00"), &principal, opts, &time)
                 .expect("relations_of");
+            assert!(!hits.is_empty(), "relations_of_hub lieferte 0 Treffer");
             black_box(hits.len())
         })
     });
@@ -168,6 +169,7 @@ fn bench_relations_pathrag(c: &mut Criterion) {
                     &time,
                 )
                 .expect("find_paths");
+            assert!(!paths.is_empty(), "find_paths_2hop_full lieferte 0 Pfade");
             black_box(paths.len())
         })
     });
@@ -185,6 +187,10 @@ fn bench_relations_pathrag(c: &mut Criterion) {
                     &|| calls.fetch_add(1, Ordering::Relaxed) >= 2,
                 )
                 .expect("find_paths_stoppable");
+            assert!(
+                !paths.is_empty() || hit,
+                "find_paths_stoppable lieferte weder Pfade noch Deadline-Abbruch"
+            );
             black_box((paths.len(), hit))
         })
     });
@@ -285,6 +291,7 @@ fn bench_engine_end_to_end(c: &mut Criterion) {
                         let mut total = std::time::Duration::ZERO;
                         while let Some(r) = set.join_next().await {
                             let (d, n) = r.expect("join");
+                            assert!(n > 0, "search_hybrid_top10 lieferte 0 Treffer");
                             black_box(n);
                             total += d;
                         }
@@ -305,6 +312,7 @@ fn bench_engine_end_to_end(c: &mut Criterion) {
     group.sample_size(10);
     group.bench_function("reopen_2k_chunks", |b| {
         b.iter(|| {
+            contextra_bench::r1::drop_page_cache_dir(dir.path()).expect("drop_page_cache_dir");
             rt.block_on(async {
                 let s = BenchStore::reopen(dir.path(), "bench_e2e")
                     .await

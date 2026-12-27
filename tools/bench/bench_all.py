@@ -463,6 +463,8 @@ def step_rust(ctx: Ctx, step: Step):
         if rc != 0 or not shutil.which("rustup"):
             Path(step.log).write_text("\n".join(log))
             return "FAIL", "rustup-Installation fehlgeschlagen"
+    elif ctx.args.no_install:
+        return "FAIL", f"Toolchain {pin} fehlt lokal und --no-install gesetzt"
     rc, out, err = capture(["rustup", "toolchain", "install", pin, "--profile", "minimal",
                             "-c", "rustfmt", "-c", "clippy"], ctx.root, ctx.env, 1800)
     log.append(out + err)
@@ -1685,6 +1687,36 @@ def parse_custom_bench_metrics(step_name: str, text: str) -> tuple[dict, list[di
             val = float(mr.group(1))
             metrics[key] = val
             rows.append({"step": step_name, "case": "scaling_ratio", "metrik": key, "wert": val, "einheit": "x"})
+    # recovery_sigkill: JSON-Zeilen {"engine":"...","keys":N,"rep":R,"reopen_ms":X,"invalid_reasons":[...]}
+    rec_reopen: dict[str, list[float]] = defaultdict(list)
+    rec_invalid: list[str] = []
+    for line in text.splitlines():
+        line_s = line.strip()
+        if not (line_s.startswith("{") and line_s.endswith("}")):
+            continue
+        try:
+            obj = json.loads(line_s)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        inv = obj.get("invalid_reasons")
+        if isinstance(inv, list) and inv:
+            rec_invalid.extend(str(x) for x in inv)
+        eng = obj.get("engine")
+        rms = obj.get("reopen_ms")
+        if isinstance(eng, str) and isinstance(rms, (int, float)) and not isinstance(rms, bool):
+            val = float(rms)
+            rep = obj.get("rep", len(rec_reopen[eng]))
+            rec_reopen[eng].append(val)
+            rows.append({"step": step_name, "case": f"recovery_{eng}_rep{rep}", "metrik": "reopen_ms", "wert": val, "einheit": "ms"})
+            if isinstance(obj.get("keys"), int) and not isinstance(obj.get("keys"), bool):
+                metrics[f"recovery_{eng}_keys"] = obj["keys"]
+    for eng, vals in rec_reopen.items():
+        metrics[f"reopen_{eng}_ms"] = round(statistics.median(vals), 3)
+        metrics[f"reopen_{eng}_reps"] = len(vals)
+    if rec_invalid:
+        metrics["recovery_invalid_reasons"] = "; ".join(rec_invalid)
     return metrics, rows
 
 
@@ -1757,6 +1789,54 @@ def post_storebench(step: Step, text: str, ctx: Ctx, run: int) -> None:
         step.force_fail = True
         step.detail = f"storebench JSON nicht lesbar ({out_json}): {exc}"
         return
+    issues = []
+    hyg = d.get("hygiene")
+    if isinstance(hyg, dict):
+        if "valid" in hyg:
+            step.metrics["hygiene_valid"] = int(bool(hyg["valid"]))
+        h_inv = [str(x) for x in (hyg.get("invalid_reasons") or []) if x]
+        if hyg.get("valid") is False or h_inv:
+            issues.append("hygiene ungueltig" + (": " + "; ".join(h_inv) if h_inv else " (valid=false)"))
+    env_doc = d.get("environment") if isinstance(d.get("environment"), dict) else {}
+    pc_mode = d.get("page_cache_mode") or env_doc.get("page_cache_mode") or (hyg.get("page_cache_mode") if isinstance(hyg, dict) else None)
+    if pc_mode is not None:
+        step.metrics["page_cache_mode"] = pc_mode
+    rule_eval = d.get("rule_evaluation")
+    decisive_val: Optional[bool] = None
+    if isinstance(rule_eval, dict) and "decisive" in rule_eval:
+        decisive_val = bool(rule_eval["decisive"])
+        step.metrics["decisive"] = int(decisive_val)
+        if not decisive_val and not getattr(ctx, "smoke", False):
+            rec = rule_eval.get("recommendation")
+            issues.append("rule_evaluation.decisive=false" + (f" ({rec})" if rec else ""))
+    stages = d.get("stages")
+    if isinstance(stages, list):
+        for idx, st in enumerate(stages):
+            if not isinstance(st, dict):
+                continue
+            st_lbl = f"stage[{st.get('count', idx)}]"
+            if st.get("error"):
+                issues.append(f"{st_lbl}: {st['error']}")
+            if st.get("errors"):
+                errs = st["errors"]
+                issues.append(f"{st_lbl}: " + ("; ".join(str(x) for x in errs) if isinstance(errs, list) else str(errs)))
+            if st.get("status") in RED:
+                issues.append(f"{st_lbl}: status={st['status']}")
+            for bk in ("contextra", "sqlite"):
+                bd = st.get(bk)
+                if not isinstance(bd, dict):
+                    continue
+                beh = bd.get("erasure_hits") or {}
+                bmax = (beh.get("data") or {}).get("max") if isinstance(beh, dict) and beh.get("status") == "ok" else None
+                if isinstance(bmax, (int, float)) and bmax > 0:
+                    issues.append(f"{st_lbl}.{bk}: erasure_hits max={bmax:g}")
+                bcr = bd.get("crash") or {}
+                if isinstance(bcr, dict) and bcr.get("status") == "ok":
+                    bcd = bcr.get("data") or {}
+                    for fk in ("lost_acked_writes", "partial_states", "open_failures"):
+                        fv = bcd.get(fk, 0)
+                        if isinstance(fv, (int, float)) and fv > 0:
+                            issues.append(f"{st_lbl}.{bk}: crash.{fk}={fv:g}")
     c = d.get("contextra") or {}
     bs = c.get("build_stats") or {}
     if bs:  # fsync_count ist dort nur angenommen (= Dokumentzahl, B-1103) und wird nicht uebernommen
@@ -1791,7 +1871,7 @@ def post_storebench(step: Step, text: str, ctx: Ctx, run: int) -> None:
             missing.append(f"{key}: Felder fehlen ({', '.join(absent)})")
     if missing:
         step.force_fail = True
-        step.detail = "nicht gemessen: " + "; ".join(missing)
+        step.detail = "nicht gemessen: " + "; ".join(missing + issues)
         return
     if step.metrics["erasure_hits"] > 0:
         step.force_fail = True
@@ -1825,6 +1905,10 @@ def post_storebench(step: Step, text: str, ctx: Ctx, run: int) -> None:
             step.validity = "; ".join(x for x in (step.validity, f"Absturznachweis nur {acked} Bestaetigungen (< {CRASH_MIN_ACKED})") if x)
     reps = int(d.get("repeats", 0))
     step.metrics["repeats"] = reps
+    if issues:
+        step.force_fail = True
+        step.detail = "storebench Befunde: " + "; ".join(issues)
+        return
     step.detail = (
         f"storebench n={d.get('corpus_chunks', 0)} "
         f"cold={step.metrics.get('cold_start_total_ms', '?')}ms "
@@ -1834,6 +1918,7 @@ def post_storebench(step: Step, text: str, ctx: Ctx, run: int) -> None:
         + f"bei {step.metrics.get('load_write_docs_per_sec', '?')} Schreibungen/s "
         f"SIGKILL: {step.metrics.get('crash_acked', 0)} bestaetigt, 0 verloren"
         + (f" | {reps} Wiederholung(en): nicht entscheidungsfaehig" if reps < 5 else "")
+        + (" | decisive=false" if decisive_val is False else "")
     )
 
 
@@ -1873,6 +1958,13 @@ def post_r1_measure(step: Step, text: str, ctx: Ctx, run: int) -> None:
         step.detail = "r1_measure: r1_confirmed fehlt im Bericht, Bestaetigungsstatus nicht pruefbar"
         return
     step.metrics["r1_confirmed"] = int(d["r1_confirmed"])
+    pc_dropped = d.get("page_cache_dropped")
+    if isinstance(pc_dropped, bool):
+        step.metrics["page_cache_dropped"] = int(pc_dropped)
+    if d.get("page_cache_mode") is not None:
+        step.metrics["page_cache_mode"] = d["page_cache_mode"]
+    if d.get("files_advised") is not None:
+        step.metrics["files_advised"] = d["files_advised"]
     for m in d.get("metrics") or []:
         if isinstance(m, dict) and "name" in m and "value" in m:
             step.metrics[str(m["name"])] = round(float(m["value"]), 3)
@@ -1889,6 +1981,7 @@ def post_r1_measure(step: Step, text: str, ctx: Ctx, run: int) -> None:
         f"pss_anon={step.metrics.get('pss_anon_nach_oeffnen', '?')}MiB "
         f"p95={step.metrics.get('bm25_p95', '?')}ms "
         f"recall={step.metrics.get('recall_at_10', '?')}"
+        + (" | page_cache nicht geleert" if pc_dropped is False else "")
     )
 
 
@@ -2715,7 +2808,9 @@ def make_custom_bench(crate: str, bench_name: str, base_cmd: list, req_features:
     """Fuehrt Nicht-Criterion-Bench-Targets (custom/libtest) direkt ueber das gebaute Binary mit Guards aus."""
     def fn(ctx: Ctx, step: Step):
         exe = _resolve_bench_executable(ctx, crate, bench_name, req_features)
-        exec_cmd = [exe] if exe else base_cmd
+        exec_cmd = [exe] if exe else list(base_cmd)
+        if bench_name == "recovery_sigkill" and not getattr(ctx, "smoke", False):
+            exec_cmd = exec_cmd + (["--bench"] if exe else ["--", "--bench"])
         cmd = wrap_command(exec_cmd, cpu_affinity=getattr(ctx.args, "cpu_affinity", None))
         env = dynamic_cargo_env(ctx)
         for k, v in step.env.items():
@@ -2753,6 +2848,11 @@ def make_custom_bench(crate: str, bench_name: str, base_cmd: list, req_features:
             return "FAIL", (first_errors(chunk) or f"rc={r.rc}") + (" | " + diagnose(chunk, r.rc) if diagnose(chunk, r.rc) else "")
         if not evaluated:
             return "FAIL", step.detail.strip(" |")
+        if bench_name == "recovery_sigkill":
+            if step.metrics.get("recovery_invalid_reasons"):
+                return "FAIL", f"recovery_sigkill UNGUELTIG: {step.metrics['recovery_invalid_reasons']}"
+            if not any(k.startswith("reopen_") and k.endswith("_ms") for k in step.metrics):
+                return "FAIL", "recovery_sigkill: kein gueltiges JSON mit reopen_ms"
         if step.metrics or step.recall_rows:
             return "PASS", step.detail or f"{len(step.metrics)} Metriken gemessen"
         return ohne_metrik(ctx, "ohne Criterion; keine Metrik aus der Ausgabe (Rohausgabe im Log)")
@@ -3487,7 +3587,12 @@ def make_fsync_check(crate: str, bench: str) -> Callable:
 
 def step_harness_probe(ctx: Ctx, step: Step):
     rel = ctx.target_dir / "release"
-    need = {"scale-100k": ["--docs", "--step", "--dim", "--seed", "--out"], "contextra-bench": ["--ann", "--de-mini"]}
+    need = {
+        "scale-100k": ["--docs", "--step", "--dim", "--seed", "--out"],
+        "contextra-bench": ["--ann", "--de-mini"],
+        "r1-measure": ["--phase", "--docs", "--queries", "--data-dir", "--out"],
+        "storebench": ["all", "--seed", "--out"],
+    }
     miss, fehlt, log = [], [], []
     for b, flags in need.items():
         rc, o, e = capture([str(rel / b), "--help"], ctx.root, ctx.env, 60)
@@ -3502,7 +3607,7 @@ def step_harness_probe(ctx: Ctx, step: Step):
     Path(step.log).write_text("\n\n".join(log))
     if fehlt:
         return "FAIL", f"Binary fehlt (rc 127) unter {rel}: {', '.join(fehlt)}"
-    return ("INFO", "CLI-Abgleich unsicher: " + "; ".join(miss)) if miss else ("PASS", "CLI-Flags laut --help vorhanden")
+    return ("FAIL", "CLI-Flags fehlen laut --help: " + "; ".join(miss)) if miss else ("PASS", "CLI-Flags laut --help vorhanden")
 
 
 def make_manifest_defect(crate: str, name: str) -> Callable:
@@ -3692,12 +3797,15 @@ def expand_plan(ctx: Ctx, groups: set, apply: bool = True) -> list:
                       "--only ohne contextra-bench: Harness-Schritt nicht gemessen", crate="bench")
     if "storebench" in crates or not a.only:
         hroot = O / "harness"
-        sb_count = 1_000 if ctx.smoke else (10_000 if getattr(ctx, "profile_name", "") in ("laptop", "eco") else 50_000)
+        prof_name = getattr(ctx, "profile_name", "")
+        sb_count = 1_000 if ctx.smoke else (10_000 if prof_name in ("laptop", "eco") else 50_000)
         sb_rep = 1 if ctx.smoke else 5  # storebench wertet erst ab 5 Wiederholungen aus
-        sb_write = 200 if ctx.smoke else (500 if getattr(ctx, "profile_name", "") in ("laptop", "eco") else 2000)
-        sb_crash = 10 if ctx.smoke else (50 if getattr(ctx, "profile_name", "") in ("laptop", "eco") else 100)
-        sb_crash_acks = 10 if ctx.smoke else (200 if getattr(ctx, "profile_name", "") in ("laptop", "eco") else 100)
+        sb_write = 200 if ctx.smoke else (500 if prof_name in ("laptop", "eco") else 2000)
+        sb_short = ctx.smoke or prof_name in ("laptop", "eco")
+        sb_crash = 10 if ctx.smoke else (50 if prof_name in ("laptop", "eco") else 1000)
+        sb_crash_acks = 10 if ctx.smoke else (200 if prof_name in ("laptop", "eco") else 100)
         sb_stages = [] if ctx.smoke else ["--stages"]
+        sb_extra = ["--allow-short"] if sb_short else []
         sb_json = hroot / "storebench.json"
         sb_md = hroot / "storebench_ENTSCHEIDUNG.md"
         S.append(Step("harness", "storebench_build", ["cargo", "build", "--release", "--locked", "-p", "storebench"],
@@ -3706,7 +3814,7 @@ def expand_plan(ctx: Ctx, groups: set, apply: bool = True) -> list:
                       [str(rel / "storebench"), "all", "--count", str(sb_count), "--repeats", str(sb_rep),
                        "--settle-secs", "0", "--write-docs", str(sb_write), "--crash-cycles", str(sb_crash),
                        "--crash-acks", str(sb_crash_acks),
-                       "--out", str(sb_json), "--entscheidung", str(sb_md)] + sb_stages,
+                       "--out", str(sb_json), "--entscheidung", str(sb_md)] + sb_stages + sb_extra,
                       cwd=ctx.root, timeout=7200, dep="storebench_build", cargo=False, post=post_storebench,
                       env={"_STOREBENCH_OUT": str(sb_json)}, crate="storebench",
                       note=f"storebench (SQLite-Vergleich, search_under_load, count={sb_count})"))
@@ -3808,7 +3916,8 @@ def expand_plan(ctx: Ctx, groups: set, apply: bool = True) -> list:
         S.append(Step("deep", "e2e_release_build", ["cargo", "build", "--release", "--locked", "-p", "contextra-cli"],
                       timeout=7200, dep="cargo_fetch", crate="cli", note="Release-Binary für E2E"))
         S.append(Step("deep", "e2e_acceptance", ["cargo", "test", "-p", "contextra-e2e", "--features", "acceptance",
-                                                "--locked"], timeout=3600, dep="e2e_release_build", crate="e2e", post=post_min_tests,
+                                                "--locked"], timeout=3600, dep="e2e_release_build", crate="e2e",
+                      env={"CONTEXTRA_BIN": str(e2e_bin_path(ctx.target_dir))}, post=post_min_tests,
                       note="E2E-0 bis E2E-3 (tests/e2e/README.md)"))
     for s in S:  # r1-measure schreibt ins Evidenzverzeichnis, storebench fest nach target/storebench-tmp
         if s.name.startswith("harness_r1_measure"):

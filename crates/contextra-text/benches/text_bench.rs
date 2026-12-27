@@ -12,6 +12,12 @@ criterion_main!(benches);
 
 #[allow(clippy::disallowed_methods)] // Benchmark-Messung außerhalb des Produktpfads
 fn bench_s4d_scale(c: &mut Criterion) {
+    if std::env::var("CONTEXTRA_BENCH_S4D_SCALE").as_deref() != Ok("1") {
+        eprintln!(
+            "[S4d] übersprungen (setze CONTEXTRA_BENCH_S4D_SCALE=1 für die 131k-Skalierungsmessung)"
+        );
+        return;
+    }
     use contextra_text::tail::{SegmentPostings, TextTail, TextTailLimits};
     use contextra_text::{analyze, Analysis, AnalyzerConfig};
     use contextra_types::ChunkSlot;

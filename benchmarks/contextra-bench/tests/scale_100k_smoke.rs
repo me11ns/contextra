@@ -28,11 +28,24 @@ fn test_scale_100k_smoke() {
         .status()
         .expect("Failed to execute scale-100k binary");
 
-    assert!(status.success(), "scale-100k process did not succeed");
     assert!(out_path.exists(), "Output JSON file does not exist");
 
     let content = std::fs::read_to_string(&out_path).expect("Failed to read output JSON");
     let json: Value = serde_json::from_str(&content).expect("Invalid JSON output");
+    assert!(
+        json.get("error").is_none_or(Value::is_null),
+        "Unexpected error in scale-100k output: {:?}",
+        json.get("error")
+    );
+    let invalid_reasons = json
+        .get("invalid_reasons")
+        .and_then(Value::as_array)
+        .expect("Missing 'invalid_reasons' array");
+    assert_eq!(
+        status.success(),
+        invalid_reasons.is_empty(),
+        "Exit-Code muss genau dann 0 sein, wenn invalid_reasons leer ist: {invalid_reasons:?}"
+    );
 
     // 1. Disclaimer field check
     let disclaimer = json
@@ -118,13 +131,23 @@ fn test_scale_100k_smoke() {
         .status()
         .expect("Failed to execute scale-100k binary second time");
 
-    assert!(
-        status_2.success(),
-        "Second scale-100k process did not succeed"
-    );
     let content_2 =
         std::fs::read_to_string(&out_path_2).expect("Failed to read second output JSON");
     let json_2: Value = serde_json::from_str(&content_2).expect("Invalid second JSON output");
+    assert!(
+        json_2.get("error").is_none_or(Value::is_null),
+        "Unexpected error in second scale-100k output: {:?}",
+        json_2.get("error")
+    );
+    let invalid_reasons_2 = json_2
+        .get("invalid_reasons")
+        .and_then(Value::as_array)
+        .expect("Missing 'invalid_reasons' array in second run");
+    assert_eq!(
+        status_2.success(),
+        invalid_reasons_2.is_empty(),
+        "Zweiter Lauf: Exit-Code muss genau dann 0 sein, wenn invalid_reasons leer ist: {invalid_reasons_2:?}"
+    );
 
     assert_eq!(
         json_2.get("vektoren").and_then(Value::as_str),

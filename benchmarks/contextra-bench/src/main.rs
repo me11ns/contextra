@@ -863,7 +863,7 @@ async fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             .iter()
             .any(|a| a == "--synthetic-only" || a == "synthetic-only" || a == "--ann")
         {
-            println!("=== Running ANN-Benchmark (Synthetic CI Version) ===");
+            println!("=== Running ANN-Benchmark (Synthetic 20k Version) ===");
             let res = contextra_bench::ann_benchmarks::run_ann_benchmark_synthetic().await?;
             println!("\nANN Synthetic Benchmark Summary:");
             println!("  Dataset          : {}", res.dataset_name);

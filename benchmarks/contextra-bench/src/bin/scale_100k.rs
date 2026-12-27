@@ -6,7 +6,8 @@
 
 use contextra_bench::engine_harness::BenchStore;
 use contextra_bench::r1::{
-    dir_total_bytes, percentile, proc_smaps_rollup, proc_status_bytes, HostGuard, HostInfo,
+    dir_total_bytes, drop_page_cache_dir, percentile, proc_smaps_rollup, proc_status_bytes,
+    require_real_fsync_in, HostGuard, HostInfo,
 };
 use contextra_bench::write_counters::WriteCounters;
 use contextra_engine::MAX_BATCH_DOCS;
@@ -536,6 +537,7 @@ async fn run_distribution(
     let guard = HostGuard::start()?;
     let mut prng = SimplePrng::new(seed);
     let temp_dir = create_bench_tempdir()?;
+    require_real_fsync_in(temp_dir.path())?;
     output.data_fs_type = HostInfo::detect(&temp_dir.path().to_string_lossy())?.data_fs_type;
     let written_start = WriteCounters::read(temp_dir.path())?;
     let mut logical_payload_bytes = 0u64;
@@ -546,6 +548,9 @@ async fn run_distribution(
         Ok(col) => col,
         Err(e) => {
             output.error = Some(format!("Failed to open Contextra store: {}", e));
+            if let Ok(reasons) = guard.invalid_reasons() {
+                output.invalid_reasons.extend(reasons);
+            }
             write_output(&output, &out_path)?;
             return Err(e.into());
         }
@@ -585,6 +590,9 @@ async fn run_distribution(
         if let Some(err) = insert_err {
             output.aborted_at_docs = Some(current_docs);
             output.error = Some(format!("Error during insertion: {}", err));
+            if let Ok(reasons) = guard.invalid_reasons() {
+                output.invalid_reasons.extend(reasons);
+            }
             write_output(&output, &out_path)?;
             return Err(err.into());
         }
@@ -640,6 +648,9 @@ async fn run_distribution(
         if let Some(err) = search_err {
             output.aborted_at_docs = Some(current_docs);
             output.error = Some(format!("Error during search latency measurement: {}", err));
+            if let Ok(reasons) = guard.invalid_reasons() {
+                output.invalid_reasons.extend(reasons);
+            }
             write_output(&output, &out_path)?;
             return Err(err.into());
         }
@@ -775,12 +786,16 @@ async fn run_distribution(
     if found_after > 0 {
         let error = format!("{found_after} geloeschte Dokumente sind noch auffindbar");
         output.error = Some(error.clone());
+        if let Ok(reasons) = guard.invalid_reasons() {
+            output.invalid_reasons.extend(reasons);
+        }
         write_output(&output, &out_path)?;
         return Err(error.into());
     }
 
-    // Schließen und Wiederöffnen: Öffnungszeit, erste Anfrage, Treffer und Recall.
+    // Schließen und Wiederöffnen: Seitencache vorher verdrängen (Kaltstart-Reopen).
     col.close().await?;
+    drop_page_cache_dir(temp_dir.path())?;
     #[allow(clippy::disallowed_methods)] // Benchmark misst Wandzeit
     let open_start = Instant::now();
     let (col, open_t) = BenchStore::reopen_timed(temp_dir.path(), "scale_100k_col").await?;
@@ -822,6 +837,15 @@ async fn run_distribution(
         println!("UNGUELTIG: {reason}");
     }
     write_output(&output, &out_path)?;
+    if !output.invalid_reasons.is_empty() {
+        return Err(format!(
+            "Benchmark ungültig ({}): {} — Bericht wurde nach '{}' geschrieben",
+            output.invalid_reasons.len(),
+            output.invalid_reasons.join("; "),
+            out_path.display()
+        )
+        .into());
+    }
     println!(
         "Benchmark completed successfully. Output written to `{}`.",
         out_path.display()

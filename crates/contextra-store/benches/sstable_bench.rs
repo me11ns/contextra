@@ -40,6 +40,9 @@ fn bench_sstable(c: &mut Criterion) {
     let count = 5_000usize;
     let entry_bytes = 100usize;
     let total_payload_bytes = (count * entry_bytes) as u64;
+    let all_keys: Vec<Vec<u8>> = (0..count)
+        .map(|i| format!("key_{:07}", i).into_bytes())
+        .collect();
 
     // 1. Build MB/s
     {
@@ -51,15 +54,12 @@ fn bench_sstable(c: &mut Criterion) {
                     .path()
                     .join(format!("build_{}.sst", rand::random::<u32>()));
                 let mut builder = SstableBuilder::create(&file_path).await.unwrap();
-                for i in 0..count {
-                    let key = format!("key_{:07}", i);
-                    let val = [0xabu8; 100];
-                    builder
-                        .add(key.as_bytes(), &val, i as u64 + 1, 1)
-                        .await
-                        .unwrap();
+                let val = [0xabu8; 100];
+                for (i, key) in all_keys.iter().enumerate() {
+                    builder.add(key, &val, i as u64 + 1, 1).await.unwrap();
                 }
                 let meta = builder.finish().await.unwrap();
+                let _ = std::fs::remove_file(&file_path);
                 black_box(meta);
             });
         });
@@ -120,23 +120,37 @@ fn bench_sstable(c: &mut Criterion) {
 
     // 2. Punkt-Lookups mit und ohne Cache
     {
+        let sst_file = std::fs::File::open(&bench_sst_path).unwrap();
+        let sst_len = sst_file.metadata().unwrap().len();
         let mut group = c.benchmark_group("sstable_lookups");
+        let mut cached_idx = 0usize;
         group.bench_function("point_lookup_with_cache", |b| {
-            b.to_async(&rt).iter(|| async {
-                let key = format!("key_{:07}", 2500);
-                let res = reader_cached.get(black_box(key.as_bytes())).await.unwrap();
-                black_box(res);
+            b.to_async(&rt).iter(|| {
+                let key = &all_keys[(cached_idx * 487) % count];
+                cached_idx = cached_idx.wrapping_add(1);
+                let reader_cached = &reader_cached;
+                async move {
+                    let res = reader_cached.get(black_box(key.as_slice())).await.unwrap();
+                    black_box(res);
+                }
             });
         });
 
+        let mut uncached_idx = 0usize;
         group.bench_function("point_lookup_without_cache", |b| {
-            b.to_async(&rt).iter(|| async {
-                let key = format!("key_{:07}", 2500);
-                let res = reader_no_cache
-                    .get(black_box(key.as_bytes()))
-                    .await
-                    .unwrap();
-                black_box(res);
+            b.to_async(&rt).iter(|| {
+                let key = &all_keys[(uncached_idx * 487) % count];
+                uncached_idx = uncached_idx.wrapping_add(1);
+                let reader_no_cache = &reader_no_cache;
+                let sst_file = &sst_file;
+                async move {
+                    let _ = contextra_sys::fadvise_dontneed(sst_file, 0, sst_len);
+                    let res = reader_no_cache
+                        .get(black_box(key.as_slice()))
+                        .await
+                        .unwrap();
+                    black_box(res);
+                }
             });
         });
         group.finish();
@@ -201,6 +215,7 @@ fn bench_sstable(c: &mut Criterion) {
             });
         });
         group.finish();
+        rt.block_on(storage.close()).unwrap();
     }
 }
 

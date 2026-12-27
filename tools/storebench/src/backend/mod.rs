@@ -86,6 +86,16 @@ pub trait Backend: Send {
     fn doctor_check(&self) -> Result<String, ContextraError> {
         Ok("ok".to_string())
     }
+
+    /// Wartet bis Hintergrundarbeit (u. a. Vektorindex-Aufbau) zur Ruhe gekommen ist.
+    fn wait_quiesce(&self, _timeout: std::time::Duration) -> Result<(), ContextraError> {
+        Ok(())
+    }
+
+    /// Erzwingt eine sofortige Verdichtung (Flush/Compaction in SSTables), falls unterstützt.
+    fn compact_now(&self) -> Result<bool, ContextraError> {
+        Ok(false)
+    }
 }
 
 #[cfg(test)]

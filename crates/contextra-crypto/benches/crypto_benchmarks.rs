@@ -10,7 +10,9 @@ use std::num::NonZeroU32;
 use contextra_crypto::{
     KdfParams, KeyManager, KeysHeader, RecordCipher, RecordContext, SecretString,
 };
-use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use criterion::{
+    black_box, criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion, Throughput,
+};
 
 fn bench_aes_256_gcm_siv_encrypt(c: &mut Criterion) {
     let km = KeyManager::try_new("bench-passphrase", b"bench-salt-123456").unwrap();
@@ -65,13 +67,11 @@ fn argon2id_derive(c: &mut Criterion) {
     let mut group = c.benchmark_group("argon2id_derive");
     group.sample_size(10);
     group.bench_function("default_64mib_t3_p4", |b| {
-        b.iter(|| {
-            KeyManager::open(
-                SecretString::new(black_box("bench-passphrase".to_owned())),
-                black_box(&hdr),
-            )
-            .unwrap()
-        });
+        b.iter_batched(
+            || SecretString::new("bench-passphrase".to_owned()),
+            |passphrase| KeyManager::open(black_box(passphrase), black_box(&hdr)).unwrap(),
+            BatchSize::SmallInput,
+        );
     });
     group.finish();
 }
@@ -96,16 +96,16 @@ fn bench_record_envelope(c: &mut Criterion) {
         let envelope = writer.seal(&ctx, &payload).unwrap();
         group.throughput(Throughput::Bytes(size as u64));
         group.bench_with_input(BenchmarkId::new("seal", size), &payload, |b, p| {
-            b.iter(|| writer.seal(&ctx, black_box(p)).unwrap());
+            b.iter(|| writer.seal(black_box(&ctx), black_box(p)).unwrap());
         });
         group.bench_with_input(BenchmarkId::new("open", size), &envelope, |b, e| {
-            b.iter(|| writer.open(&ctx, black_box(e)).unwrap());
+            b.iter(|| writer.open(black_box(&ctx), black_box(e)).unwrap());
         });
         group.bench_with_input(
             BenchmarkId::new("open_earlier_epoch", size),
             &envelope,
             |b, e| {
-                b.iter(|| later.open(&ctx, black_box(e)).unwrap());
+                b.iter(|| later.open(black_box(&ctx), black_box(e)).unwrap());
             },
         );
         group.bench_with_input(BenchmarkId::new("content_hash", size), &payload, |b, p| {

@@ -265,6 +265,10 @@ fn bench_random_read_100k(c: &mut Criterion) {
             b.to_async(&rt).iter(|| async {
                 for k in &read_keys {
                     let res = db_ctx.get(k).await.expect("Contextra get failed");
+                    assert!(
+                        res.is_some(),
+                        "Contextra-LSM: erwarteter Schlüssel fehlt beim random read"
+                    );
                     black_box(res);
                 }
             });
@@ -284,6 +288,10 @@ fn bench_random_read_100k(c: &mut Criterion) {
                     .expect("redb open_table failed");
                 for k in &read_keys {
                     let res = table.get(k.as_slice()).expect("redb get failed");
+                    assert!(
+                        res.is_some(),
+                        "redb: erwarteter Schlüssel fehlt beim random read"
+                    );
                     black_box(res);
                 }
             });
@@ -329,6 +337,10 @@ fn bench_mixed_50_50(c: &mut Criterion) {
                         match op {
                             KvOp::Read(k) => {
                                 let res = db.get(k).await.expect("Contextra get failed");
+                                assert!(
+                                    res.is_some(),
+                                    "Contextra-LSM: erwarteter Schlüssel fehlt im mixed 50/50"
+                                );
                                 black_box(res);
                             }
                             KvOp::Write(k, v) => {
@@ -377,6 +389,10 @@ fn bench_mixed_50_50(c: &mut Criterion) {
                                 .open_table(REDB_TABLE)
                                 .expect("redb open_table failed");
                             let res = table.get(k.as_slice()).expect("redb get failed");
+                            assert!(
+                                res.is_some(),
+                                "redb: erwarteter Schlüssel fehlt im mixed 50/50"
+                            );
                             black_box(res);
                         }
                         KvOp::Write(k, v) => {
@@ -447,6 +463,11 @@ fn bench_scan_10k_range(c: &mut Criterion) {
                     )
                     .await
                     .expect("Contextra scan failed");
+                assert_eq!(
+                    res.len(),
+                    SCAN_RANGE_LIMIT,
+                    "Contextra-LSM: unerwartete Scan-Anzahl"
+                );
                 black_box(res);
             });
         });
@@ -474,6 +495,10 @@ fn bench_scan_10k_range(c: &mut Criterion) {
                     black_box(pair);
                     count += 1;
                 }
+                assert_eq!(
+                    count, SCAN_RANGE_LIMIT,
+                    "redb_borrowed: unerwartete Scan-Anzahl"
+                );
                 black_box(count);
             });
         });
@@ -493,6 +518,11 @@ fn bench_scan_10k_range(c: &mut Criterion) {
                     let (k, v) = item.expect("redb row decode failed");
                     out.push((k.value().to_vec(), v.value().to_vec()));
                 }
+                assert_eq!(
+                    out.len(),
+                    SCAN_RANGE_LIMIT,
+                    "redb_copied: unerwartete Scan-Anzahl"
+                );
                 black_box(out);
             });
         });
@@ -533,15 +563,18 @@ fn bench_recovery_time_1m(c: &mut Criterion) {
 
     let dataset = generate_kv_pairs(WRITE_KEY_COUNT, 42);
 
+    // Deterministische Stichprobe zur Recovery-Prüfung außerhalb der Zeitmessung.
+    const RECOVERY_SAMPLE_INDICES: [usize; 5] = [0, 250_000, 500_000, 750_000, WRITE_KEY_COUNT - 1];
+
     // Pre-create and populate persisted data directories
     let tmp_ctx = bench_temp_dir();
     let ctx_path = tmp_ctx.path().to_path_buf();
     rt.block_on(async {
         let db = create_contextra_store(&ctx_path).await;
         populate_contextra(&db, &dataset).await;
-        if let Err(e) = db.close().await {
-            eprintln!("[WARN] Contextra close failed during recovery prep: {e}");
-        }
+        db.close()
+            .await
+            .expect("Contextra close failed during recovery prep");
     });
 
     let tmp_ctx_unclean = bench_temp_dir();
@@ -583,6 +616,19 @@ fn bench_recovery_time_1m(c: &mut Criterion) {
                             .await
                             .expect("Contextra recovery failed");
                         total_duration += start.elapsed();
+                        for idx in RECOVERY_SAMPLE_INDICES {
+                            let key = format!("key_{idx:08}").into_bytes();
+                            let expected_prefix = format!("val_{idx:08}_");
+                            let val = db
+                                .get(&key)
+                                .await
+                                .expect("Contextra recovery sample get failed")
+                                .expect("Contextra recovery sample key missing");
+                            assert!(
+                                val.starts_with(expected_prefix.as_bytes()),
+                                "Contextra clean_close: unerwarteter Wert für Schlüssel {idx}"
+                            );
+                        }
                         db.close().await.expect("Contextra close failed");
                     }
                     total_duration
@@ -610,6 +656,19 @@ fn bench_recovery_time_1m(c: &mut Criterion) {
                             .await
                             .expect("Contextra unclean recovery failed");
                         total_duration += start.elapsed();
+                        for idx in RECOVERY_SAMPLE_INDICES {
+                            let key = format!("key_{idx:08}").into_bytes();
+                            let expected_prefix = format!("val_{idx:08}_");
+                            let val = db
+                                .get(&key)
+                                .await
+                                .expect("Contextra unclean recovery sample get failed")
+                                .expect("Contextra unclean recovery sample key missing");
+                            assert!(
+                                val.starts_with(expected_prefix.as_bytes()),
+                                "Contextra unclean_wal_rest: unerwarteter Wert für Schlüssel {idx}"
+                            );
+                        }
                         // Bewusst ohne close() droppen, damit der WAL-Zustand erhalten bleibt.
                         drop(db);
                     }
@@ -627,6 +686,24 @@ fn bench_recovery_time_1m(c: &mut Criterion) {
                 let start = Instant::now();
                 let db = RedbDb::open(&redb_db_path).expect("redb recovery failed");
                 total_duration += start.elapsed();
+                {
+                    let read_txn = db.begin_read().expect("redb recovery begin_read failed");
+                    let table = read_txn
+                        .open_table(REDB_TABLE)
+                        .expect("redb recovery open_table failed");
+                    for idx in RECOVERY_SAMPLE_INDICES {
+                        let key = format!("key_{idx:08}").into_bytes();
+                        let expected_prefix = format!("val_{idx:08}_");
+                        let val = table
+                            .get(key.as_slice())
+                            .expect("redb recovery sample get failed")
+                            .expect("redb recovery sample key missing");
+                        assert!(
+                            val.value().starts_with(expected_prefix.as_bytes()),
+                            "redb: unerwarteter Wert für Schlüssel {idx}"
+                        );
+                    }
+                }
                 drop(db);
             }
             total_duration

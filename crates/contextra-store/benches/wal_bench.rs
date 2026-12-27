@@ -18,8 +18,8 @@ use contextra_ports::{CommitRequest, DurableBatch, StagedOp, WalOp};
 use contextra_store::lsm::{LsmConfig, LsmStorage};
 use contextra_store::wal::mfw5::{encode_frame, FrameSite};
 use contextra_store::wal::KeyManager;
-use contextra_types::{CommitSeq, TxId};
-use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
+use contextra_types::CommitSeq;
+use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -67,14 +67,15 @@ fn bench_wal_encryption(c: &mut Criterion) {
                 let mut counter = 1u32;
                 let mut prev_tag = [0u8; 16];
                 b.iter(|| {
-                    let (_bytes, next_tag) = encode_frame(
-                        batch,
+                    let (bytes, next_tag) = encode_frame(
+                        black_box(batch),
                         FrameSite::after_confirmed(1, 16, &prev_tag),
                         &boot,
                         counter,
                         Some(&km),
                     )
                     .unwrap();
+                    black_box((bytes, next_tag));
                     prev_tag = next_tag;
                     counter = counter.wrapping_add(1);
                 });
@@ -146,7 +147,6 @@ fn bench_wal_group_commit_throughput(c: &mut Criterion) {
                     }
                 });
                 rt.block_on(storage.close()).unwrap();
-                let _ = TxId::new(1);
             },
         );
     }
@@ -207,7 +207,18 @@ fn bench_wal_vfs_sync_baseline(c: &mut Criterion) {
 }
 
 /// `Q8` (`E-ST1`): Flush-Latenz mit pausiertem vs. aktivem Hintergrund-Segment-Merge.
+///
+/// Hinweis: Ohne echte `CSG2`-Segmente lösen beide Zweige identische No-Op-Läufe aus
+/// (`CSG2` entfällt zudem unter `O7 — Single-Truth-8R`). Der A/B-Vergleich läuft deshalb nur
+/// mit `CONTEXTRA_BENCH_E_ST1_MERGE=1` und verlangt dann `merged_segment_windows() > 0`.
 fn bench_flush_e_st1(c: &mut Criterion) {
+    if std::env::var("CONTEXTRA_BENCH_E_ST1_MERGE").as_deref() != Ok("1") {
+        eprintln!(
+            "[E_ST1_Flush_Latency] übersprungen: ohne CSG2-Segmente wäre der Merge-vs-Paused-\
+             Vergleich ein No-Op (setze CONTEXTRA_BENCH_E_ST1_MERGE=1 für aktiven Merge-Lauf)"
+        );
+        return;
+    }
     let rt = Runtime::new().unwrap();
     let mut group = c.benchmark_group("E_ST1_Flush_Latency");
     group.sample_size(10);
@@ -245,6 +256,12 @@ fn bench_flush_e_st1(c: &mut Criterion) {
                     let start = Instant::now();
                     storage.force_flush().await.unwrap();
                     total += start.elapsed();
+                }
+                if merge_active {
+                    assert!(
+                        storage.merged_segment_windows() > 0,
+                        "E_ST1_Flush_Latency: with_merge_job hat kein CSG2-Segment zusammengeführt"
+                    );
                 }
                 storage.close().await.unwrap();
                 total

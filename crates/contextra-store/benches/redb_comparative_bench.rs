@@ -130,13 +130,21 @@ fn bench_sequential_write(c: &mut Criterion) {
     let mut group = c.benchmark_group("sequential_write");
 
     let val = generate_value();
+    let key_batches: Vec<Vec<Vec<u8>>> = (0..NUM_ITEMS)
+        .collect::<Vec<_>>()
+        .chunks(BATCH_SIZE)
+        .map(|chunk| chunk.iter().map(|&i| generate_key(i)).collect())
+        .collect();
 
     {
         let val = val.clone();
+        let key_batches = key_batches.clone();
         group.bench_function("contextra_store_sequential_write", |b| {
             let val = val.clone();
+            let key_batches = key_batches.clone();
             b.to_async(&rt).iter_custom(|iters| {
                 let val = val.clone();
+                let key_batches = key_batches.clone();
                 async move {
                     let mut total_duration = std::time::Duration::ZERO;
 
@@ -152,17 +160,17 @@ fn bench_sequential_write(c: &mut Criterion) {
                         let start = std::time::Instant::now();
                         let mut tx_counter = 1u64;
 
-                        for chunk in (0..NUM_ITEMS).collect::<Vec<_>>().chunks(BATCH_SIZE) {
+                        for chunk in &key_batches {
                             let tx = TxId::new(tx_counter);
                             tx_counter += 1;
-                            for &i in chunk {
-                                let key = generate_key(i);
-                                storage.put(tx, &key, &val).await.unwrap();
+                            for key in chunk {
+                                storage.put(tx, key, &val).await.unwrap();
                             }
                             storage.commit(tx).await.unwrap();
                         }
 
                         total_duration += start.elapsed();
+                        storage.close().await.unwrap();
                     }
 
                     total_duration
@@ -173,8 +181,10 @@ fn bench_sequential_write(c: &mut Criterion) {
 
     {
         let val = val.clone();
+        let key_batches = key_batches.clone();
         group.bench_function("redb_sequential_write", |b| {
             let val = val.clone();
+            let key_batches = key_batches.clone();
             b.iter_custom(|iters| {
                 let mut total_duration = std::time::Duration::ZERO;
 
@@ -186,13 +196,12 @@ fn bench_sequential_write(c: &mut Criterion) {
 
                     let start = std::time::Instant::now();
 
-                    for chunk in (0..NUM_ITEMS).collect::<Vec<_>>().chunks(BATCH_SIZE) {
+                    for chunk in &key_batches {
                         let mut write_txn = db.begin_write().unwrap();
                         write_txn.set_durability(Durability::Immediate);
                         {
                             let mut table = write_txn.open_table(REDB_TABLE).unwrap();
-                            for &i in chunk {
-                                let key = generate_key(i);
+                            for key in chunk {
                                 table.insert(key.as_slice(), val.as_slice()).unwrap();
                             }
                         }
@@ -229,6 +238,7 @@ fn bench_sequential_write(c: &mut Criterion) {
         }
         lsm_storage.force_flush().await.unwrap();
         let lsm_bytes = calculate_dir_size(lsm_tmp.path()).unwrap_or(0);
+        lsm_storage.close().await.unwrap();
 
         let redb_tmp = bench_temp_dir();
         let redb_path = redb_tmp.path().join("redb_bench.db");
@@ -353,6 +363,7 @@ fn bench_random_read(c: &mut Criterion) {
     });
 
     group.finish();
+    rt.block_on(lsm_storage.close()).unwrap();
 }
 
 fn bench_range_scan(c: &mut Criterion) {
@@ -501,6 +512,7 @@ fn bench_range_scan(c: &mut Criterion) {
     });
 
     group.finish();
+    rt.block_on(lsm_storage.close()).unwrap();
 }
 
 #[derive(Clone)]
@@ -568,6 +580,7 @@ fn bench_mixed_workload(c: &mut Criterion) {
                             }
                             storage.commit(tx).await.unwrap();
                         }
+                        storage.force_flush().await.unwrap();
 
                         let start = std::time::Instant::now();
 
@@ -587,6 +600,7 @@ fn bench_mixed_workload(c: &mut Criterion) {
                         }
 
                         total_duration += start.elapsed();
+                        storage.close().await.unwrap();
                     }
 
                     total_duration

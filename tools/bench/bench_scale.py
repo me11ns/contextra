@@ -125,6 +125,7 @@ def evaluate_run(kind: str, name: str, status: str, detail: str, cwd: Path, t_st
     if kind == "syn":
         probs, r_rows = _validate_synthetic(cwd, t_step, min_queries)
         detail = f"{len(r_rows)} Metriken" + (f" | {'; '.join(probs[:3])}" if probs else "")
+        problems += probs
         if not any(r.get("n") for r in r_rows):
             problems.append("keine Metrik mit ausgefuehrten Abfragen")
     elif kind == "ann":
@@ -445,7 +446,7 @@ def main() -> int:
 
             quality, q_reasons, q_notes = grade_quality(
                 tel,
-                is_durability=False,
+                is_durability=(kind in ("scale", "syn")),
                 durability_valid=durability_valid,
             )
             if q_reasons:

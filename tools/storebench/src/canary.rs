@@ -707,18 +707,42 @@ fn scan(root: &Path, marks: &[Mark]) -> Result<BTreeMap<(String, String), usize>
     Ok(hits)
 }
 
-fn dir_bytes(root: &Path) -> Result<u64, ContextraError> {
-    let mut total = 0;
-    for entry in std::fs::read_dir(root)? {
-        let entry = entry?;
-        let meta = entry.metadata()?;
-        total += if meta.is_dir() {
-            dir_bytes(&entry.path())?
-        } else {
-            meta.len()
-        };
+/// Deterministischer Fingerabdruck (Gesamtbytes + FNV-1a-64) über alle Dateien unter `root`.
+/// Dient bei verschlüsselten Läufen als reiner Änderungsnachweis (Größe/Chiffretext),
+/// ohne eine unbewiesene Entschlüsselungsgarantie zu behaupten (`B-1106`).
+fn dir_fingerprint(root: &Path) -> Result<(u64, u64), ContextraError> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                files.push(path);
+            }
+        }
     }
-    Ok(total)
+    files.sort();
+    let mut total = 0u64;
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for path in files {
+        let rel = path
+            .strip_prefix(root)
+            .map_err(internal)?
+            .to_string_lossy();
+        for b in rel.as_bytes() {
+            hash ^= u64::from(*b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        let bytes = std::fs::read(&path)?;
+        total = total.saturating_add(bytes.len() as u64);
+        for b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    Ok((total, hash))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -913,6 +937,15 @@ struct Variant {
     encrypted: bool,
     documents: usize,
     bytes_before: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bytes_after: Option<u64>,
+    /// Bei verschlüsselten Läufen: `true`, wenn sich Größe oder Datei-Fingerabdruck
+    /// nach dem Löschen verändert haben (kein Entschlüsselungsbeweis, `B-1106`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ciphertext_changed: Option<bool>,
+    /// Explizites Urteil im JSON (`NUR_KLARTEXTFREIHEIT`, `BESTANDEN` oder `FEHLGESCHLAGEN`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verdict: Option<String>,
     marks_before: BTreeSet<String>,
     marks_missing_before: BTreeSet<String>,
     delete_millis: f64,
@@ -998,6 +1031,7 @@ impl Runner {
         std::fs::create_dir_all(&dir)?;
         load(engine, &base, encrypted, self.count)?;
 
+        let (bytes_before, fp_before) = dir_fingerprint(&base)?;
         let before = scan(&base, &self.marks)?;
         let found: BTreeSet<String> = before.keys().map(|(_, m)| m.clone()).collect();
         let missing: BTreeSet<String> = self
@@ -1042,6 +1076,8 @@ impl Runner {
                 error: None,
             },
         )?];
+        let (bytes_after, fp_after) = dir_fingerprint(&case.root.join("db"))?;
+        let ciphertext_changed = encrypted.then_some(bytes_after != bytes_before || fp_after != fp_before);
         let mut sites_hit = BTreeSet::new();
         eprintln!(
             "[kanarie] {label}: {} Abbruchpunkte aus {points_total}, {} Schreibstellen",
@@ -1123,7 +1159,10 @@ impl Runner {
             engine: engine.name(),
             encrypted,
             documents: self.count.saturating_mul(2),
-            bytes_before: dir_bytes(&base)?,
+            bytes_before,
+            bytes_after: Some(bytes_after),
+            ciphertext_changed,
+            verdict: None,
             marks_before: found,
             marks_missing_before: missing,
             delete_millis: claim.millis,
@@ -1133,6 +1172,16 @@ impl Runner {
             points_total,
             trials,
         })
+    }
+}
+
+fn verdict_of(v: &Variant, failed: &[String]) -> String {
+    match (failed.is_empty(), v.encrypted) {
+        // Ohne Positivkontrolle für Chiffretext belegt ein verschlüsselter Lauf nur,
+        // dass kein Klartext liegt (`B-1106`).
+        (true, true) => "NUR_KLARTEXTFREIHEIT".to_string(),
+        (true, false) => "BESTANDEN".to_string(),
+        (false, _) => format!("FEHLGESCHLAGEN ({})", failed.join("; ")),
     }
 }
 
@@ -1151,13 +1200,7 @@ fn summary(v: &Variant, failed: &[String]) -> String {
     let never_purged = v.trials.iter().filter(|t| !t.claimed_purged).count();
     let errors = v.trials.iter().filter(|t| t.error.is_some()).count();
     let lost = v.trials.iter().filter(|t| !t.control_present).count();
-    let verdict = match (failed.is_empty(), v.encrypted) {
-        // Ohne Positivkontrolle für Chiffretext belegt ein verschlüsselter Lauf nur,
-        // dass kein Klartext liegt (`B-1106`).
-        (true, true) => "NUR_KLARTEXTFREIHEIT".to_string(),
-        (true, false) => "BESTANDEN".to_string(),
-        (false, _) => format!("FEHLGESCHLAGEN ({})", failed.join("; ")),
-    };
+    let verdict = verdict_of(v, failed);
     format!(
         "{} {}: faelle={} getoetet={killed} mit_treffern={with_hits} falsches_purged={false_purged} \
          nie_purged={never_purged} fehler={errors} kontrolle_fehlt={lost} stellen={}/{} \
@@ -1228,10 +1271,11 @@ pub fn main(args: &[String]) -> Result<(), ContextraError> {
                     Err(e) => return Err(e.into()),
                 }
                 match runner.variant(engine, encrypted) {
-                    Ok(v) => {
+                    Ok(mut v) => {
+                        let failed = failures(&v, &required);
+                        v.verdict = Some(verdict_of(&v, &failed));
                         let json = serde_json::to_string_pretty(&v).map_err(internal)?;
                         std::fs::write(&path, json)?;
-                        let failed = failures(&v, &required);
                         red += usize::from(!failed.is_empty());
                         lines.push(summary(&v, &failed));
                     }
@@ -1294,6 +1338,9 @@ mod tests {
             encrypted,
             documents: 2,
             bytes_before: 1,
+            bytes_after: None,
+            ciphertext_changed: None,
+            verdict: None,
             marks_before: found.iter().map(ToString::to_string).collect(),
             marks_missing_before: BTreeSet::new(),
             delete_millis: 0.0,
@@ -1329,6 +1376,7 @@ mod tests {
         // Verschlüsselt ist genau das erwartet; das Urteil bleibt eingeschränkt.
         let sealed = variant(true, &[], vec![trial(true)]);
         assert!(failures(&sealed, &required).is_empty());
+        assert_eq!(verdict_of(&sealed, &[]), "NUR_KLARTEXTFREIHEIT");
         assert!(summary(&sealed, &[]).ends_with("urteil=NUR_KLARTEXTFREIHEIT"));
         let no_kill = variant(false, &["neu-text"], vec![trial(false)]);
         assert_eq!(failures(&no_kill, &required), ["kein einziger Abbruch"]);

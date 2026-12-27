@@ -31,7 +31,9 @@ fn write_backend_report(target: SimdTarget) {
 fn bench_distances(c: &mut Criterion) {
     let dispatcher = Dispatcher::auto();
     let target = dispatcher.target();
-    write_backend_report(target);
+    if std::env::var("CONTEXTRA_BENCH_WRITE_REPORT").as_deref() == Ok("1") {
+        write_backend_report(target);
+    }
     eprintln!("distance benchmark SIMD auto-dispatch target: {target:?}");
 
     let mut rng = StdRng::seed_from_u64(42);

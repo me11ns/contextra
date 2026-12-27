@@ -15,7 +15,7 @@ fn bench_manual_clock(c: &mut Criterion) {
     let clock = ManualClock::new(1_000_000_000);
     c.bench_function("manual_clock_advance_and_read", |b| {
         b.iter(|| {
-            clock.advance(Duration::from_nanos(100));
+            clock.advance(black_box(Duration::from_nanos(100)));
             black_box(clock.now_unix_nanos())
         })
     });
@@ -27,8 +27,9 @@ fn bench_fault_vfs_io(c: &mut Criterion) {
     let payload = b"benchmark payload data 1234567890";
     c.bench_function("fault_vfs_write_and_read", |b| {
         b.iter(|| {
-            vfs.write_file(path, payload).expect("write_file");
-            black_box(vfs.read_file(path).expect("read_file"))
+            vfs.write_file(black_box(path), black_box(payload))
+                .expect("write_file");
+            black_box(vfs.read_file(black_box(path)).expect("read_file"))
         })
     });
 }
