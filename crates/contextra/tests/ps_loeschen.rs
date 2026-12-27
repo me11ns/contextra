@@ -4,7 +4,8 @@
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
-    clippy::indexing_slicing
+    clippy::indexing_slicing,
+    clippy::panic
 )]
 
 use std::num::NonZeroUsize;
@@ -1643,5 +1644,67 @@ async fn loeschen_nach_quelle_uebergeht_kein_beschraenktes_pfad_dokument() {
     db.close().await.unwrap();
     for text in [CANARY, ALT] {
         assert_eq!(occurrences(data.path(), text), 0, "{text}");
+    }
+}
+
+/// `B-1011`: Ein selbst gewählter Dokumentschlüssel (so legt MCP an) wird als Quelle gefunden,
+/// auch nachdem eine frühere Löschung das Dokument nur ausgeblendet oder gesperrt hat.
+#[tokio::test]
+async fn loeschen_findet_den_selbst_gewaehlten_schluessel() {
+    use contextra::{AwaitLevel, SourceEraseOptions};
+    for passphrase in [None, Some("b1011-passphrase")] {
+        // Frühere Löschung: keine, weich (`soft`) oder nur bis zur Sperre.
+        for vorher in [None, Some(true), Some(false)] {
+            let data = tempfile::tempdir().unwrap();
+            let mut builder = contextra::builder(data.path());
+            if let Some(passphrase) = passphrase {
+                builder = builder.with_encryption_passphrase(passphrase);
+            }
+            let db = builder.build().await.unwrap();
+            let col = db.create_collection(name(), 0, b"").await.unwrap();
+            col.upsert(DocumentWrite {
+                collection: name(),
+                doc_key: DocKey::try_new(b"m1".to_vec()).unwrap(),
+                chunks: vec![IngestChunk {
+                    chunk_index: 0,
+                    section_id: "s0".to_string(),
+                    text: format!("Akte mit {CANARY} im Text."),
+                    vector: None,
+                    metadata: std::collections::BTreeMap::new(),
+                    flags: RecordFlags::new(false, 0),
+                }],
+                source: ManifestSource {
+                    uri: "mcp://m1".to_string(),
+                    mime: "text/plain".to_string(),
+                    pages: 1,
+                },
+                acl_labels: std::collections::BTreeSet::new(),
+                expected_version: ExpectedVersion::Any,
+                embedding_fingerprint: Vec::new(),
+                ingested_at_ms: 0,
+            })
+            .await
+            .unwrap();
+            let fall = format!("verschlüsselt={} weich={vorher:?}", passphrase.is_some());
+            if let Some(soft) = vorher {
+                let options = SourceEraseOptions {
+                    soft,
+                    await_level: AwaitLevel::Gated,
+                    ..SourceEraseOptions::default()
+                };
+                let key = DocKey::try_new(b"m1".to_vec()).unwrap();
+                db.erase_batch(&name(), vec![key], options).await.unwrap();
+            }
+
+            let report = db
+                .delete_source(&name(), "m1", false)
+                .await
+                .unwrap_or_else(|e| panic!("{fall}: {e:?}"));
+            assert_eq!(report.stage, Some(EraseStage::Purged), "{fall}: {report:?}");
+            let nach = db.verify_erased(Some(&name()), "m1").await.unwrap();
+            assert_eq!(nach.stage, Some(EraseStage::Purged), "{fall}: {nach:?}");
+            db.close().await.unwrap();
+            assert_eq!(occurrences(data.path(), CANARY), 0, "{fall}");
+        }
     }
 }
