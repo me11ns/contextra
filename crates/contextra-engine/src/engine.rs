@@ -930,9 +930,21 @@ impl Engine {
 
         let (tail_exceptions, _tail_crypto, need_resume) = {
             let _run = self.erasure.run.lock().await;
+            // Abgebrochene Collection-Löschungen zuerst abschließen (`B-737c`): Das
+            // Schlusspräfix nimmt ihre Absicht mit, ihre DEKs blieben sonst bestehen.
+            // Unter der Sperre ist jede noch vorhandene Absicht verwaist.
+            let prefix = format!("erase-col-intent:{}:", tenant.as_u64());
+            let mut need_doc_resume = false;
+            for (intent_k, intent_v) in self.col_intents(prefix.as_bytes()).await? {
+                need_doc_resume |= self
+                    .finish_col_intent_locked(&intent_k, &intent_v)
+                    .await?
+                    .unwrap_or(false);
+            }
             match self
                 .purge_scope_jobs_locked(tenant, &target, patterns, docs, options, Vec::new())
                 .await
+                .map(|(e, c, need)| (e, c, need || need_doc_resume))
             {
                 Ok(res) => res,
                 Err(e) => {
@@ -964,64 +976,15 @@ impl Engine {
         if self.storage.is_closed() {
             return Err(ContextraError::Closed);
         }
-        const PAGE_SIZE: usize = 256;
-        let mut pending = Vec::new();
-        let mut cursor: Option<Bytes> = None;
-        loop {
-            let (page, next) = self
-                .storage
-                .scan_prefix_bounded(COL_INTENT_PREFIX, PAGE_SIZE, cursor.as_deref())
-                .await?;
-            for (k, v) in page {
-                pending.push((Bytes::copy_from_slice(&k), Bytes::copy_from_slice(&v)));
-            }
-            match next {
-                Some(c) => cursor = Some(c),
-                None => break,
-            }
-        }
+        let pending = self.col_intents(COL_INTENT_PREFIX).await?;
         let mut finished = 0usize;
         for (intent_k, intent_v) in pending {
-            let (tenant, col) = decode_col_intent_key(&intent_k)?;
-            let (options, name) = decode_intent(&intent_v)?;
-            let (doc_keys, _) = self
-                .collect_collection_doc_keys_and_slots(tenant, col)
-                .await?;
-            let key_targets = self.build_key_targets(tenant, col, &doc_keys)?;
-            let port_target = if name.as_str() == "default" {
-                PortEraseTarget::Tenant { tenant }
-            } else {
-                PortEraseTarget::Collection {
-                    tenant,
-                    collection: name.as_str().to_string(),
-                }
-            };
             let need_resume = {
                 let _run = self.erasure.run.lock().await;
-                if self
-                    .storage
-                    .get_tracked(TxId::new(0), &intent_k)
-                    .await?
-                    .is_none()
-                {
-                    continue;
-                }
-                let patterns = collection_erase_patterns(tenant, col, &name, &intent_k);
-                let docs = vec![DocScope::Collection {
-                    tenant,
-                    collection: name.as_str().to_string(),
-                }];
-                let (_, _, need_resume) = self
-                    .purge_scope_jobs_locked(
-                        tenant,
-                        &port_target,
-                        patterns,
-                        docs,
-                        &options,
-                        key_targets,
-                    )
-                    .await?;
-                need_resume
+                self.finish_col_intent_locked(&intent_k, &intent_v).await?
+            };
+            let Some(need_resume) = need_resume else {
+                continue;
             };
             if need_resume {
                 self.maintenance_handle()?.resume_erasures().await?;
@@ -1029,6 +992,66 @@ impl Engine {
             finished = finished.saturating_add(1);
         }
         Ok(finished)
+    }
+
+    /// Alle offenen Absichten unter `prefix` als `(Schlüssel, Wert)`.
+    async fn col_intents(&self, prefix: &[u8]) -> Result<Vec<(Bytes, Bytes)>> {
+        const PAGE_SIZE: usize = 256;
+        let mut pending = Vec::new();
+        let mut cursor: Option<Bytes> = None;
+        loop {
+            let (page, next) = self
+                .storage
+                .scan_prefix_bounded(prefix, PAGE_SIZE, cursor.as_deref())
+                .await?;
+            for (k, v) in page {
+                pending.push((Bytes::copy_from_slice(&k), Bytes::copy_from_slice(&v)));
+            }
+            match next {
+                Some(c) => cursor = Some(c),
+                None => return Ok(pending),
+            }
+        }
+    }
+
+    /// Schließt eine offene Collection-Löschabsicht unter gehaltener `erasure.run`-Sperre ab.
+    /// `None`, wenn sie schon erledigt war; sonst, ob noch Belege fortzusetzen sind.
+    async fn finish_col_intent_locked(
+        &self,
+        intent_k: &Bytes,
+        intent_v: &Bytes,
+    ) -> Result<Option<bool>> {
+        if self
+            .storage
+            .get_tracked(TxId::new(0), intent_k)
+            .await?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        let (tenant, col) = decode_col_intent_key(intent_k)?;
+        let (options, name) = decode_intent(intent_v)?;
+        let (doc_keys, _) = self
+            .collect_collection_doc_keys_and_slots(tenant, col)
+            .await?;
+        let key_targets = self.build_key_targets(tenant, col, &doc_keys)?;
+        let port_target = if name.as_str() == "default" {
+            PortEraseTarget::Tenant { tenant }
+        } else {
+            PortEraseTarget::Collection {
+                tenant,
+                collection: name.as_str().to_string(),
+            }
+        };
+        let patterns = collection_erase_patterns(tenant, col, &name, intent_k);
+        let docs = vec![DocScope::Collection {
+            tenant,
+            collection: name.as_str().to_string(),
+        }];
+        let (_, _, need_resume) = self
+            .purge_scope_jobs_locked(tenant, &port_target, patterns, docs, &options, key_targets)
+            .await?;
+        Ok(Some(need_resume))
     }
 
     async fn drop_collection_inner(
@@ -1057,15 +1080,10 @@ impl Engine {
             ));
         };
 
-        let (doc_keys, affected_slots) = self
-            .collect_collection_doc_keys_and_slots(tenant, col)
-            .await?;
-        let key_targets = self.build_key_targets(tenant, col, &doc_keys)?;
-
         let intent_k = col_intent_key(tenant, col);
         let intent_v = encode_intent(options, name)?;
 
-        let (exceptions, crypto_erased, need_resume) = {
+        let (exceptions, crypto_erased, need_resume, affected_slots) = {
             let _run = self.erasure.run.lock().await;
 
             // Atomarer Drop im Aktor: entfernt Collection aus Katalog und RAM-Sichten
@@ -1102,13 +1120,23 @@ impl Engine {
                 .lock()
                 .retain(|(t, c, _)| !(*t == tenant && *c == col));
 
+            // Erst nach dem Commit sammeln (`B-737b`): Jetzt kommt kein Dokument mehr hinzu.
+            let (doc_keys, affected_slots) = self
+                .collect_collection_doc_keys_and_slots(tenant, col)
+                .await
+                .map_err(after_drop_commit)?;
+            let key_targets = self
+                .build_key_targets(tenant, col, &doc_keys)
+                .map_err(after_drop_commit)?;
             let patterns = collection_erase_patterns(tenant, col, name, &intent_k);
             let docs = vec![DocScope::Collection {
                 tenant,
                 collection: name.as_str().to_string(),
             }];
-            self.purge_scope_jobs_locked(tenant, &port_target, patterns, docs, options, key_targets)
-                .await?
+            let (exceptions, crypto_erased, need_resume) = self
+                .purge_scope_jobs_locked(tenant, &port_target, patterns, docs, options, key_targets)
+                .await?;
+            (exceptions, crypto_erased, need_resume, affected_slots)
         };
         if need_resume {
             self.maintenance_handle()?.resume_erasures().await?;
@@ -1263,33 +1291,8 @@ impl Engine {
         options: &EraseOptions,
         key_targets: Vec<KeyRevocationTarget>,
     ) -> Result<(Vec<ErasureException>, bool, bool)> {
-        let first_pattern = patterns.first().cloned();
-        let pattern_parts = kernel::split_patterns(patterns);
-        let mut jobs: Vec<(Vec<KeyPattern>, Vec<KeyRevocationTarget>)> = Vec::new();
         let had_key_targets = !key_targets.is_empty();
-
-        // Übersteigt die Zahl der DEKs `MAX_KEY_TARGETS_PER_JOB`, laufen vorbereitende
-        // Schlüsselblöcke vorab (ohne Absichtsschlüssel), und der letzte Schlüsselblock hängt
-        // am letzten regulären Teilauftrag.
-        let mut key_chunks: Vec<Vec<KeyRevocationTarget>> = key_targets
-            .chunks(MAX_KEY_TARGETS_PER_JOB)
-            .map(|c| c.to_vec())
-            .collect();
-        let last_key_chunk = key_chunks.pop().unwrap_or_default();
-        if let Some(prefix_pat) = first_pattern {
-            for extra_keys in key_chunks {
-                jobs.push((vec![prefix_pat.clone()], extra_keys));
-            }
-        }
-        let total_pattern_parts = pattern_parts.len();
-        for (idx, part) in pattern_parts.into_iter().enumerate() {
-            let keys_for_part = if idx.saturating_add(1) == total_pattern_parts {
-                last_key_chunk.clone()
-            } else {
-                Vec::new()
-            };
-            jobs.push((part, keys_for_part));
-        }
+        let jobs = plan_scope_jobs(patterns, key_targets);
 
         let mut exceptions = Vec::new();
         let mut all_keys_crypto_erased = self.storage.supports_crypto_erased() && had_key_targets;
@@ -1482,6 +1485,58 @@ fn collection_erase_patterns(
         KeyPattern::Exact(catalog_key(tenant, name.as_str()).to_vec()),
         KeyPattern::Exact(intent_key.to_vec()),
     ]
+}
+
+/// Ein Teilauftrag: Löschmuster und Schlüsselziele.
+type ScopeJob = (Vec<KeyPattern>, Vec<KeyRevocationTarget>);
+
+/// Verteilt Muster und Schlüsselziele auf Teilaufträge.
+fn plan_scope_jobs(
+    patterns: Vec<KeyPattern>,
+    key_targets: Vec<KeyRevocationTarget>,
+) -> Vec<ScopeJob> {
+    let pattern_parts = kernel::split_patterns(patterns);
+    let mut jobs: Vec<ScopeJob> = Vec::new();
+
+    // Übersteigt die Zahl der DEKs `MAX_KEY_TARGETS_PER_JOB`, laufen vorbereitende
+    // Schlüsselblöcke vorab, und der letzte Schlüsselblock hängt am letzten regulären
+    // Teilauftrag. Die vorbereitenden Aufträge löschen keine Daten (`B-737a`): Nach einem
+    // Abbruch findet die Wiederaufnahme alle Dokumente noch und widerruft den Rest.
+    let mut key_chunks: Vec<Vec<KeyRevocationTarget>> = key_targets
+        .chunks(MAX_KEY_TARGETS_PER_JOB)
+        .map(|c| c.to_vec())
+        .collect();
+    let last_key_chunk = key_chunks.pop().unwrap_or_default();
+    for extra_keys in key_chunks {
+        jobs.push((vec![key_batch_pattern(&extra_keys)], extra_keys));
+    }
+    let total_pattern_parts = pattern_parts.len();
+    for (idx, part) in pattern_parts.into_iter().enumerate() {
+        let keys_for_part = if idx.saturating_add(1) == total_pattern_parts {
+            last_key_chunk.clone()
+        } else {
+            Vec::new()
+        };
+        jobs.push((part, keys_for_part));
+    }
+    jobs
+}
+
+/// Fehler hinter dem `DropCollection`-Commit: Die Collection ist fort, die Löschung offen.
+fn after_drop_commit(error: ContextraError) -> ContextraError {
+    ContextraError::DurabilityOutcomeUnknown {
+        reason: format!("drop_collection committed, erasure still open: {error}").into(),
+    }
+}
+
+/// Löschmuster eines reinen Schlüsselauftrags: ein Schlüssel, den nichts belegt. Der Hash des
+/// ersten Ziels hält die Muster und damit die Auftragskennungen auseinander.
+fn key_batch_pattern(keys: &[KeyRevocationTarget]) -> KeyPattern {
+    let mut key = b"erase-key-batch:".to_vec();
+    if let Some(first) = keys.first() {
+        key.extend_from_slice(&first.id_hash);
+    }
+    KeyPattern::Exact(key)
 }
 
 async fn accept_scope_job(
@@ -2366,3 +2421,6 @@ mod clean_open_tests {
         engine.close().await.unwrap();
     }
 }
+
+#[cfg(test)]
+mod erase_scope_tests;
