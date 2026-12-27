@@ -194,7 +194,7 @@ async fn unlesbarer_hold_stand_meldet_keine_loeschung() {
 
     let holds = dir.path().join("erasure").join("holds.bin");
     let mut bytes = std::fs::read(&holds).unwrap();
-    bytes[20] ^= 0xFF;
+    *bytes.get_mut(20).unwrap() ^= 0xFF;
     std::fs::write(&holds, bytes).unwrap();
 
     match Engine::open(cfg(dir.path(), false)).await {

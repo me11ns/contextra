@@ -290,6 +290,10 @@ impl LsmStorage {
                 };
                 self.erasure.ensure_holds_readable()?;
                 // `…:{tenant}:{col}`; ohne lesbare Kennung zählt der ganze Mandant.
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "D-93/none-is-meaning: ohne lesbare Collection-Kennung zählt der ganze Mandant"
+                )]
                 let col = intent_key
                     .rsplit(|b| *b == b':')
                     .next()

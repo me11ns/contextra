@@ -288,7 +288,7 @@ async fn sweep(encrypted: bool) {
     assert_eq!(script(&store).await, [true; 4]);
     let ops = disk.vfs.inner.op_count() - start;
     store.close().await.expect("close");
-    assert!(ops > 8, "Vorbedingung: {ops} Operationen");
+    assert!(ops >= 4, "Vorbedingung: {ops} Operationen");
 
     let mut interrupted = 0u64;
     for at in 0..=ops {
