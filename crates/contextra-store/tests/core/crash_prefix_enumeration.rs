@@ -239,7 +239,6 @@ async fn setup_p6_variant(variant: P6Variant, dir: &Path) -> (BTreeMap<u64, usiz
         encryption_passphrase: variant.passphrase(),
         ..Default::default()
     };
-    crate::bestand::uebernommen(cfg.clone()).await;
     let applier = Arc::new(P6GateApplier::default());
     let store = LsmStorage::open_with_applier(cfg, applier.clone())
         .await
@@ -269,36 +268,39 @@ async fn setup_p6_variant(variant: P6Variant, dir: &Path) -> (BTreeMap<u64, usiz
         store.force_flush().await.unwrap();
     }
 
-    let put_req = |count: usize, tag: u32| CommitRequest::SubmitBatch {
-        ops: (0..count)
-            .map(|i| StagedOp::PutChunk {
-                tenant: TenantId::SYSTEM,
-                col: CatalogColId(1),
-                record_bytes: bytes::Bytes::from(format!("p6-{tag}-{i}")),
-                vector: Some((2, vec![tag as f32, i as f32])),
-            })
-            .collect(),
+    assert_eq!(
+        store.is_sealed_since_genesis(),
+        variant.passphrase().is_some()
+    );
+    let put_req = |count: usize, tag: u32| {
+        crate::versiegelt::submit(
+            &store,
+            (0..count)
+                .map(|i| StagedOp::PutChunk {
+                    tenant: TenantId::SYSTEM,
+                    col: CatalogColId(1),
+                    record_bytes: bytes::Bytes::from(format!("p6-{tag}-{i}")),
+                    vector: Some((2, vec![tag as f32, i as f32])),
+                })
+                .collect(),
+        )
     };
 
     match variant {
         P6Variant::SingleOp | P6Variant::Aead | P6Variant::SegmentRollover => {
             for i in 0..2u32 {
-                let o = store.submit_commit(put_req(1, i)).await;
+                let o = put_req(1, i).await;
                 assert!(matches!(o, CommitOutcome::Committed(_)), "{o:?}");
             }
         }
         P6Variant::Batch => {
             for i in 0..2u32 {
-                let o = store.submit_commit(put_req(3, i)).await;
+                let o = put_req(3, i).await;
                 assert!(matches!(o, CommitOutcome::Committed(_)), "{o:?}");
             }
         }
         P6Variant::GroupCommit => {
-            let (o1, o2, o3) = tokio::join!(
-                store.submit_commit(put_req(1, 1)),
-                store.submit_commit(put_req(1, 2)),
-                store.submit_commit(put_req(1, 3)),
-            );
+            let (o1, o2, o3) = tokio::join!(put_req(1, 1), put_req(1, 2), put_req(1, 3),);
             assert!(matches!(o1, CommitOutcome::Committed(_)), "{o1:?}");
             assert!(matches!(o2, CommitOutcome::Committed(_)), "{o2:?}");
             assert!(matches!(o3, CommitOutcome::Committed(_)), "{o3:?}");

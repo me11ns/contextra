@@ -203,6 +203,19 @@ jobs:
             exit 1
           fi
 
+  # Produkt-Abnahme gegen das Release-Binary ohne Testfeatures (SPEC §10.4, R-11, L-9, B-1006).
+  # Ein Thread, weil die SIGKILL-Matrizen ihre Abbruchzeitpunkte aus gemessenen Laufzeiten ableiten.
+  e2e-acceptance:
+    name: Produkt-Abnahme (Release-Binary)
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release-Binary bauen
+        run: cargo build --release --locked -p contextra-cli
+      - name: Abnahme
+        run: cargo test -p contextra-e2e --features acceptance --locked --no-fail-fast -- --test-threads=1
+
   simd-avx512:
     name: Clippy & Test contextra-simd (simd-avx512)
     runs-on: ubuntu-latest

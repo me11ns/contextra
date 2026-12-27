@@ -1321,7 +1321,24 @@ fn t06_cli_derived_flags() -> Res {
     let v_casc = run_cli(data.path(), &["verify-erased".into(), src_casc.into()])?;
     expect_exit(&v_casc, 0, "T-06 verify-erased nach --cascade")?;
 
-    // `erase --stage purged --keep-derived` -> Exit 0, 0 Kanarien-Reste auf Platte.
+    // `--keep-derived` ohne Bestätigung -> Exit 10 (`B-765`), nichts wird gelöscht.
+    let unconfirmed = run_cli(
+        data.path(),
+        &[
+            "erase".into(),
+            src_keep.clone().into(),
+            "--stage".into(),
+            "purged".into(),
+            "--keep-derived".into(),
+        ],
+    )?;
+    expect_exit(&unconfirmed, 10, "T-06 --keep-derived ohne Bestätigung")?;
+    ensure(
+        !containing(&cli_search(data.path(), CANARY_KEEP)?, CANARY_KEEP).is_empty(),
+        "T-06: unbestätigtes --keep-derived darf nichts löschen",
+    )?;
+
+    // `erase --stage purged --keep-derived --confirm-keep-derived` -> Exit 0, keine Reste.
     let keep = run_cli(
         data.path(),
         &[
@@ -1330,6 +1347,7 @@ fn t06_cli_derived_flags() -> Res {
             "--stage".into(),
             "purged".into(),
             "--keep-derived".into(),
+            "--confirm-keep-derived".into(),
             "--json".into(),
         ],
     )?;
@@ -1394,6 +1412,21 @@ fn t06_mcp_derived_policy() -> Res {
             format!("T-06 MCP dry_run unerwartet: {dry}"),
         )?;
 
+        let unconfirmed = mcp.call(
+            "contextra_erase",
+            json!({
+                "scope": "document",
+                "id": "m-keep",
+                "confirm": true,
+                "reason": "user_request",
+                "derived": "keep"
+            }),
+        );
+        ensure(
+            unconfirmed.is_err() && mcp_finds(&mut mcp, MCP_KEEP)?,
+            format!("T-06 MCP: keep ohne Bestätigung muss scheitern: {unconfirmed:?}"),
+        )?;
+
         for (id, policy) in [("m-casc", "cascade"), ("m-keep", "keep")] {
             let res = mcp.call(
                 "contextra_erase",
@@ -1402,7 +1435,8 @@ fn t06_mcp_derived_policy() -> Res {
                     "id": id,
                     "confirm": true,
                     "reason": "user_request",
-                    "derived": policy
+                    "derived": policy,
+                    "confirm_keep_derived": policy == "keep"
                 }),
             )?;
             ensure(
@@ -1544,10 +1578,22 @@ fn t09_regulated_profile_und_doctor_exit_7() -> Res {
         7,
         "T-09 doctor --profile regulated bei WAL-Befund",
     )?;
-    let doc_bad_json = parse_json("T-09 doctor WAL-Befund", &doc_bad.stdout)?;
+    // Ein so beschädigter Store öffnet nicht: `doctor` nennt den Grund auf stderr und gibt
+    // keinen Bericht aus. Den Befund selbst liefert `wal inspect`, das nicht öffnet.
+    let stderr = String::from_utf8_lossy(&doc_bad.stderr);
     ensure(
-        doc_bad_json.get("wal_findings").and_then(Value::as_bool) == Some(true),
-        format!("T-09 doctor meldet wal_findings nicht true: {doc_bad_json}"),
+        stderr.contains("WAL corruption"),
+        format!("T-09 doctor nennt den WAL-Befund nicht: {stderr}"),
+    )?;
+    let inspect = run_cli(
+        data.path(),
+        &["wal".into(), "inspect".into(), "--json".into()],
+    )?;
+    expect_exit(&inspect, 7, "T-09 wal inspect bei WAL-Befund")?;
+    let inspect_json = parse_json("T-09 wal inspect", &inspect.stdout)?;
+    ensure(
+        inspect_json.get("findings").and_then(Value::as_bool) == Some(true),
+        format!("T-09 wal inspect meldet findings nicht true: {inspect_json}"),
     )
 }
 
