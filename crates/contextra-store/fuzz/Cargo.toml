@@ -21,7 +21,6 @@ tokio = { version = "1", features = ["full"] }
 tempfile = "3"
 bytes = "1"
 contextra-store = { path = "..", features = ["test-hooks"] }
-contextra-crypto = { path = "../../contextra-crypto", features = ["test-utils"] }
 contextra-ports = { path = "../../contextra-ports" }
 contextra-types = { path = "../../contextra-types" }
 

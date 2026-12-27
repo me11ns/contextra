@@ -10,16 +10,16 @@ use parking_lot::RwLock;
 use std::collections::BTreeMap;
 
 /// Slot alignment in bytes (64-byte alignment = 16 u32 elements for SIMD cache-line compatibility).
-pub const ARENA_ALIGNMENT_BYTES: usize = 64;
+pub(crate) const ARENA_ALIGNMENT_BYTES: usize = 64;
 /// Alignment in u32 elements (64 bytes / 4 bytes = 16 u32 elements).
-pub const ARENA_ALIGNMENT_U32: usize = ARENA_ALIGNMENT_BYTES / std::mem::size_of::<u32>();
+pub(crate) const ARENA_ALIGNMENT_U32: usize = ARENA_ALIGNMENT_BYTES / std::mem::size_of::<u32>();
 
 /// Composite key (neighbor_ram_idx, layer) for backlink lookups.
-pub type BacklinkKey = (usize, usize);
+pub(crate) type BacklinkKey = (usize, usize);
 
 /// Deterministic backlink connection table using `BTreeMap`.
 #[derive(Debug, Default, Clone)]
-pub struct BacklinkTable {
+pub(crate) struct BacklinkTable {
     pub map: BTreeMap<BacklinkKey, Vec<u32>>,
 }
 
@@ -47,7 +47,7 @@ impl BacklinkTable {
 /// Contiguous 64-byte aligned arena allocator for HNSW node connections.
 /// Slots are append-only; they are reclaimed only by a full index rebuild (INV-HNSW-SLOT-1).
 #[derive(Debug)]
-pub struct HnswArena {
+pub(crate) struct HnswArena {
     pub arena: RwLock<Vec<u32>>,
     pub offsets: RwLock<Vec<usize>>,
     pub capacities: RwLock<Vec<usize>>,

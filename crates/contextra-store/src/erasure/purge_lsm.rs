@@ -656,7 +656,7 @@ pub(crate) struct StorePrivilegedReader {
 }
 
 impl StorePrivilegedReader {
-    pub fn new(deps: StoreDeps, scope: Arc<ResolvedScope>, sealed: Arc<AtomicBool>) -> Self {
+    pub(crate) fn new(deps: StoreDeps, scope: Arc<ResolvedScope>, sealed: Arc<AtomicBool>) -> Self {
         Self {
             deps,
             scope,
@@ -821,7 +821,7 @@ pub(crate) struct KernelStoreScanner {
 }
 
 impl KernelStoreScanner {
-    pub fn new(layer: WitnessLayer, deps: StoreDeps) -> Self {
+    pub(crate) fn new(layer: WitnessLayer, deps: StoreDeps) -> Self {
         Self {
             layer,
             deps,
@@ -830,7 +830,7 @@ impl KernelStoreScanner {
         }
     }
 
-    pub fn with_gate(mut self, gate: Arc<StoreGate>) -> Self {
+    pub(crate) fn with_gate(mut self, gate: Arc<StoreGate>) -> Self {
         self.gate = Some(gate);
         self
     }

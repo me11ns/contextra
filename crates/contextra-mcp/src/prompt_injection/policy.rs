@@ -112,6 +112,6 @@ pub struct PromptInjectionConfig {
     pub custom_patterns: Vec<String>,
 }
 
-pub fn default_redaction_placeholder() -> String {
+fn default_redaction_placeholder() -> String {
     DEFAULT_REDACTION_PLACEHOLDER.to_string()
 }

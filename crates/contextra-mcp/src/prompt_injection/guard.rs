@@ -569,7 +569,7 @@ impl PromptInjectionGuard {
         }
 
         // 3. Rekursive Base64-Dekodierung bis max. Rekursionstiefe 2
-        pub const MAX_RECURSION_DEPTH: usize = 2;
+        const MAX_RECURSION_DEPTH: usize = 2;
         if depth < MAX_RECURSION_DEPTH {
             for candidate in Self::extract_base64_candidates(text) {
                 if let Some(bytes) = Self::decode_base64(candidate) {

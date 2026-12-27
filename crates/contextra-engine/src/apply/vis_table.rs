@@ -126,6 +126,7 @@ impl VisTable {
     }
 
     /// Trägt die Einfüge-Sequenz eines Slots ein (nur Applier-Task).
+    #[cfg_attr(not(contextra_engine_loom), allow(unreachable_pub))]
     pub fn record_insert(&self, slot: ChunkSlot, seq: CommitSeq) {
         let (page_idx, offset) = Self::split_slot(slot);
         if let Some(cell) = self.pages.get(page_idx) {
@@ -157,6 +158,7 @@ impl VisTable {
     }
 
     /// Trägt die Rückzugs-Sequenz (`Retire`) eines Slots ein (nur Applier-Task).
+    #[cfg_attr(not(contextra_engine_loom), allow(unreachable_pub))]
     pub fn record_retire(&self, slot: ChunkSlot, seq: CommitSeq) {
         let (page_idx, offset) = Self::split_slot(slot);
         if let Some(cell) = self.pages.get(page_idx) {
@@ -188,6 +190,7 @@ impl VisTable {
     }
 
     /// Prüft lock-frei, ob `slot` am Snapshot `s` sichtbar ist (`ins <= s < ret`).
+    #[cfg_attr(not(contextra_engine_loom), allow(unreachable_pub))]
     pub fn visible(&self, slot: ChunkSlot, s: CommitSeq) -> bool {
         let (page_idx, offset) = Self::split_slot(slot);
         let seq = s.as_u64();
@@ -234,12 +237,14 @@ impl VisTable {
     }
 
     /// `true`, wenn der Slot eingefügt und inzwischen retired ist.
+    #[cfg_attr(not(contextra_engine_loom), allow(unreachable_pub))]
     pub fn is_retired(&self, slot: ChunkSlot) -> bool {
         // Größter Snapshot vor `NEVER`: sichtbar ist dort jeder Slot ohne `Retire`.
         self.ins(slot).is_some() && !self.visible(slot, CommitSeq::from_wire(NEVER - 1))
     }
 
     /// Liefert die Einfüge-Sequenz eines Slots, sofern eingefügt.
+    #[cfg_attr(not(contextra_engine_loom), allow(unreachable_pub))]
     pub fn ins(&self, slot: ChunkSlot) -> Option<CommitSeq> {
         let (page_idx, offset) = Self::split_slot(slot);
         let val = if let Some(cell) = self.pages.get(page_idx) {

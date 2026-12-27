@@ -84,7 +84,7 @@ impl<'a> DocumentCrypto<'a> {
 }
 
 /// Dekodierter Vektor `(Dimension, f32-Werte)` aus einem versiegelten oder Klartext-Eintrag.
-pub type OpenedVector = (u32, Vec<f32>);
+pub(crate) type OpenedVector = (u32, Vec<f32>);
 
 impl DocumentCrypto<'_> {
     fn id(&self, tenant: TenantId, col: CatalogColId, doc: &DocKey) -> [u8; 16] {

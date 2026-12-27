@@ -31,6 +31,7 @@ use views::{CollectionView, TextView};
 type ViewSlotMap = BTreeMap<(TenantId, CatalogColId), SyncArc<ViewSlotCell<CollectionView>>>;
 
 /// Engine-Applier, der alle dauerhaften WAL-Batches in die RAM-Sichten übernimmt.
+#[cfg_attr(not(feature = "test-utils"), allow(unreachable_pub))]
 pub struct EngineApplier {
     /// Katalog der Collection-Slots (Lock-Rang 1 vor `ViewSlotCell::inner`, `SPEC §4 R-5`).
     views: RwLock<ViewSlotMap>,
@@ -112,7 +113,7 @@ impl EngineApplier {
         Ok(())
     }
 
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             views: RwLock::new(BTreeMap::new()),
             applied_seq: Mutex::new(CommitSeq::ZERO),
@@ -124,7 +125,7 @@ impl EngineApplier {
     }
 
     /// Höchste vollständig angewendete Commit-Sequenz.
-    pub fn applied_seq(&self) -> CommitSeq {
+    pub(crate) fn applied_seq(&self) -> CommitSeq {
         *self.applied_seq.lock()
     }
 

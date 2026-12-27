@@ -13,11 +13,11 @@ use crate::error::{Result, VectorError};
 ///
 /// Schützt vor unbegrenztem Wachstum bei einem fehlerhaften, weit entfernten Slot
 /// (z. B. `u32::MAX` würde sonst ~32 GiB anfordern).
-pub const MAX_SLOT_GAP: usize = 1 << 20;
+pub(crate) const MAX_SLOT_GAP: usize = 1 << 20;
 
 /// Dichte Tabelle `slot → node_idx`.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct SlotTable {
+pub(crate) struct SlotTable {
     entries: Vec<Option<usize>>,
     len: usize,
 }

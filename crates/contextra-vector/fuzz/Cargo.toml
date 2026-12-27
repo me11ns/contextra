@@ -33,7 +33,6 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 arbitrary = { version = "1.4", features = ["derive"] }
-tokio = { version = "1", features = ["full"] }
 contextra-types = { path = "../../contextra-types" }
 contextra-vector = { path = ".." }
 

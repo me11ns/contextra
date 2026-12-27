@@ -3,7 +3,7 @@
 //! Alle Dokumentoperationen (`insert`, `upsert`, `delete`) laufen ausschließlich über
 //! dieses Modul und erzeugen je Dokument genau einen atomaren Store-Commit.
 
-pub mod prepare;
+pub(crate) mod prepare;
 
 use contextra_ports::{CommitOutcome, CommitRequest};
 use contextra_store::record::{ManifestSource, MetadataScalar, RecordFlags, UpsertPlan};
@@ -11,7 +11,7 @@ use contextra_types::{CollectionName, CommitSeq, DocKey, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Maximal zulässige Anzahl an ACL-Labels je Dokument (`SPEC §5.1`, `D-54`).
-pub const MAX_ACL_LABELS: usize = 32;
+pub(crate) const MAX_ACL_LABELS: usize = 32;
 
 /// Einzelner vorbereiteter Chunk eines Dokuments (ohne Slot-Vergabe).
 #[derive(Debug, Clone, PartialEq)]

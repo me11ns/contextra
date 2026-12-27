@@ -27,7 +27,7 @@ pub(crate) struct EraseFilter {
 }
 
 impl EraseFilter {
-    pub fn new(jobs: Arc<GateSnapshot>, collapse: Arc<CollapseMap>) -> Self {
+    pub(crate) fn new(jobs: Arc<GateSnapshot>, collapse: Arc<CollapseMap>) -> Self {
         Self { jobs, collapse }
     }
 
@@ -35,7 +35,7 @@ impl EraseFilter {
     ///
     /// Reihenfolge: `DropKeys` vor `CollapseVersions`.
     #[inline]
-    pub fn decide(&self, key: &[u8], raw_seq: u64, _tombstone: bool) -> Decision {
+    pub(crate) fn decide(&self, key: &[u8], raw_seq: u64, _tombstone: bool) -> Decision {
         if self.jobs.discard_rule(key, Seq(raw_seq)) == DiscardRule::MayDrop {
             return Decision::Drop;
         }

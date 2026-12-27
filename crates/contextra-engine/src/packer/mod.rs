@@ -107,7 +107,7 @@ pub struct RecallContext {
 }
 
 /// Berechnet die deterministische Token-Schätzung `ceil(utf8_chars / chars_per_token)`.
-pub fn estimate_tokens(text: &str, chars_per_token: f64) -> usize {
+pub(crate) fn estimate_tokens(text: &str, chars_per_token: f64) -> usize {
     let chars = text.chars().count();
     if chars == 0 {
         return 0;
@@ -129,7 +129,7 @@ fn sat_usize(x: f64) -> usize {
 }
 
 /// Entfernt Steuerzeichen (außer `\n` und `\t`), deterministisch.
-pub fn strip_control_chars(input: &str) -> String {
+pub(crate) fn strip_control_chars(input: &str) -> String {
     input
         .chars()
         .filter(|&c| !c.is_control() || c == '\n' || c == '\t')
@@ -160,7 +160,10 @@ fn trim_to_sentence_window(text: &str, max_chars: usize) -> String {
 
 /// Erzeugt einen kollisionsfreien 16-Hex-Zeichen-Marker über `InstallKey::marker`.
 /// Kommt der Marker im Text vor, wird mit aufsteigendem Zähler neu abgeleitet.
-pub fn derive_non_colliding_marker(install_key: &InstallKey, block_text: &str) -> Result<String> {
+pub(crate) fn derive_non_colliding_marker(
+    install_key: &InstallKey,
+    block_text: &str,
+) -> Result<String> {
     let mut counter: u32 = 0;
     loop {
         let input = if counter == 0 {
@@ -192,7 +195,7 @@ fn encode_hex8(bytes: &[u8; 8]) -> String {
 }
 
 /// Reine Funktion: packt `candidates` deterministisch unter `opts` und `install_key`.
-pub fn pack_recall(
+pub(crate) fn pack_recall(
     candidates: &[PackCandidate],
     opts: &RecallOptions,
     install_key: &InstallKey,

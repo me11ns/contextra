@@ -13,6 +13,10 @@ description = "Encryption at Rest and crypto-erase utilities for Contextra"
 [package.metadata.contextra]
 ring = "0"
 
+[package.metadata.cargo-machete]
+# Nur zur Feature-Aktivierung (`zeroize` für Rundenschlüssel von `aes-gcm-siv`, SPEC R-2).
+ignored = ["aes", "polyval"]
+
 [dependencies]
 thiserror = { workspace = true }
 sha2 = "0.10"

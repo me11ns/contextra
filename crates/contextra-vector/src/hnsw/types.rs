@@ -9,16 +9,16 @@ use super::arena::HnswArena;
 use super::config::HnswConfig;
 
 /// Sentinel-Wert für ungültigen / nicht gesetzten Entry-Point in HNSW.
-pub const SENTINEL_NO_ENTRY_POINT: u32 = u32::MAX;
+pub(crate) const SENTINEL_NO_ENTRY_POINT: u32 = u32::MAX;
 
 /// Standard-Löschanteil (0.20 = 20 % gelöschte Knoten), ab dem ein Rebuild getriggert wird (SPEC §8.3).
 pub const HNSW_REBUILD_DELETION_RATIO: f64 = 0.20;
 
 /// Default-Seed für die deterministische HNSW-Ebenenzuweisung (wie in hnswlib üblich).
-pub const DEFAULT_LAYER_SEED: u64 = 100;
+pub(crate) const DEFAULT_LAYER_SEED: u64 = 100;
 
 #[derive(Debug, Clone)]
-pub enum VectorData {
+pub(crate) enum VectorData {
     /// Standard 32-bit floating point vectors.
     F32(Vec<f32>),
     /// Kein eigener Vektor: die SQ8-Codes dieses Slots in [`HnswColdCore::source`] (`B-350`).
@@ -37,7 +37,7 @@ impl Drop for VectorData {
 
 /// A node in the HNSW graph.
 #[derive(Debug)]
-pub struct HnswNode {
+pub(crate) struct HnswNode {
     pub(crate) doc_id: ChunkSlot,
     pub(crate) vector: VectorData,
     #[cfg(test)]
@@ -47,7 +47,7 @@ pub struct HnswNode {
 
 /// Search candidate.
 #[derive(Clone, Copy, Debug)]
-pub struct Candidate {
+pub(crate) struct Candidate {
     pub index: usize,
     pub distance: f32,
 }
@@ -98,7 +98,7 @@ pub struct HnswIndex {
 /// -> `L5` `cold.deleted_nodes`
 /// -> `L8` `hot.arena` (`offsets` -> `capacities` -> `count_offsets` -> `counts` -> `arena`)
 #[repr(align(64))]
-pub struct HnswHotCore {
+pub(crate) struct HnswHotCore {
     pub nodes: RwLock<Vec<HnswNode>>,
     pub doc_to_node: RwLock<super::slot_table::SlotTable>,
     pub entry_point: AtomicU32,
@@ -168,7 +168,7 @@ impl HnswHotCore {
     }
 }
 
-pub struct HnswColdCore {
+pub(crate) struct HnswColdCore {
     pub config: HnswConfig,
     pub validation_error: Option<String>,
     /// SQ8-only: geteilte Seiten des Flat-Index, aus denen alle Distanzen kommen.
@@ -182,7 +182,7 @@ pub struct HnswColdCore {
 }
 
 /// The core implementation of the HNSW index.
-pub struct HnswIndexCore {
+pub(crate) struct HnswIndexCore {
     pub hot: HnswHotCore,
     pub cold: HnswColdCore,
 }

@@ -366,7 +366,7 @@ pub(crate) struct GateSnapshot {
 }
 
 impl GateSnapshot {
-    pub fn from_jobs(epoch: u64, mut jobs: Vec<Arc<JobGate>>) -> Self {
+    pub(crate) fn from_jobs(epoch: u64, mut jobs: Vec<Arc<JobGate>>) -> Self {
         jobs.sort_by(|a, b| a.id.0.cmp(&b.id.0));
         let key_index = KeyIndex::build(&jobs);
         let docs = DocIndex::build(&jobs);
@@ -382,7 +382,7 @@ impl GateSnapshot {
     }
 
     #[cfg(not(contextra_loom))]
-    pub fn from_jobs_and_restricted(
+    pub(crate) fn from_jobs_and_restricted(
         epoch: u64,
         jobs: Vec<Arc<JobGate>>,
         restricted_doc_hashes: BTreeSet<[u8; 32]>,
@@ -392,7 +392,7 @@ impl GateSnapshot {
         snap
     }
 
-    pub fn with_upserted_job(&self, new_epoch: u64, job: JobGate) -> Self {
+    pub(crate) fn with_upserted_job(&self, new_epoch: u64, job: JobGate) -> Self {
         let mut jobs: Vec<Arc<JobGate>> = self
             .jobs
             .iter()
@@ -409,7 +409,7 @@ impl GateSnapshot {
         snap
     }
 
-    pub fn without_job(&self, new_epoch: u64, id: ErasureId) -> Self {
+    pub(crate) fn without_job(&self, new_epoch: u64, id: ErasureId) -> Self {
         let jobs: Vec<Arc<JobGate>> = self.jobs.iter().filter(|j| j.id != id).cloned().collect();
         let mut snap = Self::from_jobs(new_epoch, jobs);
         snap.restricted_doc_hashes = self.restricted_doc_hashes.clone();
@@ -422,7 +422,7 @@ impl GateSnapshot {
 
     /// Hebt die Lesesperre eines gehaltenen Dokuments samt ihrem Gate-Eintrag auf.
     #[cfg(not(contextra_loom))]
-    pub fn without_restriction(
+    pub(crate) fn without_restriction(
         &self,
         new_epoch: u64,
         id: ErasureId,
@@ -434,7 +434,7 @@ impl GateSnapshot {
     }
 
     #[cfg(not(contextra_loom))]
-    pub fn with_restricted_doc_hash(&self, new_epoch: u64, doc_key_hash: [u8; 32]) -> Self {
+    pub(crate) fn with_restricted_doc_hash(&self, new_epoch: u64, doc_key_hash: [u8; 32]) -> Self {
         let mut snap = self.clone();
         snap.epoch = new_epoch;
         snap.restricted_doc_hashes.insert(doc_key_hash);
@@ -442,7 +442,7 @@ impl GateSnapshot {
     }
 
     #[cfg(not(contextra_loom))]
-    pub fn with_upserted_job_clearing_unheld(
+    pub(crate) fn with_upserted_job_clearing_unheld(
         &self,
         new_epoch: u64,
         job: JobGate,
@@ -465,7 +465,7 @@ impl GateSnapshot {
         snap
     }
 
-    pub fn matches_restricted_doc_hash(&self, raw_key: &[u8]) -> bool {
+    pub(crate) fn matches_restricted_doc_hash(&self, raw_key: &[u8]) -> bool {
         if self.restricted_doc_hashes.is_empty() {
             return false;
         }
@@ -493,7 +493,7 @@ impl GateSnapshot {
         false
     }
 
-    pub fn check_version(&self, raw_key: &[u8], version_seq: Seq) -> GateDecision {
+    pub(crate) fn check_version(&self, raw_key: &[u8], version_seq: Seq) -> GateDecision {
         let matches = self.key_index.matching_jobs(&self.jobs, raw_key);
         let mut decision = GateDecision::Open;
         for job in matches {
@@ -525,7 +525,7 @@ impl GateSnapshot {
 
     /// Ob ein Auftrag im Purge (`Erased`) einen Schlüssel aus `[min, max]` mit Version
     /// `version_seq` verwerfen könnte. Konservativ: falsch-positiv erlaubt, falsch-negativ nie.
-    pub fn may_drop_in_range(&self, min: &[u8], max: &[u8], version_seq: Seq) -> bool {
+    pub(crate) fn may_drop_in_range(&self, min: &[u8], max: &[u8], version_seq: Seq) -> bool {
         self.jobs.iter().any(|j| {
             j.phase == GatePhase::Erased
                 && version_seq <= j.up_to
@@ -533,7 +533,7 @@ impl GateSnapshot {
         })
     }
 
-    pub fn discard_rule(&self, raw_key: &[u8], version_seq: Seq) -> DiscardRule {
+    pub(crate) fn discard_rule(&self, raw_key: &[u8], version_seq: Seq) -> DiscardRule {
         if self.matches_restricted_doc_hash(raw_key) {
             return DiscardRule::Keep;
         }
@@ -574,7 +574,7 @@ pub(crate) struct StoreGate {
 }
 
 impl StoreGate {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         #[cfg(not(contextra_loom))]
         let store_id = Arc::new(OnceLock::new());
         #[cfg(not(contextra_loom))]
@@ -597,7 +597,7 @@ impl StoreGate {
     /// Hinterlegt die Store-Kennung für die PII-freie Zuordnung von Manifestschlüsseln zu
     /// `restricted_doc_hashes` nach einem Neustart (`AP4`).
     #[cfg(not(contextra_loom))]
-    pub fn set_store_id(&self, id: [u8; 16]) {
+    pub(crate) fn set_store_id(&self, id: [u8; 16]) {
         if self.store_id.set(id).is_err() {
             tracing::debug!("StoreGate store_id war bereits gesetzt");
         }
@@ -609,24 +609,24 @@ impl StoreGate {
     /// `fail_closed` noch als `false` lesen und danach `active = false` schreiben, waehrend
     /// der Fail-Closed-Modus bereits gesetzt ist. Leser pruefen `is_active()` als Schnellpfad
     /// und wuerden dann die Gate-Filterung ueberspringen (Loom-Modell `loom_gate_fail_closed_*`).
-    pub fn set_fail_closed(&self) {
+    pub(crate) fn set_fail_closed(&self) {
         let _guard = ranked_snap!(self.snap.write());
         self.fail_closed.store(true, Ordering::Release);
         self.epoch.fetch_add(1, Ordering::Release);
         self.active.store(true, Ordering::Release);
     }
 
-    pub fn is_fail_closed(&self) -> bool {
+    pub(crate) fn is_fail_closed(&self) -> bool {
         self.fail_closed.load(Ordering::Acquire)
     }
 
-    pub fn snapshot(&self) -> Arc<GateSnapshot> {
+    pub(crate) fn snapshot(&self) -> Arc<GateSnapshot> {
         let guard = ranked_snap!(self.snap.read());
         Arc::clone(&guard)
     }
 
     /// Atomarer Snapshot-Tausch unter Rang 960. Liefert die neue Epoche zurück.
-    pub fn install_snapshot(
+    pub(crate) fn install_snapshot(
         &self,
         mut build: impl FnMut(&GateSnapshot, u64) -> GateSnapshot,
     ) -> u64 {

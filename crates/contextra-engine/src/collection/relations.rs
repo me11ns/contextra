@@ -21,7 +21,7 @@ use crate::relations::{
 use crate::search::{Principal, QueryScope, ScopeOpts};
 
 /// Höchstzahl der Dokumente einer Kaskade. Darüber wird nichts verändert.
-pub const MAX_CASCADE_DOCUMENTS: usize = 10_000;
+pub(super) const MAX_CASCADE_DOCUMENTS: usize = 10_000;
 
 enum Cascade {
     Retire,

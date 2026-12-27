@@ -9,7 +9,7 @@ use contextra_types::{ContextraError, Result};
 use std::path::PathBuf;
 
 /// Dateiname der Reserve im Datenverzeichnis.
-pub const RESERVE_FILE_NAME: &str = "RESERVE";
+pub(crate) const RESERVE_FILE_NAME: &str = "RESERVE";
 
 /// Ein `fdatasync` je Block hält die Zahl der Syncs bei 128 MiB klein.
 const ZERO_CHUNK_BYTES: usize = 4 * 1024 * 1024;

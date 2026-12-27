@@ -5,7 +5,7 @@ use crate::types::ChunkSlot;
 use super::arena::{BacklinkTable, HnswArena};
 use super::types::{HnswIndexCore, HnswNode, VectorData};
 
-pub struct PreparedInsert {
+pub(crate) struct PreparedInsert {
     pub doc_id: ChunkSlot,
     pub vector_data: VectorData,
     pub new_layer: usize,
@@ -18,7 +18,7 @@ pub struct PreparedInsert {
 
 /// Back-link connection update for a neighbor node at a specific layer.
 #[derive(Debug)]
-pub struct NeighborBacklink {
+pub(crate) struct NeighborBacklink {
     pub neighbor_ram_idx: usize,
     pub layer: usize,
     pub updated_connections: Vec<u32>,
@@ -26,7 +26,7 @@ pub struct NeighborBacklink {
 
 /// Batch tracking context for running state across multi-operation transaction commits.
 #[derive(Debug)]
-pub struct BatchContext {
+pub(crate) struct BatchContext {
     pub running_max_layer: usize,
     pub has_entry_point: bool,
     pub has_ram_entry_point: bool,
@@ -34,7 +34,7 @@ pub struct BatchContext {
 }
 
 impl BatchContext {
-    pub fn new(core: &HnswIndexCore) -> Self {
+    pub(crate) fn new(core: &HnswIndexCore) -> Self {
         Self {
             running_max_layer: usize::try_from(core.hot.max_layer.load(Ordering::SeqCst))
                 .unwrap_or(usize::MAX),

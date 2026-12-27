@@ -1297,7 +1297,7 @@ impl Journal {
     /// - Mit Schlüssel (`Some`): schreibt immer `v2` (`journal.log` und `journal.new`); ein
     ///   Altbestand im `v1`-Format wird gelesen und beim nächsten `compact` bzw. Schreibzugriff
     ///   atomar nach `v2` umgeschrieben.
-    pub async fn open_with_key(
+    pub(crate) async fn open_with_key(
         io: StoreIo,
         dir: PathBuf,
         reserve_bytes: u64,
@@ -1310,7 +1310,7 @@ impl Journal {
 
     /// Wie [`Self::open_with_key`], lehnt aber bei `reject_legacy_v1 == true` (und gesetztem
     /// Schlüssel) ein v1-Klartextjournal fail-closed ab (`INCOMPAT_SEALED_SINCE_GENESIS`).
-    pub async fn open_with_key_options(
+    pub(crate) async fn open_with_key_options(
         io: StoreIo,
         dir: PathBuf,
         reserve_bytes: u64,
@@ -1745,7 +1745,7 @@ impl Journal {
     }
 
     /// Schätzt die serialisierte Frame-Größe eines Records (inkl. v1- bzw. v2-Header).
-    pub fn estimate_frame_len(&self, rec: &JournalRecord) -> Result<usize, ErasureError> {
+    pub(crate) fn estimate_frame_len(&self, rec: &JournalRecord) -> Result<usize, ErasureError> {
         let body = rec.encode_body(self.max_plan_bytes)?;
         let overhead = if self.file_key.is_some() {
             FRAME_HEADER_LEN_V2
@@ -1755,11 +1755,11 @@ impl Journal {
         Ok(overhead.saturating_add(body.len()))
     }
 
-    pub fn is_poisoned(&self) -> bool {
+    pub(crate) fn is_poisoned(&self) -> bool {
         self.poisoned.load(Ordering::Acquire)
     }
 
-    pub fn poison(&self) {
+    pub(crate) fn poison(&self) {
         self.poisoned.store(true, Ordering::Release);
     }
 
@@ -1846,7 +1846,10 @@ impl Journal {
     /// Schreibt alle Records als einen zusammenhängenden Puffer + `sync_data` (Write-Ahead, I-2).
     ///
     /// Bei jedem I/O- oder `sync_data`-Fehler wird `poisoned = true` gesetzt.
-    pub async fn append_batch(&mut self, records: &[JournalRecord]) -> Result<(), ErasureError> {
+    pub(crate) async fn append_batch(
+        &mut self,
+        records: &[JournalRecord],
+    ) -> Result<(), ErasureError> {
         if self.is_poisoned() {
             return Err(ErasureError::JournalPoisoned);
         }
@@ -1923,7 +1926,7 @@ impl Journal {
     }
 
     /// Prüft, ob vorab genug Platz (oder Reserve) für einen Eintrag vorhanden ist (§4.2).
-    pub fn has_space_for(&self, estimated_bytes: u64) -> bool {
+    pub(crate) fn has_space_for(&self, estimated_bytes: u64) -> bool {
         if self.offset.saturating_add(estimated_bytes) <= self.reserved_len {
             return true;
         }
@@ -1937,7 +1940,7 @@ impl Journal {
     ///
     /// Schreibt `journal.new` mit den übergebenen Records (bei gesetztem Schlüssel im v2-Format),
     /// ruft `sync_all`, benennt atomar in `journal.log` um und synchronisiert das Verzeichnis.
-    pub async fn compact(&mut self, records: &[JournalRecord]) -> Result<(), ErasureError> {
+    pub(crate) async fn compact(&mut self, records: &[JournalRecord]) -> Result<(), ErasureError> {
         if self.is_poisoned() {
             return Err(ErasureError::JournalPoisoned);
         }

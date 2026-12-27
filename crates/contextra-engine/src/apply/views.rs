@@ -553,6 +553,7 @@ impl CollectionViewState {
 
 /// Abgeleitete Sicht einer Collection-Generation.
 #[cfg_attr(contextra_engine_loom, allow(dead_code))]
+#[cfg_attr(not(contextra_engine_loom), allow(unreachable_pub))]
 pub struct CollectionView {
     pub(crate) tenant: TenantId,
     pub(crate) col: CatalogColId,
@@ -667,10 +668,12 @@ impl CollectionView {
         self.readers.lock().keys().next().copied()
     }
 
+    #[cfg_attr(not(contextra_engine_loom), allow(unreachable_pub))]
     pub fn new(tenant: TenantId, col: CatalogColId, gen: GenerationId) -> Self {
         Self::with_cutover_seq(tenant, col, gen, CommitSeq::ZERO)
     }
 
+    #[cfg_attr(not(contextra_engine_loom), allow(unreachable_pub))]
     pub fn with_cutover_seq(
         tenant: TenantId,
         col: CatalogColId,
@@ -710,7 +713,7 @@ impl CollectionView {
 
     /// Sequenz, ab der diese Sicht nach einem Cutover gültig ist.
     #[cfg_attr(not(any(test, contextra_engine_loom)), allow(dead_code))]
-    pub fn cutover_seq(&self) -> CommitSeq {
+    pub(crate) fn cutover_seq(&self) -> CommitSeq {
         self.cutover_seq
     }
 

@@ -36,17 +36,20 @@ pub(crate) use loom::sync::Arc as SyncArc;
 use loom::sync::RwLock;
 
 /// Höchstzahl vorgehaltener Vorgänger-Generationen je Collection.
-pub const MAX_PINNED_GENERATIONS: usize = 8;
+pub(crate) const MAX_PINNED_GENERATIONS: usize = 8;
 
 /// Maximale Anzahl an Wiederholungen bei überlappenden Cutovern (`INV-CUTOVER-1`).
+#[cfg_attr(not(contextra_engine_loom), allow(unreachable_pub))]
 pub const MAX_CUTOVER_RETRIES: usize = 64;
 
 /// Schnittstelle für eine Sicht mit Cutover-Sequenz (`CollectionView`).
+#[cfg_attr(not(contextra_engine_loom), allow(unreachable_pub))]
 pub trait CutoverView {
     fn cutover_seq(&self) -> CommitSeq;
 }
 
 /// Schnittstelle für einen Snapshot-Pin (`SnapshotGuard` bzw. Loom-Test-Pin).
+#[cfg_attr(not(contextra_engine_loom), allow(unreachable_pub))]
 pub trait SnapshotPin {
     fn commit_seq(&self) -> CommitSeq;
 }
@@ -66,6 +69,7 @@ struct Retained<V> {
 }
 
 /// Aktuelle und vorgehaltene Vorgänger-Generationen einer Collection-Sicht (`D-208 §3.2`).
+#[cfg_attr(not(contextra_engine_loom), allow(unreachable_pub))]
 pub struct ViewSlot<V> {
     current: StdArc<V>,
     /// Älteste zuerst.
@@ -73,6 +77,7 @@ pub struct ViewSlot<V> {
 }
 
 /// Synchronisierte Zelle um einen [`ViewSlot`].
+#[cfg_attr(not(contextra_engine_loom), allow(unreachable_pub))]
 pub struct ViewSlotCell<V> {
     inner: RwLock<ViewSlot<V>>,
     /// Von der Zulassung bis zum Ende eines Cutovers gehalten, damit kein zweiter zwischen
@@ -83,7 +88,7 @@ pub struct ViewSlotCell<V> {
 /// Drop-Guard für einen aktiven Pin auf einer Vorgänger-Generation.
 ///
 /// Der letzte Guard einer Generation gibt sie im [`ViewSlot`] frei.
-pub struct PrevPinGuard<V: CutoverView> {
+pub(crate) struct PrevPinGuard<V: CutoverView> {
     counter: SyncArc<AtomicUsize>,
     slot: SyncArc<ViewSlotCell<V>>,
 }
@@ -100,6 +105,7 @@ impl<V: CutoverView> Drop for PrevPinGuard<V> {
 }
 
 /// Konsistenter Snapshot aus Pin, Sicht und optionalem `previous`-Guard.
+#[cfg_attr(not(contextra_engine_loom), allow(unreachable_pub))]
 pub struct ConsistentSnapshot<P, V: CutoverView> {
     pub pin: P,
     pub view: StdArc<V>,
@@ -108,7 +114,7 @@ pub struct ConsistentSnapshot<P, V: CutoverView> {
 
 impl<P, V: CutoverView> ConsistentSnapshot<P, V> {
     /// Gibt `true` zurück, wenn dieser Snapshot über `previous` aufgelöst wurde.
-    #[cfg_attr(not(contextra_engine_loom), allow(dead_code))]
+    #[cfg_attr(not(contextra_engine_loom), allow(dead_code, unreachable_pub))]
     pub fn used_previous(&self) -> bool {
         self._prev_guard.is_some()
     }
@@ -116,6 +122,7 @@ impl<P, V: CutoverView> ConsistentSnapshot<P, V> {
 
 impl<V: CutoverView> ViewSlotCell<V> {
     /// Erzeugt einen neuen Slot ohne Vorgänger-Generation.
+    #[cfg_attr(not(contextra_engine_loom), allow(unreachable_pub))]
     pub fn new(initial: StdArc<V>) -> Self {
         Self {
             inner: RwLock::new(ViewSlot {
@@ -151,12 +158,12 @@ impl<V: CutoverView> ViewSlotCell<V> {
     }
 
     /// Liefert die aktuelle Sicht (`current`).
-    pub fn current(&self) -> StdArc<V> {
+    pub(crate) fn current(&self) -> StdArc<V> {
         StdArc::clone(&self.read_slot().current)
     }
 
     /// Prüft, ob aktuell noch eine Vorgänger-Generation vorgehalten wird.
-    #[cfg_attr(not(contextra_engine_loom), allow(dead_code))]
+    #[cfg_attr(not(contextra_engine_loom), allow(dead_code, unreachable_pub))]
     pub fn has_previous(&self) -> bool {
         !self.read_slot().retained.is_empty()
     }
@@ -188,6 +195,7 @@ impl<V: CutoverView> ViewSlotCell<V> {
     /// Veröffentlicht einen Cutover: `current` wird Vorgänger, `new` wird `current`.
     ///
     /// Ältere Vorgänger ohne aktiven Pin fallen dabei weg.
+    #[cfg_attr(not(contextra_engine_loom), allow(unreachable_pub))]
     pub fn publish_cutover(&self, new: StdArc<V>) {
         let mut guard = self.write_slot();
         guard
@@ -215,6 +223,7 @@ impl<V: CutoverView> ViewSlotCell<V> {
     /// Versucht, `pin` gegen `current` oder deterministisch gegen einen Vorgänger aufzulösen.
     ///
     /// Gibt `Err(pin)` zurück, wenn die Generation zu `pin` nicht mehr vorgehalten wird.
+    #[cfg_attr(not(contextra_engine_loom), allow(unreachable_pub))]
     pub fn try_acquire<P: SnapshotPin>(
         slot: &SyncArc<Self>,
         pin: P,
@@ -256,6 +265,7 @@ impl<V: CutoverView> ViewSlotCell<V> {
 ///   ([`MAX_CUTOVER_RETRIES`] = 64), danach `Err(ContextraError::Conflict)`.
 ///
 /// Gibt `(ConsistentSnapshot, retries)` zurück.
+#[cfg_attr(not(contextra_engine_loom), allow(unreachable_pub))]
 pub fn acquire_consistent_snapshot_with<P, V>(
     slot: &SyncArc<ViewSlotCell<V>>,
     mut pin_fn: impl FnMut() -> Result<P>,

@@ -96,6 +96,15 @@ Nicht-`default-members` (`contextra-infer-http`, `contextra-bench`, `contextra-e
 - Neue `ContextraError`-Varianten nur am Ende anhängen (`size_of <= 24`).
 - Test-Features (`test-hooks`, `fault-injection`, `memory-only-storage`, `test-utils`) dürfen nie in den Release-Abhängigkeitsbaum von `contextra` gelangen.
 - Jedes neue Gate einmal absichtlich rot laufen lassen (`R-12`).
+- **Disziplin gegen Code-Wachstum (harte Agenten-Regeln):**
+  - Vor neuem Code nach vorhandener Funktion suchen und diese erweitern.
+  - Keine neuen Traits, Features oder Crates ohne ausdrücklichen Auftrag. Ein neuer Trait braucht eine zweite echte Implementierung oder einen Test-Ersatz, den Produktcode-Tests wirklich nutzen.
+  - Ersetzter Code wird im selben Change gelöscht.
+  - Kommentare erklären das Warum; Ticket-Kennungen allein reichen nicht.
+  - Jeder Change nennt hinzugefügte und entfernte Zeilen samt Begründung.
+  - **WIP-Limit:** Höchstens ein großer Umbau gleichzeitig (derzeit `8R`). Neue Funktionen warten, bis der alte Pfad gelöscht ist.
+  - **Ablaufdatum:** Jedes Experiment-Feature und jeder Übergangspfad trägt ein Ziel-Release, in dem er entfernt oder übernommen wird.
+  - **Aufräumen an Arbeit koppeln:** Wer `actor.rs` oder die Löschlogik ändert, zieht einen zusammenhängenden Teil heraus — reine Umbauten in eigene Commits ohne Verhaltensänderung.
 
 ## Ablauf je Aufgabe & Anti-Patterns
 

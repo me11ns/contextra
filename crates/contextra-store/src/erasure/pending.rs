@@ -95,7 +95,7 @@ impl PendingDelete {
     }
 
     /// Öffnet oder initialisiert die Pending-Delete-Liste.
-    pub async fn open(
+    pub(crate) async fn open(
         io: StoreIo,
         erasure_dir: &Path,
         data_dir: PathBuf,
@@ -149,7 +149,7 @@ impl PendingDelete {
     }
 
     /// Register der Sicherungs-Leases, das vor jedem Löschen geprüft wird (`W-90`).
-    pub fn leases(&self) -> &Arc<FileLeaseRegistry> {
+    pub(crate) fn leases(&self) -> &Arc<FileLeaseRegistry> {
         &self.leases
     }
 
@@ -263,7 +263,7 @@ impl PendingDelete {
 
     /// Fügt Pfade atomar zur Liste hinzu, löscht sie physisch, synchronisiert das Verzeichnis
     /// und entfernt erledigte Pfade wieder aus der Liste (§8).
-    pub async fn remove_after_commit(&self, paths: &[PathBuf]) -> Result<u32, ErasureError> {
+    pub(crate) async fn remove_after_commit(&self, paths: &[PathBuf]) -> Result<u32, ErasureError> {
         if paths.is_empty() {
             return Ok(0);
         }
@@ -414,13 +414,13 @@ impl PendingDelete {
     }
 
     /// Ob noch Einträge auf ihre Löschung warten (`seal` verweigert dann, WPS-06).
-    pub async fn has_outstanding(&self) -> Result<bool, ErasureError> {
+    pub(crate) async fn has_outstanding(&self) -> Result<bool, ErasureError> {
         self.with_state(|st| !st.entries.is_empty())
     }
 
     /// Anzahl der Pfade, die noch in der Liste stehen, also physisch oder per `sync_dir` nicht
     /// bestätigt entfernt sind (`E-02`).
-    pub async fn count_outstanding(&self, paths: &[PathBuf]) -> Result<usize, ErasureError> {
+    pub(crate) async fn count_outstanding(&self, paths: &[PathBuf]) -> Result<usize, ErasureError> {
         self.with_state(|st| {
             paths
                 .iter()
@@ -440,7 +440,7 @@ impl PendingDelete {
     }
 
     /// Versucht, alle aktuell in der Liste stehenden Dateien physisch zu entfernen.
-    pub async fn drain_pending(&self) -> Result<u32, ErasureError> {
+    pub(crate) async fn drain_pending(&self) -> Result<u32, ErasureError> {
         // Erst die Kandidaten, dann das Manifest: So ist jeder Kandidat älter als der Stand,
         // gegen den er geprüft wird, und kein später Eintrag gilt fälschlich als referenziert.
         let candidates = self.snapshot_entries().await?;
