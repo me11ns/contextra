@@ -11,7 +11,7 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
 | `B-300` | P2 | Rest: `ScopeKeyring` (`5eb77c97d`). Registratur, `keys.hdr` v2 und Recovery-Slot sind umgesetzt. Erst schreiben, wenn es einen Nutzer gibt. | erster Nutzer | `D-200`, `D-203`, `D-215` | Soll |
-| `B-301` | P2 | Rest: PII-freie HMAC-/Ed25519-Auditkette (`b44620591`). `DeletionProof` v4 samt Prüfer ist umgesetzt. Erst schreiben, wenn es einen Nutzer gibt. | erster Nutzer | `D-203`, `D-216` | Soll |
+| `B-301` | P2 | Rest: PII-freie HMAC-/Ed25519-Auditkette (`b44620591`). `DeletionProofV4` wurde als Eigennachweis entfernt (`8533f604e`). Erst schreiben, wenn es einen Nutzer gibt. | erster Nutzer | `D-203`, `D-216` | Soll |
 | `B-302` | P2 | Krypto-Härtung, Rest: TPM2 Signed PCR Policy (`systemd-pcrlock`, als weiterer Slot in `keys.hdr`, `D-215`) und RFC-9180-HPKE-Export/Import. | `B-300` | `D-203`, `D-211`, `D-215` | Soll |
 | `B-304` | P1 | Befunde der Angreiferprüfung außerhalb dieses Crates umsetzen (Liste unten unter „Befunde für `store`, `engine` und Doku“); SSTable-AAD erledigt. | — | `SPEC §9.1` | Statisch geprüft |
 | `B-308` | P3 | Rest: Ingest-Zeit vorher und nachher messen. `ensure_keys` steht (Sync-Werte unten); Aufrufer ist `LsmStorage::ensure_document_keys`, die noch kein Schreibpfad nutzt. | `D-229` Teilschritt 5 | `D-221`, `D-229` | Soll |

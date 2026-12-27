@@ -302,7 +302,7 @@ Die API-Schicht (`contextra-engine`, `contextra-mcp`, `contextra-cli`) verbindet
 - **Lernziel:** WAL (`MFW5`), SSTable, Manifest, Compaction, Cache/I/O-Pfad, Crash-Recovery, Durability-Nachweise.
 
 ### Stufe 5: DSGVO-Loeschung, Kryptografie & Beweise
-- **Frage:** „Vergleiche den heutigen Ist-Zustand von `delete` vs. `erase` mit dem 1.0-Soll-Zustand (`CryptoShred` + Lethe/FADE + `DeletionProofV4`).“
+- **Frage:** „Vergleiche den heutigen Ist-Zustand von `delete` vs. `erase` mit dem 1.0-Soll-Zustand (`CryptoShred` + Lethe/FADE; `DeletionProofV4` als Eigennachweis entfernt, `8533f604e`).“
 - **Quellen:** `12_CRATE_contextra-crypto.md`, `19a_CRATE_contextra-store_src.md`, `02_DOCS_ARCHITEKTUR_SPEC.md` (`SPEC §9.2`), `04_EVIDENCE_BERICHTE.md`.
 - **Lernziel:** Unterschied logisches `Retired` vs. physisches `Purged`, Garantiegrenzen (`D-101`), `verify-erased`, Loeschkanarie.
 

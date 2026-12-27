@@ -12,8 +12,7 @@ Binary `contextra`: Kommandozeile und Stdio-MCP-Server über der Fassade `contex
 | `drop-collection <COLLECTION>` | Entfernt eine gesamte Collection (außer `default`) physisch; `--keep-derived` erfordert `--confirm-keep-derived`. |
 | `erase-tenant` | Entfernt den gesamten Mandanten einschließlich `default` physisch; `--keep-derived` erfordert `--confirm-keep-derived`. |
 | `delete <QUELLE>` | Blendet eine Quelle nur logisch aus (`Retired`, wie `erase --stage retired`); die Bytes bleiben bis `purge` oder zum Ablauf der Löschfrist auf der Platte. |
-| `verify-erased <QUELLE>` | Belegt die Löschung aus Löschjournal und Bestand (`basis=content_scan` oder `seal`, `D-226`: `seal` heißt ohne Bytesuche, verschlüsselt oder nach Abbruch; `unscanned`, Exit `7`: gelöscht, aber die Bytesuche steht aus oder konnte nichts prüfen), mit Ausnahmen und behaltenen Ableitungen laut Beleg (`unbekannt` bei älteren Belegen). Nennt der Beleg eine Sperre (`LegalHold`), ist der Code `10`. `--proof-out <PFAD>` schreibt den signierten `DeletionProofV4`, nur bei belegter Löschung und eindeutigem Beleg (sonst `--collection`); der Prüfbericht steht auch dann auf stdout, wenn kein Beleg entsteht. `--bytes <FOLGE>` sucht nur eine Bytefolge und belegt nichts; Exit `0` nur, wenn Dateien geprüft wurden, keine verschlüsselt ist oder einen zweiten Namen hat und nichts gefunden wurde. |
-| `verify-proof <DATEI>` | Prüft einen Beleg offline gegen `--pubkey` und `--store-id` (beide aus `doctor --json` eines verschlüsselten Stores). `stage=restricted` heißt Sperre, keine abgeschlossene Löschung. Exit `0` gültig, `8` ungültig. Der Beleg nennt die Quelle nicht; die Zuordnung zur Quelle belegt nur der Export. |
+| `verify-erased <QUELLE>` | Belegt die Löschung aus Löschjournal und Bestand (`basis=content_scan` oder `seal`, `D-226`: `seal` heißt ohne Bytesuche, verschlüsselt oder nach Abbruch; `unscanned`, Exit `7`: gelöscht, aber die Bytesuche steht aus oder konnte nichts prüfen), mit Ausnahmen und behaltenen Ableitungen laut Beleg (`unbekannt` bei älteren Belegen). Nennt der Beleg eine Sperre (`LegalHold`), ist der Code `10`. `--bytes <FOLGE>` sucht nur eine Bytefolge und belegt nichts; Exit `0` nur, wenn Dateien geprüft wurden, keine verschlüsselt ist oder einen zweiten Namen hat und nichts gefunden wurde. (`--proof-out` und `verify-proof` wurden mit `DeletionProofV4` entfernt, `8533f604e`.) |
 | `purge` | Entfernt alle mit `delete` oder `erase --stage retired` ausgeblendeten Quellen und überschriebenen Fassungen aller Collections physisch; Exit `7` bei Resten, `10` bei einer Sperre. |
 | `doctor` | Prüft Store, WAL, Embedder und offene Löschungen. Legt wie `search` keinen Store an (fehlender Pfad: Exit `3`). |
 | `wal inspect` | Befund je WAL-Segment, rein lesend. |
@@ -26,7 +25,7 @@ Binary `contextra`: Kommandozeile und Stdio-MCP-Server über der Fassade `contex
 
 `--report <DATEI>` (bei `erase` und `delete`) schreibt einen Bericht ohne Quellen und ohne Hashes; `erase` nennt die Position im Aufruf. Findet der Plattenscan nach einer Löschung Reste, ist die Stufe höchstens `purging`.
 
-`--report` und `--proof-out` müssen außerhalb des Datenverzeichnisses liegen und dürfen nicht die Schlüsseldatei sein; geprüft wird vor dem Auftrag. Scheitert das Schreiben danach, steht die Ausgabe trotzdem auf stdout und der Exit-Code ist nie `0`.
+`--report` muss außerhalb des Datenverzeichnisses liegen und darf nicht die Schlüsseldatei sein; geprüft wird vor dem Auftrag. Scheitert das Schreiben danach, steht die Ausgabe trotzdem auf stdout und der Exit-Code ist nie `0`.
 
 `erase`, `delete`, `drop-collection`, `erase-tenant`, `purge` und `verify-erased` legen kein Datenverzeichnis an (Exit `3`, wenn es fehlt). `erase --resume` nimmt nur `--data-dir` und `--json`.
 
