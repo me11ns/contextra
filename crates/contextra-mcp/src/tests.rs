@@ -182,7 +182,7 @@ async fn test_inv_mcp_classify_1_tools_list_classification_completeness_and_mapp
         ("contextra_upsert", ToolCategory::DatabaseWrite),
         ("contextra_delete", ToolCategory::DatabaseWrite),
         ("contextra_create_collection", ToolCategory::DatabaseWrite),
-        ("contextra_drop_collection", ToolCategory::DatabaseWrite),
+        ("contextra_drop_collection", ToolCategory::DatabaseErase),
         ("contextra_erase", ToolCategory::DatabaseErase),
         ("contextra_purge", ToolCategory::DatabaseErase),
         ("contextra_erase_status", ToolCategory::DatabaseRead),
@@ -758,7 +758,6 @@ async fn test_write_tool_rejected_when_read_only() {
         "contextra_delete",
         "contextra_upsert",
         "contextra_create_collection",
-        "contextra_drop_collection",
     ];
 
     for tool in write_tools {
@@ -781,6 +780,27 @@ async fn test_write_tool_rejected_when_read_only() {
             "Expected write rejection for '{tool}', got: '{text}'"
         );
     }
+
+    // `contextra_drop_collection` ist `DatabaseErase` und wird im Read-Only-Modus über den Handler gesperrt (D-224).
+    let drop_resp = server
+        .handle(make_request(
+            "tools/call",
+            json!({
+                "name": "contextra_drop_collection",
+                "arguments": {
+                    "collection": "col",
+                    "confirm": true
+                }
+            }),
+        ))
+        .await;
+    let drop_val = serde_json::to_value(&drop_resp).unwrap(); // unwrap
+    assert_eq!(drop_val["result"]["isError"], true);
+    let drop_text = drop_val["result"]["content"][0]["text"].as_str().unwrap(); // unwrap
+    assert!(
+        drop_text.contains("erase disabled"),
+        "Expected erase rejection for 'contextra_drop_collection', got: '{drop_text}'"
+    );
 }
 
 #[tokio::test]
@@ -1281,9 +1301,9 @@ fn tools_list_entspricht_spec_9_3() {
         ("contextra_upsert", ToolCategory::DatabaseWrite),
         ("contextra_delete", ToolCategory::DatabaseWrite),
         ("contextra_create_collection", ToolCategory::DatabaseWrite),
-        ("contextra_drop_collection", ToolCategory::DatabaseWrite),
         ("contextra_compact", ToolCategory::DatabaseWrite),
         // DatabaseErase (--allow-erase + confirm: true)
+        ("contextra_drop_collection", ToolCategory::DatabaseErase),
         ("contextra_erase", ToolCategory::DatabaseErase),
         ("contextra_purge", ToolCategory::DatabaseErase),
     ]);
@@ -2239,4 +2259,75 @@ async fn b810_mcp_contextra_purge_berechtigung_bestaetigung_und_lauf() {
         0,
         "nach contextra_purge müssen alle Bytes entfernt sein"
     );
+}
+
+/// `D-224`: `contextra_drop_collection` löscht physisch und erfordert deshalb
+/// `allow_erase` (nicht nur `allow_db_writes`) sowie ein Ziel ungleich `"default"`.
+#[tokio::test]
+async fn d224_drop_collection_erfordert_allow_erase_und_sperrt_default() {
+    // a) Mit allow_db_writes=true, aber allow_erase=false abgewiesen.
+    let (no_erase, _tmp_ne) = create_mock_server_with_write(true).await;
+    tool_json(
+        no_erase
+            .handle(make_request(
+                "contextra_create_collection",
+                json!({"collection": "zu_schuetzen"}),
+            ))
+            .await,
+    );
+    let err_no_erase = no_erase
+        .handle(make_request(
+            "contextra_drop_collection",
+            json!({"collection": "zu_schuetzen", "confirm": true}),
+        ))
+        .await
+        .error
+        .expect("drop_collection ohne allow_erase muss abgewiesen werden");
+    assert_eq!(err_no_erase.code, -32602);
+    assert!(
+        err_no_erase.message.contains("erase disabled"),
+        "{}",
+        err_no_erase.message
+    );
+
+    // b) Mit allow_erase=true und confirm=true darf "default" nicht gelöscht werden.
+    let (base, _tmp) = create_mock_server_with_write(true).await;
+    let server =
+        McpServer::with_sandbox(base.db.clone(), base.embedder.clone(), base.sandbox.clone())
+            .with_erase_enabled(true);
+    let err_default = server
+        .handle(make_request(
+            "contextra_drop_collection",
+            json!({"collection": "default", "confirm": true}),
+        ))
+        .await
+        .error
+        .expect("drop_collection auf 'default' muss abgewiesen werden");
+    assert_eq!(err_default.code, -32602);
+    assert!(
+        err_default.message.contains("default"),
+        "{}",
+        err_default.message
+    );
+
+    // c) Reguläre Collection mit allow_db_writes=true, allow_erase=true, confirm=true klappt weiter.
+    tool_json(
+        server
+            .handle(make_request(
+                "contextra_create_collection",
+                json!({"collection": "regulaer"}),
+            ))
+            .await,
+    );
+    let ok = tool_json(
+        server
+            .handle(make_request(
+                "contextra_drop_collection",
+                json!({"collection": "regulaer", "confirm": true}),
+            ))
+            .await,
+    );
+    assert_eq!(ok["ok"], true, "{ok}");
+    assert_eq!(ok["collection"], "regulaer", "{ok}");
+    assert_eq!(ok["stage"], "purged", "{ok}");
 }

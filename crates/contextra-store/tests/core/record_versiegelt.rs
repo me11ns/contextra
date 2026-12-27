@@ -832,14 +832,9 @@ impl contextra_ports::erasure::ProgressSink for Ap5Progress<'_> {
 ///   und ist sowohl live als auch nach `close` + `open` idempotent
 /// - `begin_purge` + `purge_store` + `seal` + `complete` liefern `CompletedErasure` mit
 ///   `guarantee.crypto_erased == true`, `key_epoch > 0`, `witness_root != [0; 32]`,
-///   `purged_seq >= gated_seq`, `completed_at_ns > 0`, bitgleich über Neustart
-/// - `sign_deletion_proof` + `DeletionProofV4::decode_and_verify` sind grün.
+///   `purged_seq >= gated_seq`, `completed_at_ns > 0`, bitgleich über Neustart.
 #[tokio::test]
 async fn ap5_destroy_keys_widerruft_dek_verankert_manifest_und_ist_nach_neustart_idempotent() {
-    use contextra_crypto::{
-        DeletionProofInput, DeletionProofV4, ProofException, GUARANTEE_CRYPTO_ERASED,
-        GUARANTEE_GATED, GUARANTEE_PURGED,
-    };
     use contextra_ports::clock::SystemClock;
     use contextra_ports::erasure::{
         EraseRequest, EraseTarget, KeyPattern, KeyRevocationTarget, KeyScope, PurgeCx,
@@ -1056,38 +1051,13 @@ async fn ap5_destroy_keys_widerruft_dek_verankert_manifest_und_ist_nach_neustart
         "CompletedErasure muss close + open bitgleich überleben"
     );
 
-    // `DeletionProofV4` signieren und unabhängig verifizieren.
-    let vk = store.proof_verifying_key().await.unwrap();
-    let proof_input = DeletionProofInput {
-        erasure_id: done.id.0,
-        store_id: store.store_id(),
-        subject_hash: *blake3::hash(b"doc-shred").as_bytes(),
-        gated_seq: done.gated_seq,
-        purged_seq: done.purged_seq,
-        key_epoch: done.key_epoch,
-        guarantee_flags: GUARANTEE_GATED | GUARANTEE_PURGED | GUARANTEE_CRYPTO_ERASED,
-        timestamp_utc_ms: done.completed_at_ns / 1_000_000,
-        witness_merkle_root: done.witness_root,
-        exceptions: vec![ProofException {
-            code: 1,
-            detail_hash: [0u8; 32],
-        }],
-    };
-    let proof = store
-        .sign_deletion_proof(proof_input.clone())
-        .await
-        .unwrap();
-    let verified = DeletionProofV4::decode_and_verify(proof.as_bytes(), &vk, &store_id).unwrap();
-    assert_eq!(verified.claim(), &proof_input);
-
     store.close().await.unwrap();
 }
 
 /// Unverschlüsselter Store ohne Schlüsselregistratur meldet `supports_crypto_erased() == false`
-/// und lehnt `document_key_hash`, `proof_verifying_key` und `sign_deletion_proof` mit
-/// `CapabilityUnsupported` ab.
+/// und lehnt `document_key_hash` mit `CapabilityUnsupported` ab.
 #[tokio::test]
-async fn ap5_unverschluesselter_store_lehnt_crypto_shred_und_proof_ab() {
+async fn ap5_unverschluesselter_store_lehnt_crypto_shred_ab() {
     let tmp = tempfile::tempdir().unwrap();
     let store = LsmStorage::open(LsmConfig {
         path: tmp.path().to_path_buf(),
@@ -1100,26 +1070,6 @@ async fn ap5_unverschluesselter_store_lehnt_crypto_shred_und_proof_ab() {
 
     assert!(matches!(
         store.document_key_hash(T, C, &key("d")),
-        Err(ContextraError::CapabilityUnsupported { .. })
-    ));
-    assert!(matches!(
-        store.proof_verifying_key().await,
-        Err(ContextraError::CapabilityUnsupported { .. })
-    ));
-    let input = contextra_crypto::DeletionProofInput {
-        erasure_id: [1; 16],
-        store_id: store.store_id(),
-        subject_hash: [2; 32],
-        gated_seq: 1,
-        purged_seq: 2,
-        key_epoch: 0,
-        guarantee_flags: contextra_crypto::GUARANTEE_GATED | contextra_crypto::GUARANTEE_PURGED,
-        timestamp_utc_ms: 1,
-        witness_merkle_root: [3; 32],
-        exceptions: Vec::new(),
-    };
-    assert!(matches!(
-        store.sign_deletion_proof(input).await,
         Err(ContextraError::CapabilityUnsupported { .. })
     ));
 

@@ -276,9 +276,8 @@ pub(crate) async fn drive_job(
 /// Treibt einen angenommenen Auftrag bis `Gated` und anschließend über `destroy_keys` bis
 /// `KeysDestroyed` und stoppt dort (`L-7`, `AP5`).
 ///
-/// Ruft weder `purge_and_seal` noch `complete` auf: Es entsteht weder `Purged` noch ein
-/// [`contextra_crypto::DeletionProofV4`]. Der Auftrag bleibt im Journal offen, bis ein
-/// späterer Lauf ihn über [`drive_job`] physisch bereinigt.
+/// Ruft weder `purge_and_seal` noch `complete` auf: Es entsteht kein `Purged`. Der Auftrag
+/// bleibt im Journal offen, bis ein späterer Lauf ihn über [`drive_job`] physisch bereinigt.
 ///
 /// # Fehler
 /// `DurabilityOutcomeUnknown`, solange ein vorübergehender Fehler oder Abbruch den Fortschritt

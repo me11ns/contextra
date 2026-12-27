@@ -1186,23 +1186,10 @@ impl CollectionHandle {
                     Some(slots) => Some(*slots),
                     None => receipt.as_ref().filter(|r| r.resumed || residue).map(|_| 0),
                 };
-                let crypto_erased =
-                    if earlier.is_some() && !residue && self.storage.supports_crypto_erased() {
-                        if let Some(raw) = self.deletion_proof(&doc_key).await? {
-                            let vk = self.storage.proof_verifying_key().await?;
-                            let store_id = self.storage.store_id();
-                            let verified = contextra_crypto::DeletionProofV4::decode_and_verify(
-                                &raw, &vk, &store_id,
-                            )?;
-                            verified.claim().guarantee_flags
-                                & contextra_crypto::GUARANTEE_CRYPTO_ERASED
-                                != 0
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    };
+                let crypto_erased = earlier.is_some()
+                    && !residue
+                    && self.storage.supports_crypto_erased()
+                    && receipt.as_ref().is_some_and(|r| r.crypto_erased);
                 items.push(BatchEraseItem {
                     outcome: match earlier {
                         // Der Aufrufer wiederholt eine Löschung, die inzwischen beendet ist.
@@ -2178,7 +2165,7 @@ impl CollectionHandle {
     /// Stapel).
     ///
     /// Bei `AwaitLevel::CryptoErased` laufen alle Teilaufträge nur bis `Gated` + `destroy_keys`
-    /// (kein `begin_purge`/`seal`/`complete`, kein `DeletionProofV4`). Bei einem Split-Plan
+    /// (kein `begin_purge`/`seal`/`complete`). Bei einem Split-Plan
     /// hängen alle Ziel-DEKs am letzten Teilauftrag; `crypto_erased == true` wird erst gemeldet,
     /// nachdem **alle** Teilaufträge `destroy_keys` abgeschlossen haben (`AP5`).
     async fn purge_keys(

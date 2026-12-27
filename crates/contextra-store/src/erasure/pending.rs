@@ -340,6 +340,38 @@ impl PendingDelete {
         Ok(())
     }
 
+    /// Bestätigt `count` bereits durabel im Journal versiegelte Hardlink-Entfernungen,
+    /// sodass sie künftige Siegel nicht dauerhaft kontaminieren. Gleichzeitig neu
+    /// hinzugekommene Einträge bleiben über `saturating_sub` erhalten.
+    pub(crate) async fn acknowledge_external_hardlinks(
+        &self,
+        count: u32,
+    ) -> Result<(), ErasureError> {
+        if count == 0 {
+            return Ok(());
+        }
+        let this = self.clone();
+        blocking(move || this.acknowledge_external_hardlinks_blocking(count)).await
+    }
+
+    fn acknowledge_external_hardlinks_blocking(&self, count: u32) -> Result<(), ErasureError> {
+        LockScope::with_root(|root| {
+            let mut io = self.io_lock.lock(root);
+            let next = self
+                .hardlinked
+                .load(Ordering::Acquire)
+                .saturating_sub(count);
+            let encoded = {
+                let st = self.state.lock(io.scope_mut());
+                Self::encode(&st.entries, next)?
+            };
+            self.write_list(&encoded)?;
+            self.hardlinked.store(next, Ordering::Release);
+            Ok(())
+        })
+        .map_err(lock_error)?
+    }
+
     fn write_list(&self, encoded: &[u8]) -> Result<(), ErasureError> {
         self.io
             .write_atomic_blocking(&self.list_path, encoded)
@@ -435,7 +467,7 @@ impl PendingDelete {
     /// Ob einer der Pfade noch in der Liste steht, also physisch oder per `sync_dir` nicht
     /// bestätigt entfernt ist.
     #[cfg(test)]
-    pub async fn any_outstanding(&self, paths: &[PathBuf]) -> Result<bool, ErasureError> {
+    pub(crate) async fn any_outstanding(&self, paths: &[PathBuf]) -> Result<bool, ErasureError> {
         Ok(self.count_outstanding(paths).await? > 0)
     }
 
@@ -897,5 +929,31 @@ mod tests {
         assert_eq!(reopened.hardlinked_removals(), 3);
         #[cfg(not(unix))]
         assert_eq!(reopened.hardlinked_removals(), 2);
+    }
+
+    #[cfg_attr(miri, ignore = "requires OS fsync")]
+    #[tokio::test]
+    async fn acknowledge_external_hardlinks_subtrahiert_und_persistiert() {
+        let dir = tempfile::tempdir().unwrap();
+        let erasure_dir = dir.path().join("erasure");
+        let io = crate::io_seam::StoreEnv::system().io;
+
+        {
+            let pdl = PendingDelete::open(io.clone(), &erasure_dir, dir.path().to_path_buf(), 10)
+                .await
+                .unwrap();
+            pdl.record_external_hardlink(3).await.unwrap();
+            assert_eq!(pdl.hardlinked_removals(), 3);
+            // Teilweise Bestätigung (simuliert gleichzeitigen neuen Fund zwischen Lesen und Reset).
+            pdl.acknowledge_external_hardlinks(2).await.unwrap();
+            assert_eq!(pdl.hardlinked_removals(), 1);
+        }
+
+        let reopened = PendingDelete::open(io, &erasure_dir, dir.path().to_path_buf(), 10)
+            .await
+            .unwrap();
+        assert_eq!(reopened.hardlinked_removals(), 1);
+        reopened.acknowledge_external_hardlinks(5).await.unwrap();
+        assert_eq!(reopened.hardlinked_removals(), 0);
     }
 }

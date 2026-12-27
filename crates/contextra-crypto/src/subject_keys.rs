@@ -37,7 +37,6 @@ use contextra_types::{ContextraError, DeploymentProfile};
 use zeroize::Zeroizing;
 
 use crate::crypto::{derive_argon2id_key, KdfParams, KeyManager, SecretString};
-use crate::deletion_proof::{self, DeletionProofInput, DeletionProofV4};
 use crate::error::{CryptoError, Result};
 use crate::kdb::{self, Entry, KeyTable, Role, SlotHead};
 use crate::keys_file::{ensure_not_wiping, read_bounded, KEYS_FILE, WIPE_MARKER};
@@ -1351,46 +1350,6 @@ impl SubjectKeyStore {
         } else {
             Err(CryptoError::IntegrityViolation)
         }
-    }
-
-    fn signing_seed(&self) -> Result<&[u8; 32]> {
-        Ok(self
-            .table
-            .find(|e| e.kind == kdb::KIND_SIGNING_SEED)?
-            .ok_or(CryptoError::IntegrityViolation)?
-            .key)
-    }
-
-    /// Öffentlicher Schlüssel der Löschnachweise. Der Betreiber hält ihn zusammen mit der
-    /// `store_id` außerhalb des Stores fest (`D-216`).
-    ///
-    /// # Errors
-    /// `IntegrityViolation` ohne Seed-Eintrag.
-    pub fn proof_verifying_key(&self) -> Result<[u8; 32]> {
-        Ok(deletion_proof::verifying_key(self.signing_seed()?))
-    }
-
-    /// Unterschreibt einen Löschnachweis dieses Stores.
-    ///
-    /// Nach einem gescheiterten Schreibschritt wird nichts mehr unterschrieben: Welcher
-    /// Schlüsselstand auf dem Medium liegt, klärt erst erneutes Öffnen (`B-316`).
-    ///
-    /// # Errors
-    /// `InvalidInput` bei fremder `store_id`, einer noch nicht erreichten `key_epoch` oder
-    /// unzulässigem Inhalt; `Crypto`, wenn die Registratur gesperrt ist.
-    pub fn sign_deletion_proof(&self, input: DeletionProofInput) -> Result<DeletionProofV4> {
-        self.ensure_writable()?;
-        if input.key_epoch > self.header.epoch_kek_id {
-            return Err(CryptoError::InvalidInput(
-                "Löschnachweis für eine noch nicht erreichte Schlüssel-Epoche".to_string(),
-            ));
-        }
-        if input.store_id != self.ctx.store_id {
-            return Err(CryptoError::InvalidInput(
-                "Löschnachweis für einen fremden Store".to_string(),
-            ));
-        }
-        DeletionProofV4::sign(self.signing_seed()?, input)
     }
 
     /// Vernichtet das Schlüsselmedium ([`Self::wipe_medium`]). Die Schlüssel im Speicher werden mit

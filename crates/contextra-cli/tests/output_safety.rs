@@ -69,7 +69,6 @@ fn ausgabeziel_im_datenverzeichnis_wird_vor_dem_loeschen_abgelehnt() {
     for args in [
         ["erase", &source, "--report", inside],
         ["delete", &source, "--report", inside],
-        ["verify-erased", &source, "--proof-out", inside],
     ] {
         let out = run(&[&args[..], &["--data-dir", store.dir()]].concat());
         assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
@@ -172,69 +171,6 @@ fn bytesuche_ohne_geprueften_inhalt_ist_kein_erfolg() {
         empty.path().to_str().unwrap(),
     ]);
     assert_eq!(out.status.code(), Some(7), "{out:?}");
-}
-
-/// `B-863`: Der Prüfbericht und sein Code bleiben, auch wenn kein Beleg entsteht.
-#[test]
-fn proof_out_ohne_beleg_behaelt_bericht_und_code() {
-    let store = Store::new();
-    let target = tempfile::tempdir().unwrap();
-    let proof = target.path().join("beleg.tlv");
-    let export = || {
-        run(&[
-            "verify-erased",
-            &store.source(),
-            "--proof-out",
-            proof.to_str().unwrap(),
-            "--data-dir",
-            store.dir(),
-            "--json",
-        ])
-    };
-    let evidence = |out: &Output| -> Value {
-        let json: Value = serde_json::from_slice(&out.stdout).unwrap();
-        json["evidence"].clone()
-    };
-
-    let active = export();
-    assert_eq!(active.status.code(), Some(7), "{active:?}");
-    assert_eq!(evidence(&active), "active");
-
-    let out = run(&["erase", &store.source(), "--data-dir", store.dir()]);
-    assert!(out.status.success(), "{out:?}");
-    // Unverschlüsselt gibt es keinen signierten Beleg.
-    let unsigned = export();
-    assert_eq!(unsigned.status.code(), Some(3), "{unsigned:?}");
-    assert_eq!(evidence(&unsigned), "purged");
-    assert!(!proof.exists());
-}
-
-#[test]
-fn verify_proof_liest_fremddateien_begrenzt() {
-    let dir = tempfile::tempdir().unwrap();
-    let big = dir.path().join("gross");
-    std::fs::write(&big, vec![0u8; 70_000]).unwrap();
-    let big = big.to_str().unwrap();
-    let key = "0".repeat(64);
-    let store_id = "0".repeat(32);
-    let out = run(&[
-        "verify-proof",
-        big,
-        "--pubkey",
-        &key,
-        "--store-id",
-        &store_id,
-    ]);
-    assert_eq!(out.status.code(), Some(8), "{out:?}");
-    let out = run(&[
-        "verify-proof",
-        big,
-        "--pubkey",
-        big,
-        "--store-id",
-        &store_id,
-    ]);
-    assert_eq!(out.status.code(), Some(2), "{out:?}");
 }
 
 /// `B-871`: `doctor` und `search` auf einem vertippten Pfad legen keinen Store an und melden

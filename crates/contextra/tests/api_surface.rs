@@ -75,15 +75,7 @@ fn bytesuche_ist_frei_exportiert_und_sagt_keine_loeschung_zu() {
     // Die freie Funktion `verify_erased` bescheinigte `Purged`, sobald eine Bytefolge fehlte,
     // auch für nie vorhandene Ziele. Der Nachweis braucht den Store (`Contextra::verify_erased`).
     let erase = pub_fns(include_str!("../src/erase.rs"));
-    for name in [
-        "scan_bytes",
-        "store_id",
-        "proof_verifying_key",
-        "deletion_proof",
-        "verify_deletion_proof",
-        "drop_collection",
-        "erase_tenant",
-    ] {
+    for name in ["scan_bytes", "store_id", "drop_collection", "erase_tenant"] {
         assert!(
             erase.iter().any(|n| n == name),
             "freie Funktion {name} fehlt in erase.rs"
@@ -93,7 +85,6 @@ fn bytesuche_ist_frei_exportiert_und_sagt_keine_loeschung_zu() {
     let _: fn(&contextra::Contextra) -> [u8; 16] = contextra::store_id;
     // `B-823`: für `mcp`, das über `CollectionHandle` sucht.
     let _: fn(&contextra::Contextra) -> bool = contextra::text_index_incomplete;
-    let _: fn(&[u8], &[u8; 32], &[u8; 16]) -> _ = contextra::verify_deletion_proof;
 }
 
 #[test]

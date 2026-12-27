@@ -1955,13 +1955,12 @@ impl ErasureKernel for StoreErasureKernel {
             let mut sorted_expected = expected_layers.clone();
             sorted_expected.sort_by(|a, b| layer_sort_key(a).cmp(&layer_sort_key(b)));
 
-            let mut witness_leaves: Vec<contextra_crypto::WitnessLeaf> =
-                Vec::with_capacity(sorted_expected.len());
+            let mut witness_leaves: Vec<WitnessLeaf> = Vec::with_capacity(sorted_expected.len());
 
             for layer in &sorted_expected {
                 let (tag, name) = layer_sort_key(layer);
                 if let Some(wit) = witness_by_layer.get(&(tag, name.to_string())) {
-                    witness_leaves.push(contextra_crypto::WitnessLeaf {
+                    witness_leaves.push(WitnessLeaf {
                         layer_tag: tag,
                         technique: encode_scan_technique(wit.technique()),
                         remaining: wit.remaining(),
@@ -1989,7 +1988,7 @@ impl ErasureKernel for StoreErasureKernel {
                 } else {
                     missing_or_disabled = true;
                     all_zero_remaining = false;
-                    witness_leaves.push(contextra_crypto::WitnessLeaf {
+                    witness_leaves.push(WitnessLeaf {
                         layer_tag: tag,
                         technique: encode_scan_technique(
                             &ScanTechnique::NotMeasured(String::new()),
@@ -2025,9 +2024,11 @@ impl ErasureKernel for StoreErasureKernel {
             if hardlinked > 0 {
                 exceptions.push(ErasureException::ExternalHardlink { files: hardlinked });
             }
+            let mut has_overlapping_snapshot = false;
             if let Some(gs) = gated_seq {
                 if let Some(min_snap) = deps.snapshot_registry.min_read_snapshot() {
                     if min_snap <= gs.0 {
+                        has_overlapping_snapshot = true;
                         exceptions.push(ErasureException::OverlappingSnapshotPinned {
                             min_seq: min_snap,
                         });
@@ -2035,12 +2036,18 @@ impl ErasureKernel for StoreErasureKernel {
                 }
             }
 
-            let layers_root = contextra_crypto::compute_witness_merkle_root(&witness_leaves);
+            let layers_root = compute_witness_merkle_root(&witness_leaves);
             let gated = gated_seq.is_some();
             // `D-222` Nr. 12: Ein Auftrag mit aktivem Legal Hold (`holds > 0` oder HoldStore)
             // darf im Siegel niemals `purged = true` erhalten.
+            // Ebenso verhindert ein überlappender Snapshot (`OverlappingSnapshotPinned`) das
+            // Siegel, da ein Leser sonst noch alte Datenstände sieht.
             let has_active_holds = holds > 0 || !active_hold_ids.is_empty();
-            let purged = gated && all_zero_remaining && !missing_or_disabled && !has_active_holds;
+            let purged = gated
+                && all_zero_remaining
+                && !missing_or_disabled
+                && !has_active_holds
+                && !has_overlapping_snapshot;
             // Altstores ohne `INCOMPAT_SEALED_SINCE_GENESIS` melden niemals `crypto_erased = true`.
             let crypto_erased =
                 gated && keys_destroyed && deps.manifest.state().sealed_since_genesis();
@@ -2113,6 +2120,25 @@ impl ErasureKernel for StoreErasureKernel {
                     .install_snapshot(|s, ep| s.with_upserted_job(ep, jg.clone()));
             }
             self.refresh_caches(&ks);
+            drop(ks);
+
+            // Nachdem `Sealed` samt `ExternalHardlink` durabel im Journal steht, werden genau
+            // die in diesem Siegel gemeldeten Hardlink-Entfernungen abgebaut, damit sie nicht
+            // alle künftigen Siegel dauerhaft kontaminieren. Ein gleichzeitiger neuer Befund
+            // bleibt durch `saturating_sub(hardlinked)` erhalten.
+            if guarantee.purged && hardlinked > 0 {
+                if let Err(e) = self
+                    .pending
+                    .acknowledge_external_hardlinks(hardlinked)
+                    .await
+                {
+                    tracing::error!(
+                        acknowledged = hardlinked,
+                        error = %e,
+                        "pending-delete: Konnte gemeldete ExternalHardlink-Zahl nicht zuruecksetzen"
+                    );
+                }
+            }
 
             Ok(SealReceipt {
                 id,
@@ -2151,14 +2177,12 @@ impl ErasureKernel for StoreErasureKernel {
             {
                 return Err(ErasureError::InvalidTransition);
             }
-            // 3. Snapshot-Freigabe: min_read_snapshot > gated_seq oder OverlappingSnapshotPinned
+            // 3. Snapshot-Freigabe: Solange ein überlappender Snapshot offen ist
+            //    (`min_read_snapshot <= gated_seq`), darf der Auftrag weder versiegelt noch
+            //    abgeschlossen werden (`D-224`).
             if let Some(gs) = job.gated_seq {
                 if let Some(min_snap) = deps.snapshot_registry.min_read_snapshot() {
-                    let has_pinned_exc = job
-                        .exceptions
-                        .iter()
-                        .any(|e| matches!(e, ErasureException::OverlappingSnapshotPinned { .. }));
-                    if min_snap <= gs.0 && !has_pinned_exc {
+                    if min_snap <= gs.0 {
                         return Err(ErasureError::InvalidTransition);
                     }
                 }
@@ -2355,6 +2379,33 @@ impl ErasureKernel for StoreErasureKernel {
             Arc::new(KernelStoreScanner::new(WitnessLayer::TextSegments, deps)),
         ]
     }
+}
+
+const WITNESS_ROOT_DOMAIN: &[u8; 19] = b"CTX-WITNESS-ROOT-V4";
+
+/// Einzelner Schicht-Zeuge zur Berechnung der `witness_root` im Löschsiegel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct WitnessLeaf {
+    layer_tag: u8,
+    technique: u8,
+    remaining: u64,
+    digest: [u8; 32],
+}
+
+/// Berechnet die kanonische Wurzel über alle Schicht-Zeugen (`BLAKE3`, kanonisch sortiert).
+fn compute_witness_merkle_root(leaves: &[WitnessLeaf]) -> [u8; 32] {
+    let mut sorted = leaves.to_vec();
+    sorted.sort_unstable();
+    let count = u32::try_from(sorted.len()).unwrap_or(u32::MAX);
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(WITNESS_ROOT_DOMAIN);
+    hasher.update(&count.to_le_bytes());
+    for leaf in &sorted {
+        hasher.update(&[leaf.layer_tag, leaf.technique]);
+        hasher.update(&leaf.remaining.to_le_bytes());
+        hasher.update(&leaf.digest);
+    }
+    *hasher.finalize().as_bytes()
 }
 
 /// Beendeter Auftrag, dessen Plan noch im Journal steht ([`StoreErasureKernel::completed_plans`]).
@@ -3129,6 +3180,172 @@ mod unfinished_tests {
         let receipt_unheld = kernel.seal(id, &witnesses).await.unwrap();
         assert!(receipt_unheld.guarantee.purged);
         assert_eq!(kernel.status(id).unwrap().state, ErasureState::Sealed);
+
+        drop(kernel);
+        storage.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn seal_mit_ueberlappendem_snapshot_ergibt_kein_purged() {
+        use super::{StoreErasureConfig, StoreErasureKernel};
+        use contextra_ports::erasure::ErasureKernel;
+        use contextra_ports::scanner::ScanTechnique;
+        use contextra_types::{ErasureException, RequestContext, TxId};
+
+        let dir_store = tempfile::tempdir().unwrap();
+        let dir_kernel = tempfile::tempdir().unwrap();
+        let storage = LsmStorage::open(LsmConfig {
+            path: dir_store.path().to_path_buf(),
+            ..LsmConfig::default()
+        })
+        .await
+        .unwrap();
+        let deps = storage.store_deps_for_test();
+        let snap_registry = Arc::clone(&deps.snapshot_registry);
+        let clock: Arc<dyn contextra_ports::Clock> =
+            Arc::new(contextra_ports::clock::SystemClock::new());
+        let clock_lock = Arc::new(parking_lot::RwLock::new(Arc::clone(&clock)));
+        let health = Arc::new(crate::lsm::health::HealthState::default());
+
+        let (kernel, report, _) = StoreErasureKernel::open_early(
+            StoreErasureConfig::for_data_dir(dir_kernel.path()),
+            dir_store.path().to_path_buf(),
+            deps.io.clone(),
+            health,
+            clock_lock,
+        )
+        .await
+        .unwrap();
+        assert!(!report.fail_closed);
+        kernel.attach_deps(deps);
+
+        let (req, plan) = auftrag();
+        let id = req.id;
+        kernel.accept(&req, &plan).await.unwrap();
+        let gate = kernel.publish_gate(id).await.unwrap();
+        kernel.begin_purge(id).await.unwrap();
+
+        let guard = snap_registry.register(gate.gated_seq.0);
+
+        let ctx = RequestContext::new(TenantId::SYSTEM, TxId(1));
+        let mut witnesses = Vec::new();
+        for scanner in kernel.store_scanners() {
+            witnesses.push(
+                scanner
+                    .scan(&ctx, &plan, ScanTechnique::Structural, clock.as_ref())
+                    .unwrap(),
+            );
+        }
+        assert!(witnesses.iter().all(|w| w.remaining() == 0));
+
+        let receipt = kernel.seal(id, &witnesses).await.unwrap();
+        assert!(receipt.guarantee.gated);
+        assert!(
+            !receipt.guarantee.purged,
+            "mit überlappendem Snapshot darf seal niemals purged=true vergeben"
+        );
+        assert!(
+            receipt
+                .exceptions
+                .iter()
+                .any(|e| matches!(e, ErasureException::OverlappingSnapshotPinned { .. })),
+            "OverlappingSnapshotPinned-Ausnahme fehlt: {:?}",
+            receipt.exceptions
+        );
+        assert_eq!(kernel.status(id).unwrap().state, ErasureState::Verifying);
+
+        // Gegenprobe: Nach Freigabe des Snapshots siegelt derselbe Zeugenstand mit purged=true.
+        drop(guard);
+        let receipt_unpinned = kernel.seal(id, &witnesses).await.unwrap();
+        assert!(receipt_unpinned.guarantee.purged);
+        assert_eq!(kernel.status(id).unwrap().state, ErasureState::Sealed);
+
+        drop(kernel);
+        storage.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn seal_kontaminiert_folgende_siegel_nicht_durch_hardlinked() {
+        use super::{StoreErasureConfig, StoreErasureKernel};
+        use contextra_ports::erasure::ErasureKernel;
+        use contextra_ports::scanner::ScanTechnique;
+        use contextra_types::{ErasureException, RequestContext, TxId};
+
+        let dir_store = tempfile::tempdir().unwrap();
+        let dir_kernel = tempfile::tempdir().unwrap();
+        let storage = LsmStorage::open(LsmConfig {
+            path: dir_store.path().to_path_buf(),
+            ..LsmConfig::default()
+        })
+        .await
+        .unwrap();
+        let deps = storage.store_deps_for_test();
+        let clock: Arc<dyn contextra_ports::Clock> =
+            Arc::new(contextra_ports::clock::SystemClock::new());
+        let clock_lock = Arc::new(parking_lot::RwLock::new(Arc::clone(&clock)));
+        let health = Arc::new(crate::lsm::health::HealthState::default());
+
+        let (kernel, report, _) = StoreErasureKernel::open_early(
+            StoreErasureConfig::for_data_dir(dir_kernel.path()),
+            dir_store.path().to_path_buf(),
+            deps.io.clone(),
+            health,
+            clock_lock,
+        )
+        .await
+        .unwrap();
+        assert!(!report.fail_closed);
+        kernel.attach_deps(deps);
+
+        // 1. Auftrag mit einem zuvor entfernten Hardlink: Ausnahme muss im Siegel stehen.
+        kernel.pending.record_external_hardlink(1).await.unwrap();
+        let (req1, plan1) = auftrag();
+        let id1 = req1.id;
+        kernel.accept(&req1, &plan1).await.unwrap();
+        kernel.publish_gate(id1).await.unwrap();
+        kernel.begin_purge(id1).await.unwrap();
+        let ctx = RequestContext::new(TenantId::SYSTEM, TxId(1));
+        let witnesses1: Vec<_> = kernel
+            .store_scanners()
+            .into_iter()
+            .map(|s| {
+                s.scan(&ctx, &plan1, ScanTechnique::Structural, clock.as_ref())
+                    .unwrap()
+            })
+            .collect();
+        let receipt1 = kernel.seal(id1, &witnesses1).await.unwrap();
+        assert!(receipt1.guarantee.purged);
+        assert!(receipt1
+            .exceptions
+            .iter()
+            .any(|e| matches!(e, ErasureException::ExternalHardlink { files: 1 })));
+        assert_eq!(kernel.pending.hardlinked_removals(), 0);
+
+        // 2. Nächster Auftrag ohne neuen Hardlink darf die alte Ausnahme nicht erben.
+        let (mut req2, plan2) = auftrag();
+        req2.id = ErasureId([0x43; 16]);
+        let id2 = req2.id;
+        kernel.accept(&req2, &plan2).await.unwrap();
+        kernel.publish_gate(id2).await.unwrap();
+        kernel.begin_purge(id2).await.unwrap();
+        let witnesses2: Vec<_> = kernel
+            .store_scanners()
+            .into_iter()
+            .map(|s| {
+                s.scan(&ctx, &plan2, ScanTechnique::Structural, clock.as_ref())
+                    .unwrap()
+            })
+            .collect();
+        let receipt2 = kernel.seal(id2, &witnesses2).await.unwrap();
+        assert!(receipt2.guarantee.purged);
+        assert!(
+            !receipt2
+                .exceptions
+                .iter()
+                .any(|e| matches!(e, ErasureException::ExternalHardlink { .. })),
+            "alter Hardlink-Befund darf Folgesiegel nicht kontaminieren: {:?}",
+            receipt2.exceptions
+        );
 
         drop(kernel);
         storage.close().await.unwrap();

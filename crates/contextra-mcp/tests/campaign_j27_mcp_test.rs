@@ -107,12 +107,6 @@ fn test_h9_mcp_tool_registry_and_sandbox_classification() {
     assert!(sandbox
         .validate_tool_call("contextra_create_collection", &json!({"collection": "c"}))
         .is_err());
-    assert!(sandbox
-        .validate_tool_call(
-            "contextra_drop_collection",
-            &json!({"collection": "c", "confirm": true})
-        )
-        .is_err());
 
     // Unknown tools are strictly rejected
     assert!(sandbox

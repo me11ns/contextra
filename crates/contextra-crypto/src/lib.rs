@@ -19,7 +19,6 @@
 //!    HKDF-SHA256 für dateispezifische Teilschlüssel.
 //! 3. **`install.key`:** [`InstallKey`] für Packer-Marker.
 //! 4. **Schlüsselregistratur:** [`SubjectKeyStore`] mit `keys.hdr` v2 und `keys/subjects*.kdb`.
-//! 5. **Löschnachweis:** [`DeletionProofV4`], Ed25519 über kanonisches TLV.
 //!
 //! ## Invarianten
 //! - `#![forbid(unsafe_code)]`: Es gibt ausnahmslos keinen Unsafe-Code in dieser Crate.
@@ -30,7 +29,6 @@
 
 pub mod aead;
 pub mod crypto;
-mod deletion_proof;
 pub mod error;
 pub mod install;
 mod kdb;
@@ -45,11 +43,6 @@ mod zufall;
 pub use aead::{Aad, Domain, MAX_SEALS_PER_KEY};
 pub use contextra_sys::vault::VaultLockStatus;
 pub use crypto::{hkdf_expand, KdfParams, KeyManager, KeysHeader, SecretString};
-pub use deletion_proof::{
-    compute_witness_merkle_root, DeletionProofInput, DeletionProofV4, ProofException, WitnessLeaf,
-    DELETION_PROOF_VERSION, GUARANTEE_CRYPTO_ERASED, GUARANTEE_GATED, GUARANTEE_HW_ROOT_BACKED,
-    GUARANTEE_PURGED, GUARANTEE_RESTRICTED_LEGAL_HOLD,
-};
 pub use error::{CryptoError, Result};
 pub use install::InstallKey;
 pub use keys_v2::RecoverySecret;

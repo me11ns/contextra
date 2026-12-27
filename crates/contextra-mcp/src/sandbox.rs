@@ -35,7 +35,7 @@ pub struct ToolDefinition {
 /// | `contextra_upsert` | `DatabaseWrite` | Insert/update document idempotently by key |
 /// | `contextra_delete` | `DatabaseWrite` | Delete document |
 /// | `contextra_create_collection` | `DatabaseWrite` | Create collection |
-/// | `contextra_drop_collection` | `DatabaseWrite` | Delete entire collection |
+/// | `contextra_drop_collection` | `DatabaseErase` | Delete entire collection |
 /// | `contextra_erase` | `DatabaseErase` | Permanently erase a scope |
 /// | `contextra_purge` | `DatabaseErase` | Physically purge all retired data and expired receipts |
 /// | `contextra_erase_status` | `DatabaseRead` | Read erase progress |
@@ -151,7 +151,8 @@ pub const TOOL_REGISTRY: &[ToolDefinition] = &[
     },
     ToolDefinition {
         name: "contextra_drop_collection",
-        category: ToolCategory::DatabaseWrite,
+        // Physisches Löschen einer Collection erfordert explizite Löschfreigabe (D-224).
+        category: ToolCategory::DatabaseErase,
         description: "Permanently delete an entire collection (except 'default'). Requires confirm=true. When derived='keep', confirm_keep_derived=true is required (Art. 17 GDPR, B-765).",
         input_schema: || json!({
             "type": "object",

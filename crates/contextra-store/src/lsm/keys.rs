@@ -293,52 +293,6 @@ pub(super) async fn revoke_hold_key_if_present(
 }
 
 impl LsmStorage {
-    /// Öffentlicher Ed25519-Prüfschlüssel dieses Stores für [`contextra_crypto::DeletionProofV4`].
-    ///
-    /// # Errors
-    /// `CapabilityUnsupported` ohne Schlüsselregistratur (`keys.hdr` v2); `Storage`/`Crypto` bei
-    /// geschlossenem Store oder beschädigtem Schlüsselbestand.
-    pub async fn proof_verifying_key(&self) -> Result<[u8; 32]> {
-        self.ensure_open()?;
-        let registry = self.key_registry.as_ref().ok_or_else(|| {
-            ContextraError::capability_unsupported(
-                "deletion_proof_v4",
-                "Store ohne Schlüsselregistratur (unverschlüsselt oder keys.hdr v1)",
-            )
-        })?;
-        let store = registry.store();
-        blocking(move || {
-            let guard = store.lock();
-            Ok(guard.proof_verifying_key()?)
-        })
-        .await
-    }
-
-    /// Unterschreibt einen Löschnachweis [`contextra_crypto::DeletionProofV4`] mit dem
-    /// Store-Nachweisschlüssel auf dem Blocking-Pool (`B-573`, `L-7`).
-    ///
-    /// # Errors
-    /// `CapabilityUnsupported` ohne Schlüsselregistratur (`keys.hdr` v2); `InvalidInput` bei
-    /// fremder `store_id` oder unzulässigen Flags; `Storage`/`Crypto` bei Schlüssel- oder
-    /// Zustandsfehlern.
-    pub async fn sign_deletion_proof(
-        &self,
-        input: contextra_crypto::DeletionProofInput,
-    ) -> Result<contextra_crypto::DeletionProofV4> {
-        self.ensure_open()?;
-        let registry = self.key_registry.as_ref().ok_or_else(|| {
-            ContextraError::capability_unsupported(
-                "deletion_proof_v4",
-                "Store ohne Schlüsselregistratur (unverschlüsselt oder keys.hdr v1)",
-            )
-        })?;
-        let store = registry.store();
-        blocking(move || {
-            let guard = store.lock();
-            Ok(guard.sign_deletion_proof(input)?)
-        })
-        .await
-    }
     /// Wechselt die Passphrase eines verschlüsselten Stores. Nutzdaten bleiben unberührt.
     ///
     /// Mit Registratur wechseln Salt und Epoch-KEK; die Epoche steht danach im `MANIFEST` und

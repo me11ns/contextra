@@ -56,28 +56,6 @@ fn run_cli(data: &Path, args: &[OsString]) -> Res<Output> {
         .map_err(|e| format!("CLI-Start fehlgeschlagen ({args:?}): {e}"))
 }
 
-/// Führt das Release-Binary ohne `--data-dir` und ohne geerbte `CONTEXTRA_*`-Variablen aus
-/// (z. B. für Offline-`verify-proof`).
-fn run_cli_standalone(args: &[OsString]) -> Res<Output> {
-    let mut cmd = Command::new(contextra_bin()?);
-    for key in [
-        "CONTEXTRA_EMBEDDING_PROVIDER",
-        "EMBEDDING_PROVIDER",
-        "CONTEXTRA_EMBEDDING_BASE_URL",
-        "CONTEXTRA_LLM_PROVIDER",
-        "LLM_PROVIDER",
-        "CONTEXTRA_MCP_ALLOW_WRITE",
-        "CONTEXTRA_PROFILE",
-        "CONTEXTRA_KEY_FILE",
-        "CONTEXTRA_PASSPHRASE",
-    ] {
-        cmd.env_remove(key);
-    }
-    cmd.args(args)
-        .output()
-        .map_err(|e| format!("CLI-Start fehlgeschlagen ({args:?}): {e}"))
-}
-
 fn parse_json(label: &str, bytes: &[u8]) -> Res<Value> {
     let text = String::from_utf8_lossy(bytes);
     serde_json::from_str(&text).map_err(|e| format!("{label}: kein gültiges JSON ({e}): {text}"))
@@ -1597,141 +1575,7 @@ fn t09_regulated_profile_und_doctor_exit_7() -> Res {
     )
 }
 
-// --- T-10: Signierter DeletionProofV4 & Offline-`verify-proof` (Exit 0 & Exit 8) --------
-
-fn read_doctor_proof_identity(data: &Path, key_file: &Path) -> Res<(String, String)> {
-    let out = run_cli(data, &keyed(key_file, &["doctor", "--json"]))?;
-    expect_exit(&out, 0, "doctor --json für store_id & proof_verifying_key")?;
-    let json = parse_json("doctor --json", &out.stdout)?;
-    let store_id = json
-        .get("store_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("doctor --json liefert kein Feld `store_id`: {json}"))?
-        .to_string();
-    let pubkey = json
-        .get("proof_verifying_key")
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("doctor --json liefert kein Feld `proof_verifying_key`: {json}"))?
-        .to_string();
-    ensure(
-        store_id.len() == 32 && store_id.bytes().all(|b| b.is_ascii_hexdigit()),
-        format!("store_id ist kein 32-Zeichen-Hex-String: {store_id:?}"),
-    )?;
-    ensure(
-        pubkey.len() == 64 && pubkey.bytes().all(|b| b.is_ascii_hexdigit()),
-        format!("proof_verifying_key ist kein 64-Zeichen-Hex-String: {pubkey:?}"),
-    )?;
-    Ok((store_id, pubkey))
-}
-
-fn verify_proof_exit(proof: &Path, pubkey: &str, store_id: &str) -> Res<Output> {
-    run_cli_standalone(&[
-        "verify-proof".into(),
-        proof.as_os_str().to_os_string(),
-        "--pubkey".into(),
-        pubkey.into(),
-        "--store-id".into(),
-        store_id.into(),
-    ])
-}
-
-#[test]
-fn t10_deletion_proof_v4_verify_proof_exit_0_und_exit_8() -> Res {
-    const CANARY: &str = "kqzt10proofv4vwx";
-
-    let keys = tmp()?;
-    let key_a = write_key_file(keys.path(), "key-a", KEY_SECRET_A)?;
-    let key_b = write_key_file(keys.path(), "key-b", KEY_SECRET_B)?;
-
-    // Store A: Ingest -> Erase (Purged) -> doctor --json -> verify-erased --proof-out.
-    let data_a = tmp()?;
-    let docs_a = tmp()?;
-    let root_a = io(docs_a.path(), std::fs::canonicalize(docs_a.path()))?;
-    let target_a = root_a.join("beleg-ziel.md");
-    io(
-        &target_a,
-        std::fs::write(&target_a, format!("Kryptografisch belegt {CANARY}.\n")),
-    )?;
-    let root_a_str = path_str(&root_a)?;
-    let src_a = path_str(&target_a)?;
-
-    let ing_a = run_cli(data_a.path(), &keyed(&key_a, &["ingest", &root_a_str]))?;
-    expect_exit(&ing_a, 0, "T-10 ingest Store A")?;
-
-    let erase_a = run_cli(
-        data_a.path(),
-        &keyed(&key_a, &["erase", &src_a, "--stage", "purged", "--json"]),
-    )?;
-    expect_exit(&erase_a, 0, "T-10 erase --stage purged Store A")?;
-
-    let (store_id_a, pubkey_a) = read_doctor_proof_identity(data_a.path(), &key_a)?;
-
-    let proof_dir = tmp()?;
-    let proof_path = proof_dir.path().join("beleg.bin");
-    let proof_str = path_str(&proof_path)?;
-    let verify_out = run_cli(
-        data_a.path(),
-        &keyed(
-            &key_a,
-            &["verify-erased", &src_a, "--proof-out", &proof_str, "--json"],
-        ),
-    )?;
-    expect_exit(&verify_out, 0, "T-10 verify-erased --proof-out")?;
-    let verify_json = parse_json("T-10 verify-erased", &verify_out.stdout)?;
-    ensure(
-        verify_json.get("evidence").and_then(Value::as_str) == Some("purged")
-            && verify_json.get("basis").and_then(Value::as_str) == Some("seal"),
-        format!("T-10 verify-erased meldet nicht purged+seal: {verify_json}"),
-    )?;
-
-    let proof_bytes = io(&proof_path, std::fs::read(&proof_path))?;
-    ensure(
-        proof_bytes.len() >= 271,
-        format!(
-            "T-10 Positivkontrolle: DeletionProofV4 zu kurz ({} Bytes, erwartet >= 271)",
-            proof_bytes.len()
-        ),
-    )?;
-
-    // 1. Gültiger Beleg -> Exit 0.
-    let ok = verify_proof_exit(&proof_path, &pubkey_a, &store_id_a)?;
-    expect_exit(&ok, 0, "T-10 verify-proof gültiger Beleg")?;
-
-    // 2. 1-Bit-Flip im Beleg (Mitte und Signatur-Ende) -> Exit 8.
-    for (label, idx) in [
-        ("Mitte", proof_bytes.len() / 2),
-        ("Ende", proof_bytes.len().saturating_sub(1)),
-    ] {
-        let mut flipped = proof_bytes.clone();
-        if let Some(byte) = flipped.get_mut(idx) {
-            *byte ^= 0x01;
-        }
-        let flipped_path = proof_dir.path().join(format!("beleg-flip-{label}.bin"));
-        io(&flipped_path, std::fs::write(&flipped_path, &flipped))?;
-        let res = verify_proof_exit(&flipped_path, &pubkey_a, &store_id_a)?;
-        expect_exit(&res, 8, &format!("T-10 verify-proof 1-Bit-Flip ({label})"))?;
-    }
-
-    // Store B liefert einen kryptografisch gültigen fremden Ed25519-Pubkey und eine fremde store_id.
-    let data_b = tmp()?;
-    let ing_b = run_cli(data_b.path(), &keyed(&key_b, &["ingest", &root_a_str]))?;
-    expect_exit(&ing_b, 0, "T-10 ingest Store B")?;
-    let (store_id_b, pubkey_b) = read_doctor_proof_identity(data_b.path(), &key_b)?;
-    ensure(
-        pubkey_a != pubkey_b && store_id_a != store_id_b,
-        "T-10 Positivkontrolle: Store A und Store B müssen verschiedene Schlüssel/store_ids haben",
-    )?;
-
-    // 3. Fremder Pubkey -> Exit 8.
-    let wrong_key = verify_proof_exit(&proof_path, &pubkey_b, &store_id_a)?;
-    expect_exit(&wrong_key, 8, "T-10 verify-proof fremder Pubkey")?;
-
-    // 4. Falsche store_id -> Exit 8.
-    let wrong_store = verify_proof_exit(&proof_path, &pubkey_a, &store_id_b)?;
-    expect_exit(&wrong_store, 8, "T-10 verify-proof falsche store_id")
-}
-
-// --- T-12: Exit-Code-Matrix (0, 2, 3, 7, 8, 10) & Linux-VmLck-Härtung -------------------
+// --- T-12: Exit-Code-Matrix (0, 2, 3, 7, 10) & Linux-VmLck-Härtung ----------------------
 
 #[cfg(target_os = "linux")]
 fn parse_u64_opt(s: &str) -> Option<u64> {
@@ -1938,20 +1782,13 @@ fn t12_exit_code_matrix_und_vmlck_haertung() -> Res {
     let exit_7_wal = run_cli(data.path(), &["doctor".into()])?;
     expect_exit(&exit_7_wal, 7, "T-12 Matrix Exit 7 (beschädigtes WAL)")?;
 
-    // Verschlüsselter Store für Exit 8 (`verify-proof`), Exit 10 (Policy) und Linux `VmLck`.
+    // Verschlüsselter Store für Exit 10 (Policy) und Linux `VmLck`.
     let keys = tmp()?;
     let valid_key = write_key_file(keys.path(), "key-valid", KEY_SECRET_A)?;
     let enc_data = tmp()?;
     let root_str = path_str(&root)?;
     let ing_enc = run_cli(enc_data.path(), &keyed(&valid_key, &["ingest", &root_str]))?;
     expect_exit(&ing_enc, 0, "T-12 verschlüsselter Store ingest")?;
-
-    // Exit 8: ungültiger Löschnachweis an `verify-proof`.
-    let (store_id, pubkey) = read_doctor_proof_identity(enc_data.path(), &valid_key)?;
-    let bogus_proof = keys.path().join("ungueltiger-beleg.bin");
-    io(&bogus_proof, std::fs::write(&bogus_proof, [0x42u8; 271]))?;
-    let exit_8 = verify_proof_exit(&bogus_proof, &pubkey, &store_id)?;
-    expect_exit(&exit_8, 8, "T-12 Matrix Exit 8 (verify-proof ungültig)")?;
 
     // Exit 10: PolicyViolation (zu offene Rechte 0o644 auf `--key-file` und Key im `data_dir`).
     #[cfg(unix)]

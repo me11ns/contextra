@@ -11,9 +11,10 @@
 #     -o target/mutants-g1
 #
 # G2 (Loeschung/Krypto): Schluesselverwaltung (KeyManager, Unterschluessel je Datei)
-# und WAL-Verschluesselung. Die frueheren Module kv_shredding.rs, kdf.rs,
-# deletion_proof.rs und ed25519_proof.rs existieren in contextra-crypto nicht mehr;
-# der Loeschbeweis liegt bei der Loeschkette (G4, contextra-store/src/erasure).
+# und WAL-Verschluesselung. Die frueheren Module kv_shredding.rs, kdf.rs und
+# ed25519_proof.rs existieren in contextra-crypto nicht mehr; die Eigennachweis-
+# Infrastruktur (DeletionProofV4) wurde entfernt, der Loeschbeleg liegt bei der
+# Loeschkette (G4, contextra-store/src/erasure).
 #   cargo mutants --config mutants-guarantees.toml -p contextra-crypto \
 #     -f "crates/contextra-crypto/src/crypto.rs" \
 #     -o target/mutants-g2

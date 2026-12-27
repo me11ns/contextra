@@ -4,7 +4,7 @@
 //! `close().await` auf, bevor ein Ergebnis gemeldet wird.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use contextra::builder::DeploymentProfile;
@@ -16,12 +16,12 @@ use contextra::{
 use contextra_mcp::key_source;
 
 use crate::config;
-use crate::error::{exit_code, exit_code_for, CliError, EXIT_POLICY, EXIT_PROOF_INVALID};
+use crate::error::{exit_code, exit_code_for, CliError, EXIT_POLICY};
 use crate::output;
 use crate::{
     DeleteArgs, DoctorArgs, DropCollectionArgs, EmbedderArgs, EraseArgs, EraseStageArg,
     EraseTenantArgs, IngestArgs, PurgeArgs, ReembedArgs, SearchArgs, VerifyErasedArgs,
-    VerifyProofArgs, VerifyTarget, WalInspectArgs, WalRepairArgs,
+    VerifyTarget, WalInspectArgs, WalRepairArgs,
 };
 
 async fn open_db(
@@ -503,6 +503,9 @@ pub async fn erase_tenant(
         ..SourceEraseOptions::default()
     };
     let result = contextra::erase_tenant(&db, options).await;
+    if result.is_ok() {
+        enforce_deadline(&db, profile).await;
+    }
     let (report, close_err) = finish_db_preserving(db, result).await?;
     let code = erase_exit(
         report.occurrences > 0 || external_copy(&report.exceptions),
@@ -592,9 +595,9 @@ fn require_data_dir(data_dir: &Path) -> Result<(), CliError> {
 }
 
 /// Führt `contextra verify-erased` aus. Exit-Code für eine Quelle: `0` nur mit Löschbeleg ohne
-/// Kopie unter zweitem Dateinamen, `10` wenn der Beleg eine Sperre (`LegalHold`) nennt, `3` wenn
-/// nichts über sie bekannt ist, sonst `7`. Für `--bytes`: `0` nur, wenn Dateien lesbar geprüft
-/// wurden und nichts fanden, sonst `7`. `--proof-out` schreibt nur bei belegter Löschung.
+/// Kopie unter zweitem Dateinamen, `10` bei Sperre (`Restricted` oder `LegalHold` im Beleg),
+/// `3` wenn nichts über sie bekannt ist, sonst `7`. Für `--bytes`: `0` nur, wenn Dateien lesbar
+/// geprüft wurden und nichts fanden, sonst `7`.
 ///
 /// # Errors
 /// `NotFound` ohne Datenverzeichnis, `InvalidInput` bei leerem Ziel, sonst I/O- und Store-Fehler.
@@ -630,188 +633,32 @@ pub async fn verify_erased(
         .as_deref()
         .map(collection_name)
         .transpose()?;
-    if let Some(path) = &args.proof_out {
-        check_output_path("--proof-out", path, data_dir, env)?;
-    }
     let db = open_db(data_dir, None, profile, env).await?;
-    let want_proof = args.proof_out.is_some();
-    let result = async {
-        let report = db.verify_erased(collection.as_ref(), &source).await?;
-        let mut proofs = Vec::new();
-        if want_proof {
-            let cols = match &collection {
-                Some(name) => vec![name.clone()],
-                None => db.collections().await?,
-            };
-            for name in cols {
-                proofs.extend(contextra::deletion_proof(&db, &name, &source).await?);
-            }
-        }
-        Ok::<_, ContextraError>((report, proofs))
-    }
-    .await;
-    let ((report, proofs), close_err) = finish_db_preserving(db, result).await?;
+    let result = db.verify_erased(collection.as_ref(), &source).await;
+    let (report, close_err) = finish_db_preserving(db, result).await?;
     let out = output::format_verify_erased(&report, args.json)?;
     let exceptions = report.exceptions.as_deref().unwrap_or_default();
     let external = !report.hardlinked_files.is_empty() || external_copy(exceptions);
-    let purged = matches!(report.evidence, ErasureEvidence::Purged { .. });
-    let code = match report.evidence {
+    let code = verify_erased_exit(&report.evidence, external, exceptions);
+    apply_close_error(out, code, close_err)
+}
+
+/// Exit-Code für `verify-erased` auf einer Quelle: `0` nur bei belegter Löschung ohne Kopie
+/// unter zweitem Dateinamen und ohne Sperre, `10` (`EXIT_POLICY`) bei `Restricted` oder
+/// `LegalHold`, `3` (`NotFound`) bei `Unknown`, sonst `7` (`EXIT_FINDING`).
+fn verify_erased_exit(
+    evidence: &ErasureEvidence,
+    external: bool,
+    exceptions: &[ErasureException],
+) -> u8 {
+    match evidence {
         ErasureEvidence::Purged { .. } if external => EXIT_FINDING,
         ErasureEvidence::Purged { .. } if legal_hold(exceptions) => EXIT_POLICY,
         ErasureEvidence::Purged { .. } => 0,
+        ErasureEvidence::Restricted => EXIT_POLICY,
         ErasureEvidence::Unknown => exit_code(contextra::ErrorClass::NotFound),
         _ => EXIT_FINDING,
-    };
-    let written = match &args.proof_out {
-        Some(path) => export_proof(path, purged, &proofs),
-        None => Ok(()),
-    };
-    settle(out, code, close_err, written)
-}
-
-/// Schreibt den Beleg nur, wenn die Quelle jetzt belegt gelöscht ist: Ein Beleg aus einer
-/// früheren Löschung sagt nichts über den heutigen Bestand.
-fn export_proof(path: &Path, purged: bool, proofs: &[Vec<u8>]) -> Result<(), CliError> {
-    if !purged {
-        return Err(CliError::finding(
-            EXIT_FINDING,
-            "Kein Löschnachweis exportiert: Die Quelle ist nicht belegt gelöscht".into(),
-            "Erst erase --stage purged ausführen".into(),
-        ));
     }
-    match proofs {
-        [] => Err(CliError::from_contextra(&ContextraError::NotFound(
-            "Kein signierter Löschnachweis (DeletionProofV4) für diese Quelle vorhanden".into(),
-        ))),
-        [proof] => write_output("Löschnachweis", path, proof),
-        _ => Err(CliError::input(
-            format!(
-                "Löschnachweise in {} Collections; keiner steht für alle",
-                proofs.len()
-            ),
-            "Mit --collection je Collection einen Beleg exportieren".into(),
-        )),
-    }
-}
-
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn decode_hex_fixed<const N: usize>(raw: &str) -> Option<[u8; N]> {
-    let bytes = raw.as_bytes();
-    if bytes.len() != N * 2 {
-        return None;
-    }
-    let mut out = [0u8; N];
-    for (dst, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
-        let &[hi, lo] = pair.first_chunk::<2>()?;
-        let hi = hex_nibble(hi)?;
-        let lo = hex_nibble(lo)?;
-        *dst = (hi << 4) | lo;
-    }
-    Some(out)
-}
-
-/// Größter `DeletionProofV4`: 271 Bytes plus 1 872 Ausnahmen (`D-216`).
-const MAX_PROOF_FILE_BYTES: u64 = 64 * 1024;
-/// 64 Hex-Zeichen samt Zeilenende mit Reserve.
-const MAX_PUBKEY_FILE_BYTES: u64 = 1024;
-
-/// Liest höchstens `max` Bytes; `None`, wenn die Datei größer ist.
-fn read_bounded(path: &Path, max: u64) -> std::io::Result<Option<Vec<u8>>> {
-    let mut content = Vec::new();
-    std::fs::File::open(path)?
-        .take(max.saturating_add(1))
-        .read_to_end(&mut content)?;
-    let fits = u64::try_from(content.len()).is_ok_and(|len| len <= max);
-    Ok(fits.then_some(content))
-}
-
-fn load_pubkey(spec: &str) -> Result<[u8; 32], CliError> {
-    let trimmed = spec.trim();
-    if let Some(key) = decode_hex_fixed::<32>(trimmed) {
-        return Ok(key);
-    }
-    let raw = read_bounded(Path::new(spec), MAX_PUBKEY_FILE_BYTES).map_err(|e| {
-        CliError::input(
-            format!("Prüfschlüssel weder gültiger 64-Hex-Wert noch lesbare Datei ({spec}): {e}"),
-            "64 Hex-Zeichen oder Pfad zu einer Datei mit 32 Rohbytes bzw. 64 Hex-Zeichen angeben"
-                .into(),
-        )
-    })?;
-    let raw = raw.ok_or_else(|| {
-        CliError::input(
-            format!("Prüfschlüsseldatei ({spec}) ist zu groß"),
-            "Öffentlichen Ed25519-Prüfschlüssel aus `contextra doctor --json` verwenden".into(),
-        )
-    })?;
-    if raw.len() == 32 {
-        if let Ok(key) = <[u8; 32]>::try_from(raw.as_slice()) {
-            return Ok(key);
-        }
-    }
-    if let Ok(text) = std::str::from_utf8(&raw) {
-        if let Some(key) = decode_hex_fixed::<32>(text.trim()) {
-            return Ok(key);
-        }
-    }
-    Err(CliError::input(
-        format!(
-            "Prüfschlüsseldatei ({spec}) hat weder 32 Rohbytes noch 64 Hex-Zeichen ({} Bytes)",
-            raw.len()
-        ),
-        "Öffentlichen Ed25519-Prüfschlüssel aus `contextra doctor --json` verwenden".into(),
-    ))
-}
-
-/// Führt `contextra verify-proof` offline ohne Datenbank aus (`B-851`, `SPEC §9.3`, `D-230`).
-///
-/// # Errors
-/// Exit `2` bei ungültigen Argumenten (`--pubkey`/`--store-id`), Exit `3` bei fehlender
-/// Beleg-Datei, Exit `8` (`EXIT_PROOF_INVALID`) bei Manipulation, falschem Schlüssel, falscher
-/// `store_id`, ungültigem TLV-Format oder unbekanntem Algorithmus.
-pub fn verify_proof(args: &VerifyProofArgs) -> Result<String, CliError> {
-    let pubkey = load_pubkey(&args.pubkey)?;
-    let store_id = decode_hex_fixed::<16>(args.store_id.trim()).ok_or_else(|| {
-        CliError::input(
-            format!(
-                "Ungültige --store-id (erwartet 32 Hex-Zeichen): {}",
-                args.store_id
-            ),
-            "Store-ID aus `contextra doctor --json` als 32 Hex-Zeichen übergeben".into(),
-        )
-    })?;
-    let bytes = read_bounded(&args.proof_file, MAX_PROOF_FILE_BYTES).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            CliError::from_contextra(&ContextraError::NotFound(
-                format!("Beleg-Datei nicht gefunden: {}", args.proof_file.display()).into(),
-            ))
-        } else {
-            CliError::from_contextra(&ContextraError::from(e))
-        }
-    })?;
-    let bytes = bytes.ok_or_else(|| {
-        CliError::finding(
-            EXIT_PROOF_INVALID,
-            "Löschnachweis ungültig: Datei ist größer als jeder Beleg".into(),
-            "Beleg-Datei prüfen".into(),
-        )
-    })?;
-    let proof = contextra::verify_deletion_proof(&bytes, &pubkey, &store_id).map_err(|e| {
-        CliError::finding(
-            EXIT_PROOF_INVALID,
-            format!("Löschnachweis ungültig: {e}"),
-            "Beleg-Datei, öffentlichen Schlüssel (--pubkey) und Store-ID (--store-id) prüfen"
-                .into(),
-        )
-    })?;
-    output::format_verify_proof(&proof, args.json)
 }
 
 /// Exit-Code bei degradiertem Embedder (`ErrorClass::Degraded`).
@@ -939,6 +786,30 @@ mod tests {
         // Ein unklarer Ausgang verschwindet nicht hinter „nicht gefunden“.
         assert_eq!(
             erase_exit(false, &[3, EXIT_FINDING], None, target),
+            EXIT_FINDING
+        );
+    }
+
+    #[test]
+    fn verify_erased_exit_restricted_und_legal_hold_sind_policy() {
+        let hold = [ErasureException::LegalHold {
+            checkpoint: "c".into(),
+        }];
+        let purged = ErasureEvidence::Purged {
+            erasure_id: "e1".into(),
+            completed_at_ms: 1,
+            basis: contextra::PurgeBasis::ContentScan,
+        };
+        assert_eq!(verify_erased_exit(&purged, false, &[]), 0);
+        assert_eq!(verify_erased_exit(&purged, true, &[]), EXIT_FINDING);
+        assert_eq!(verify_erased_exit(&purged, false, &hold), EXIT_POLICY);
+        assert_eq!(
+            verify_erased_exit(&ErasureEvidence::Restricted, false, &[]),
+            EXIT_POLICY
+        );
+        assert_eq!(verify_erased_exit(&ErasureEvidence::Unknown, false, &[]), 3);
+        assert_eq!(
+            verify_erased_exit(&ErasureEvidence::Pending, false, &[]),
             EXIT_FINDING
         );
     }
@@ -1086,33 +957,5 @@ mod output_file_tests {
             held_stage(Some(EraseStage::Purged), &[]),
             Some(EraseStage::Purged)
         );
-    }
-
-    #[test]
-    fn beleg_nur_bei_belegter_loeschung_und_eindeutig() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("beleg.tlv");
-        let one = vec![vec![1u8, 2, 3]];
-        assert_eq!(
-            export_proof(&path, false, &one).unwrap_err().exit_code(),
-            EXIT_FINDING
-        );
-        assert_eq!(export_proof(&path, true, &[]).unwrap_err().exit_code(), 3);
-        let two = vec![vec![1u8], vec![2u8]];
-        assert_eq!(export_proof(&path, true, &two).unwrap_err().exit_code(), 2);
-        assert!(!path.exists());
-        export_proof(&path, true, &one).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), [1, 2, 3]);
-        // Keine Zwischendatei bleibt zurück.
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn begrenztes_lesen_lehnt_zu_grosse_dateien_ab() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("f");
-        std::fs::write(&path, [0u8; 9]).unwrap();
-        assert_eq!(read_bounded(&path, 9).unwrap(), Some(vec![0u8; 9]));
-        assert_eq!(read_bounded(&path, 8).unwrap(), None);
     }
 }

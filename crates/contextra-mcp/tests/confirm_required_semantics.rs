@@ -50,11 +50,10 @@ async fn create_mock_server() -> (Arc<McpServer>, TempDir) {
         max_execution_ms: 5_000,
     };
     let sandbox = Arc::new(McpSandbox::new(policy));
-    let server = Arc::new(McpServer::with_sandbox(
-        Arc::new(db),
-        Arc::new(MockEmbedder),
-        sandbox,
-    ));
+    let server = Arc::new(
+        McpServer::with_sandbox(Arc::new(db), Arc::new(MockEmbedder), sandbox)
+            .with_erase_enabled(true),
+    );
     (server, tmp)
 }
 

@@ -595,16 +595,6 @@ impl Engine {
         self.storage.supports_crypto_erased()
     }
 
-    /// Öffentlicher Ed25519-Prüfschlüssel dieses Stores für
-    /// [`contextra_crypto::DeletionProofV4`].
-    ///
-    /// # Errors
-    /// `CapabilityUnsupported` ohne Schlüsselregistratur (`keys.hdr` v2); `Closed`, `Storage`
-    /// oder `Crypto` bei geschlossenem Store oder beschädigtem Schlüsselbestand.
-    pub async fn proof_verifying_key(&self) -> Result<[u8; 32]> {
-        self.storage.proof_verifying_key().await
-    }
-
     /// Legt eine Collection an oder öffnet sie, falls sie schon existiert, und bindet
     /// den Embedding-Fingerprint (`D-48`, `D-97` Nr. 1).
     ///

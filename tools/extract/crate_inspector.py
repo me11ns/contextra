@@ -67,7 +67,6 @@ ERASURE_TERMS = [
     "löschkette",
     "loeschkette",
     "erasure_journal",
-    "deletion_proof",
     "deletionproof",
     "erasurereceipt",
     "erasure_receipt",

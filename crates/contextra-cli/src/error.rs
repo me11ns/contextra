@@ -2,13 +2,11 @@
 //!
 //! Die Exit-Codes folgen `ErrorClass` (`SPEC §9.3`, `D-230`): 0 ok, 1 intern (und `Expired`),
 //! 2 Eingabe oder Konfiguration, 3 nicht gefunden, 4 Konflikt, 5 überlastet, 6 degradiert,
-//! 7 Integrität, unbekannter Ausgang oder nicht belegte Löschung, 8 reserviert (ungültiger
-//! Löschnachweis), 9 Frist überschritten, 10 Policy-Verletzung.
+//! 7 Integrität, unbekannter Ausgang oder nicht belegte Löschung, 9 Frist überschritten,
+//! 10 Policy-Verletzung.
 
 use contextra::{ContextraError, ErrorClass};
 
-/// Exit-Code bei ungültigem Löschnachweis (`SPEC §9.3`, `D-230`, `B-851`).
-pub const EXIT_PROOF_INVALID: u8 = 8;
 /// Exit-Code bei Policy-Verletzung (`LegalHold`, `Regulated`).
 pub const EXIT_POLICY: u8 = 10;
 
@@ -163,13 +161,9 @@ mod tests {
         ];
         for (class, code) in cases {
             assert_eq!(exit_code(class), code, "{class:?}");
-            // Kein Fehler sieht wie Erfolg (0) oder wie ein Nachweis-Befund (`EXIT_PROOF_INVALID`) aus.
-            assert!(
-                exit_code(class) != 0 && exit_code(class) != EXIT_PROOF_INVALID,
-                "{class:?}"
-            );
+            // Kein Fehler sieht wie Erfolg (0) aus.
+            assert_ne!(exit_code(class), 0, "{class:?}");
         }
-        assert_eq!(EXIT_PROOF_INVALID, 8);
     }
 
     #[test]

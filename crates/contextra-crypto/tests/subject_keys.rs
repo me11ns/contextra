@@ -4,9 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use contextra_crypto::{
-    inspect_keys_header, CryptoError, DeletionProofInput, DeletionProofV4, KdfParams, KeyContext,
-    KeyKind, KeyManager, KeysHeaderKind, NoAnchoredEpoch, RecordContext, SecretString,
-    SubjectKeyStore, GUARANTEE_CRYPTO_ERASED, GUARANTEE_GATED, GUARANTEE_PURGED,
+    inspect_keys_header, CryptoError, KdfParams, KeyContext, KeyKind, KeyManager, KeysHeaderKind,
+    NoAnchoredEpoch, RecordContext, SecretString, SubjectKeyStore,
 };
 use contextra_ports::Vfs;
 use contextra_testkit::crash_vfs::{
@@ -375,52 +374,6 @@ fn wiederholte_vernichtung_macht_auch_frueher_entfernte_eintraege_dauerhaft() {
             "{name}"
         );
     }
-}
-
-fn proof_input(key_epoch: u64) -> DeletionProofInput {
-    DeletionProofInput {
-        erasure_id: [1; 16],
-        store_id: STORE_ID,
-        subject_hash: [2; 32],
-        gated_seq: 3,
-        purged_seq: 4,
-        key_epoch,
-        guarantee_flags: GUARANTEE_GATED | GUARANTEE_PURGED | GUARANTEE_CRYPTO_ERASED,
-        timestamp_utc_ms: 5,
-        witness_merkle_root: [6; 32],
-        exceptions: Vec::new(),
-    }
-}
-
-/// `B-316`: Der Nachweis gilt nur für diesen Store, eine erreichte Epoche und einen bekannten
-/// Stand auf dem Medium.
-#[test]
-fn loeschnachweis_nur_fuer_erreichte_epoche_und_nie_nach_schreibfehler() {
-    let vfs = CrashVfs::new(CrashSeed(22));
-    let mut store = create(&vfs, "p").expect("create");
-    let key = store.proof_verifying_key().expect("Prüfschlüssel");
-    let epoch = store.epoch_kek_id();
-
-    let proof = store
-        .sign_deletion_proof(proof_input(epoch))
-        .expect("Nachweis");
-    DeletionProofV4::decode_and_verify(proof.as_bytes(), &key, &STORE_ID).expect("prüft");
-
-    assert!(matches!(
-        store.sign_deletion_proof(proof_input(epoch + 1)),
-        Err(CryptoError::InvalidInput(_))
-    ));
-    let mut fremd = proof_input(epoch);
-    fremd.store_id = [0; 16];
-    assert!(matches!(
-        store.sign_deletion_proof(fremd),
-        Err(CryptoError::InvalidInput(_))
-    ));
-
-    store.ensure_key(KeyKind::Subject, &ALICE).expect("DEK");
-    vfs.fail_sync(&dir().join("keys/subjects.kdb"), 0, ErrKind::Io);
-    assert!(store.revoke(KeyKind::Subject, &ALICE).is_err());
-    assert!(store.sign_deletion_proof(proof_input(epoch)).is_err());
 }
 
 /// Beim Öffnen mit offener Rotation wird `keys.hdr` neu geschrieben: Ein `rename` vor

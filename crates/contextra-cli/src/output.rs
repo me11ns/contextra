@@ -1,10 +1,9 @@
 //! Ausgabeformatierung (JSON und Text) für `ingest`, `search` und `delete`.
 
 use contextra::{
-    BatchEraseReport, ByteScanReport, DeletionProofV4, DiskCheck, ErasePreview, EraseReport,
-    EraseStage, ErasureBacklog, ErasureEvidence, ErasureException, IngestReport, NotCheckable,
-    PurgeBasis, SearchResponse, VerifyReport, DELETION_PROOF_VERSION, GUARANTEE_CRYPTO_ERASED,
-    GUARANTEE_PURGED, GUARANTEE_RESTRICTED_LEGAL_HOLD,
+    BatchEraseReport, ByteScanReport, DiskCheck, ErasePreview, EraseReport, EraseStage,
+    ErasureBacklog, ErasureEvidence, ErasureException, IngestReport, NotCheckable, PurgeBasis,
+    SearchResponse, VerifyReport,
 };
 use contextra::{DoctorReport, WalSegment};
 use serde::Serialize;
@@ -279,8 +278,7 @@ pub fn format_ingest(report: &IngestReport, json: bool) -> Result<String, CliErr
 /// Bei einem Serialisierungsfehler.
 pub fn format_delete(report: &EraseReport, json: bool) -> Result<String, CliError> {
     let disk_check = report.disk_check.map(disk_check_label);
-    let stage = report
-        .stage
+    let stage = shown_stage(report.stage, Some(&report.exceptions))
         .map_or_else(|| "None".to_string(), |s| format!("{s:?}"));
     if json {
         let payload = DeleteJson {
@@ -358,7 +356,7 @@ pub fn format_erase_batch(
             })
             .collect();
         return to_json(&serde_json::json!({
-            "stage": report.stage.map(stage_label),
+            "stage": shown_stage(report.stage, Some(&report.exceptions)).map(stage_label),
             "chunks": report.chunks,
             "files_scanned": report.files_scanned,
             "bytes_scanned": report.bytes_scanned,
@@ -392,7 +390,7 @@ pub fn format_erase_batch(
         .collect();
     lines.push(format!(
         "stage={} chunks={} files_scanned={} occurrences={}{}",
-        stage_or_none(report.stage),
+        stage_or_none(shown_stage(report.stage, Some(&report.exceptions))),
         report.chunks,
         report.files_scanned,
         report.occurrences,
@@ -410,7 +408,7 @@ pub fn format_erase_batch(
 /// Bei einem Serialisierungsfehler.
 pub fn format_delete_report(report: &EraseReport, timestamp: u64) -> Result<String, CliError> {
     let payload = DeleteReportJson {
-        stage: stage_or_none(report.stage),
+        stage: stage_or_none(shown_stage(report.stage, Some(&report.exceptions))),
         chunks: report.chunks,
         files_scanned: report.files_scanned,
         bytes_scanned: report.bytes_scanned,
@@ -532,73 +530,6 @@ fn encode_hex(bytes: &[u8]) -> String {
         }
     }
     out
-}
-
-fn proof_stage(guarantee_flags: u32) -> &'static str {
-    if guarantee_flags & GUARANTEE_RESTRICTED_LEGAL_HOLD != 0 {
-        "restricted"
-    } else if guarantee_flags & GUARANTEE_PURGED != 0 {
-        "purged"
-    } else {
-        "unbekannt"
-    }
-}
-
-/// Formatiert einen geprüften [`DeletionProofV4`] für `contextra verify-proof` (`B-851`).
-///
-/// # Errors
-/// Bei einem Serialisierungsfehler.
-pub fn format_verify_proof(proof: &DeletionProofV4, json: bool) -> Result<String, CliError> {
-    let claim = proof.claim();
-    let store_id = encode_hex(&claim.store_id);
-    // Eine gültige Unterschrift unter einer Sperre belegt keine abgeschlossene Löschung (`L-8`).
-    let stage = proof_stage(claim.guarantee_flags);
-    let crypto_erased = claim.guarantee_flags & GUARANTEE_CRYPTO_ERASED != 0;
-    if json {
-        let exceptions: Vec<_> = claim
-            .exceptions
-            .iter()
-            .map(|e| {
-                serde_json::json!({
-                    "code": e.code,
-                    "detail_hash": encode_hex(&e.detail_hash),
-                })
-            })
-            .collect();
-        return to_json(&serde_json::json!({
-            "valid": true,
-            "stage": stage,
-            "crypto_erased": crypto_erased,
-            "version": DELETION_PROOF_VERSION,
-            "erasure_id": encode_hex(&claim.erasure_id),
-            "store_id": store_id,
-            "key_epoch": claim.key_epoch,
-            "gated_seq": claim.gated_seq,
-            "purged_seq": claim.purged_seq,
-            "guarantee_flags": claim.guarantee_flags,
-            "timestamp_utc_ms": claim.timestamp_utc_ms,
-            "exceptions": exceptions,
-        }));
-    }
-    let exceptions = if claim.exceptions.is_empty() {
-        "none".to_string()
-    } else {
-        claim
-            .exceptions
-            .iter()
-            .map(|e| format!("{}:{}", e.code, encode_hex(&e.detail_hash)))
-            .collect::<Vec<_>>()
-            .join(",")
-    };
-    Ok(format!(
-        "valid=true stage={stage} crypto_erased={crypto_erased} version={} store_id={} key_epoch={} gated_seq={} purged_seq={} guarantee_flags=0x{:02x} exceptions={exceptions}",
-        DELETION_PROOF_VERSION,
-        store_id,
-        claim.key_epoch,
-        claim.gated_seq,
-        claim.purged_seq,
-        claim.guarantee_flags
-    ))
 }
 
 /// Formatiert die Bytesuche von `verify-erased --bytes`. Nennt bewusst keine Löschstufe.
@@ -794,7 +725,7 @@ pub fn format_doctor_checked(
         "deaktiviert"
     };
     if json {
-        let mut payload = serde_json::json!({
+        let payload = serde_json::json!({
             "healthy": healthy,
             "store_open": "ok",
             "collections": report.collections,
@@ -808,21 +739,10 @@ pub fn format_doctor_checked(
             "retired_records": report.retired_records,
             "oldest_retired_at_ms": report.oldest_retired_at_ms,
             "retired_age_unknown": report.retired_age_unknown,
+            "store_id": encode_hex(&report.store_id),
             "storage_fs_class": report.storage_fs_class,
             "storage_env_hints": report.storage_env_hints,
         });
-        if let Some(vk) = report.proof_verifying_key {
-            if let Some(map) = payload.as_object_mut() {
-                map.insert(
-                    "store_id".to_string(),
-                    serde_json::json!(encode_hex(&report.store_id)),
-                );
-                map.insert(
-                    "proof_verifying_key".to_string(),
-                    serde_json::json!(encode_hex(&vk)),
-                );
-            }
-        }
         return to_json(&payload);
     }
     let mut lines = vec![
@@ -850,10 +770,7 @@ pub fn format_doctor_checked(
             report.retired_age_unknown
         ),
     ];
-    if let Some(vk) = report.proof_verifying_key {
-        lines.push(format!("store_id={}", encode_hex(&report.store_id)));
-        lines.push(format!("proof_verifying_key={}", encode_hex(&vk)));
-    }
+    lines.push(format!("store_id={}", encode_hex(&report.store_id)));
     if report.lost_vector_segments > 0 {
         lines.push(format!(
             "lost_vector_segments={} documents_without_vector={} (Quellen neu einlesen)",
@@ -953,16 +870,6 @@ mod tests {
     }
 
     #[test]
-    fn gesperrter_beleg_heisst_nie_purged() {
-        assert_eq!(proof_stage(GUARANTEE_PURGED), "purged");
-        assert_eq!(
-            proof_stage(GUARANTEE_PURGED | GUARANTEE_RESTRICTED_LEGAL_HOLD),
-            "restricted"
-        );
-        assert_eq!(proof_stage(0), "unbekannt");
-    }
-
-    #[test]
     fn steuerzeichen_erreichen_das_terminal_nicht() {
         let mut hit = sample_hit(None);
         hit.text = "a\u{1b}[2J\tb\nc\r";
@@ -1028,6 +935,24 @@ mod tests {
         );
         assert_eq!(shown_stage(purged, Some(&[])), purged);
         assert_eq!(shown_stage(purged, None), purged);
+
+        let mut report = EraseReport::default();
+        report.stage = purged;
+        report.exceptions = hold.to_vec();
+        for out in [
+            format_delete(&report, true).unwrap(),
+            format_delete(&report, false).unwrap(),
+            format_delete_report(&report, 1).unwrap(),
+        ] {
+            assert!(!out.to_ascii_lowercase().contains("purged"), "{out}");
+            assert!(out.to_ascii_lowercase().contains("restricted"), "{out}");
+        }
+        // `BatchEraseReport` ist `#[non_exhaustive]` ohne `Default`; JSON/Text von
+        // `format_erase_batch` nutzen denselben `shown_stage`-Pfad.
+        assert_eq!(
+            shown_stage(report.stage, Some(&report.exceptions)).map(stage_label),
+            Some("restricted")
+        );
     }
 
     /// `B-870`: Fremdtext schreibt die Terminalanzeige nicht um.

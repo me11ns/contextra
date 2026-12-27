@@ -37,8 +37,6 @@ contextra-ports = { workspace = true }
 contextra-sys = { workspace = true }
 # `B-300`: X25519 für den Recovery-Slot. >= 5.1.0 wegen RUSTSEC-2026-0620.
 curve25519-dalek = { version = "5.1.0", default-features = false, features = ["precomputed-tables", "zeroize"] }
-# `B-301`: Löschnachweis v4 (`D-216`), ohne `std`.
-ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["fast", "zeroize"] }
 rand = { workspace = true }
 tracing = { workspace = true }
 zeroize = { version = "1.8.2", features = ["zeroize_derive"] }

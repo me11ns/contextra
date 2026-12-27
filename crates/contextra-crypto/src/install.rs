@@ -9,7 +9,7 @@ use std::path::Path;
 
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use contextra_ports::Vfs;
 
@@ -21,8 +21,6 @@ const KEY_LEN: usize = 32;
 const INSTALL_KEY_DERIVE_INFO: &[u8] = b"CTX-INSTALL-KEY-V2";
 const MARKER_DOMAIN: &[u8] = b"contextra/install-key/marker/v1\0";
 const URI_DOC_KEY_DOMAIN: &[u8] = b"contextra/install-key/uri-doc-key/v1\0";
-const COMMIT_EPOCH_DOMAIN: &[u8] = b"contextra/commit-epoch/v1\0";
-const PROOF_SUBJECT_HASH_DOMAIN: &[u8] = b"contextra/proof-subject-hash/v1\0";
 
 /// Installationsschlüssel. Kein `Clone`, `Default` oder `Serialize` (SPEC R-2).
 pub struct InstallKey(Zeroizing<[u8; KEY_LEN]>);
@@ -111,49 +109,6 @@ impl InstallKey {
             .try_into()
             .map_err(|_| CryptoError::Crypto("URI-Doc-Key-Länge".to_string()))
     }
-
-    /// Berechnet den epochengebundenen `subject_hash` für einen Löschnachweis (`#A9`).
-    ///
-    /// Leitet zuerst per HMAC-SHA256 über `b"contextra/commit-epoch/v1\0" ‖ commit_epoch_le`
-    /// einen Epochen-Commitment-Schlüssel ab und berechnet damit den `subject_hash` über
-    /// `(tenant, col, doc_key)`. Das trennt das Beleg-Commitment kryptographisch von
-    /// [`Self::uri_doc_key`].
-    ///
-    /// # Errors
-    /// `InvalidLength` bei zu langem `doc_key`, `Crypto` bei MAC-Fehlern.
-    pub fn proof_subject_hash(
-        &self,
-        commit_epoch: u64,
-        tenant: u64,
-        col: u32,
-        doc_key: &[u8],
-    ) -> Result<[u8; 32]> {
-        let doc_key_len = u32::try_from(doc_key.len())
-            .map_err(|_| CryptoError::InvalidLength("doc_key zu lang".to_string()))?;
-
-        let mut epoch_mac = <Hmac<Sha256> as Mac>::new_from_slice(self.0.as_slice())
-            .map_err(|e| CryptoError::Crypto(format!("Commit-Epoch-MAC: {e}")))?;
-        epoch_mac.update(COMMIT_EPOCH_DOMAIN);
-        epoch_mac.update(&commit_epoch.to_le_bytes());
-        let mut epoch_raw = epoch_mac.finalize().into_bytes();
-        // Direkt in den Schutzpuffer: Ein Zwischenarray bliebe ungenullt auf dem Stack.
-        let mut epoch_key = Zeroizing::new([0u8; 32]);
-        epoch_key.copy_from_slice(&epoch_raw);
-        epoch_raw.as_mut_slice().zeroize();
-
-        let mut sub_mac = <Hmac<Sha256> as Mac>::new_from_slice(epoch_key.as_slice())
-            .map_err(|e| CryptoError::Crypto(format!("Proof-Subject-Hash-MAC: {e}")))?;
-        sub_mac.update(PROOF_SUBJECT_HASH_DOMAIN);
-        sub_mac.update(&tenant.to_le_bytes());
-        sub_mac.update(&col.to_le_bytes());
-        sub_mac.update(&doc_key_len.to_le_bytes());
-        sub_mac.update(doc_key);
-        let digest = sub_mac.finalize().into_bytes();
-        digest
-            .as_slice()
-            .try_into()
-            .map_err(|_| CryptoError::Crypto("Proof-Subject-Hash-Länge".to_string()))
-    }
 }
 
 #[cfg(test)]
@@ -186,23 +141,5 @@ mod tests {
         assert_eq!(k1, k2);
         assert_ne!(k1, k3);
         assert_ne!(k1, kb);
-    }
-
-    #[test]
-    fn proof_subject_hash_trennt_epoche_mandant_sammlung_doc_und_uri_doc_key() {
-        let k = key_from_bytes([0x33; 32]);
-        let uri_key = k.uri_doc_key("doc://1").unwrap();
-        let base = k.proof_subject_hash(1, 10, 2, b"doc://1").unwrap();
-        assert_eq!(base, k.proof_subject_hash(1, 10, 2, b"doc://1").unwrap());
-        assert_ne!(base, uri_key);
-        assert_ne!(base, k.proof_subject_hash(2, 10, 2, b"doc://1").unwrap());
-        assert_ne!(base, k.proof_subject_hash(1, 11, 2, b"doc://1").unwrap());
-        assert_ne!(base, k.proof_subject_hash(1, 10, 3, b"doc://1").unwrap());
-        assert_ne!(base, k.proof_subject_hash(1, 10, 2, b"doc://2").unwrap());
-        let other = key_from_bytes([0x44; 32]);
-        assert_ne!(
-            base,
-            other.proof_subject_hash(1, 10, 2, b"doc://1").unwrap()
-        );
     }
 }

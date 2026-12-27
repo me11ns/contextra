@@ -70,6 +70,11 @@ impl McpServer {
 
     /// Handler für `contextra_drop_collection` — Entfernt eine gesamte Collection.
     pub(crate) async fn handle_drop_collection(&self, args: &Value) -> Result<Value, McpError> {
+        // Physisches Löschen erfordert explizite Löschfreigabe zusätzlich zum Schreibrecht (D-224).
+        if !self.sandbox.policy().allow_db_writes || !self.allow_erase {
+            return Err(McpError::invalid_params("erase disabled"));
+        }
+
         let col_name = match args.get("collection").or_else(|| args.get("name")) {
             Some(col_val) => {
                 let s = col_val.as_str().ok_or_else(|| {
@@ -87,6 +92,13 @@ impl McpServer {
                 ));
             }
         };
+
+        // Die Tool-Beschreibung sichert `"(except 'default')"` zu; auch im direkten Handler abweisen.
+        if col_name == "default" {
+            return Err(McpError::invalid_params(
+                "default collection cannot be erased as collection",
+            ));
+        }
 
         let confirm = match args.get("confirm") {
             Some(Value::Bool(b)) => *b,

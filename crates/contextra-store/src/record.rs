@@ -748,10 +748,15 @@ impl DocumentManifest {
                 "chunk_count exceeds sanity limit".into(),
             ));
         }
-        let mut chunk_slots = Vec::with_capacity(count_usize);
-        for _ in 0..count_usize {
-            chunk_slots.push(ChunkSlot(cursor.read_u32_le()?));
-        }
+        // Vor der Reservierung an die verbleibenden Input-Bytes binden (analog SealedDocumentManifest).
+        let slot_bytes = cursor.read_exact(count_usize.checked_mul(4).ok_or_else(|| {
+            ContextraError::Serialization("chunk_count exceeds sanity limit".into())
+        })?)?;
+        let chunk_slots = slot_bytes
+            .chunks_exact(4)
+            .filter_map(|c| c.first_chunk::<4>())
+            .map(|c| ChunkSlot(u32::from_le_bytes(*c)))
+            .collect();
         let gen = GenerationId(cursor.read_u64_le()?);
         let uri = cursor.read_str_u16()?;
         let mime = cursor.read_str_u16()?;
@@ -1520,6 +1525,24 @@ mod tests {
         assert_eq!(
             manifest.classify_upsert(hash, b"fp-v2", &src, &acl1),
             UpsertPlan::ReplaceChunks
+        );
+    }
+
+    #[test]
+    fn document_manifest_decode_lehnt_ueberhoehten_chunk_count_vor_allokation_ab() {
+        let mut buf = Vec::with_capacity(37);
+        buf.push(DOC_MANIFEST_VERSION);
+        buf.extend_from_slice(&[0u8; 32]);
+        buf.extend_from_slice(&(MAX_CODED_FIELD_LEN as u32).to_le_bytes());
+
+        let err = DocumentManifest::decode(&buf).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                ContextraError::Serialization(msg)
+                    if msg.contains("MAX_CODED_FIELD_LEN") || msg.contains("sanity limit")
+            ),
+            "chunk_count muss vor Allokation gegen Input-Bytes/Limit geprüft werden, war: {err:?}"
         );
     }
 

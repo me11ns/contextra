@@ -621,10 +621,13 @@ async fn defekter_datensatz_haelt_nur_das_eigene_dokument_auf() {
 /// `B-731`: Ausnahmen und behaltene Ableitungen überstehen die Wiederaufnahme.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn beleg_behaelt_ausnahmen_und_ableitungen_nach_wiederaufnahme() {
+    use contextra_types::ErasureException;
+
     let (_dir, engine, col, name) = open().await;
     col.insert(write(&name, "quelle", 1)).await.unwrap();
     let doc = DocKey::try_new(b"quelle".to_vec()).unwrap();
-    // Ein gelesener älterer Stand wird zur Ausnahme im Siegel.
+    // Solange ein überlappender Snapshot offen ist, darf die Löschung nicht als `Purged`
+    // versiegelt werden (`D-224`).
     let pin = col.storage.pin_current();
     // Der Worker darf erst nach der Marke arbeiten.
     let run = col.erasure.run.lock().await;
@@ -635,18 +638,26 @@ async fn beleg_behaelt_ausnahmen_und_ableitungen_nach_wiederaufnahme() {
         .await
         .unwrap();
     drop(run);
+    assert!(
+        engine.resume_erasures().await.is_err(),
+        "Mit offenem überlappendem Snapshot darf resume_erasures nicht als Purged abschließen"
+    );
+
+    // Nach Freigabe des Snapshots schließt die Wiederaufnahme ab und behält sowohl
+    // die Siegel-Ausnahmen als auch `derived_kept`.
+    drop(pin);
     engine.resume_erasures().await.unwrap();
 
     let receipt = col.erasure_receipt(&doc).await.unwrap().expect("Beleg");
     assert!(
-        receipt.exceptions.iter().flatten().any(|e| matches!(
-            e,
-            contextra_types::ErasureException::OverlappingSnapshotPinned { .. }
-        )),
+        receipt
+            .exceptions
+            .iter()
+            .flatten()
+            .any(|e| matches!(e, ErasureException::OutOfScopeExternalCopies)),
         "{receipt:?}"
     );
     assert_eq!(receipt.derived_kept, Some(2));
-    drop(pin);
 }
 
 /// `B-733`: Die Vorschau schreibt nichts und nennt dieselben Ableitungen wie `Reject`.
@@ -990,7 +1001,8 @@ async fn beleg_ohne_ausnahmenliste_ist_unbekannt() {
 }
 
 /// `B-742` (3): Bricht ein geteilter Plan nach einem Teilauftrag ab, behält der Beleg dessen
-/// Ausnahmen.
+/// Ausnahmen. Ein offener überlappender Snapshot blockiert den Abschluss des Teilauftrags
+/// (`D-224`) und wird erst nach Freigabe weitergeführt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn abbruch_zwischen_teilauftraegen_erhaelt_ausnahmen() {
     use contextra_types::ErasureException;
@@ -998,16 +1010,17 @@ async fn abbruch_zwischen_teilauftraegen_erhaelt_ausnahmen() {
     let (_dir, engine, col, name) = open().await;
     col.insert(write(&name, "quelle", 2)).await.unwrap();
     let doc = DocKey::try_new(b"quelle".to_vec()).unwrap();
-    // Nur der erste Teilauftrag läuft unter dem gelesenen älteren Stand.
-    let pin = col.storage.pin_current();
+    // Teilung in mehrere Teilaufträge erzwingen; nach dem ersten Teilauftrag abbrechen.
     *col.erasure.injected.lock() = Some(ErasureException::ExternalHardlink { files: 7 });
     let erasure = Arc::clone(&col.erasure);
     *col.erasure.crash_after_part.lock() = Some(Box::new(move || {
-        drop(pin);
         erasure.injected.lock().take();
     }));
     let outcome = col.erase_batch(vec![doc.clone()], AwaitLevel::Purged).await;
     assert!(outcome.is_err(), "{outcome:?}");
+
+    // Nach Abbruch zwischen den Teilaufträgen schließt die Wiederaufnahme ab und behält
+    // die vom ersten Teilauftrag im Beleg gesicherten Ausnahmen.
     engine.resume_erasures().await.unwrap();
 
     let receipt = col.erasure_receipt(&doc).await.unwrap().expect("Beleg");
@@ -1016,7 +1029,7 @@ async fn abbruch_zwischen_teilauftraegen_erhaelt_ausnahmen() {
             .exceptions
             .iter()
             .flatten()
-            .any(|e| matches!(e, ErasureException::OverlappingSnapshotPinned { .. })),
+            .any(|e| matches!(e, ErasureException::OutOfScopeExternalCopies)),
         "{receipt:?}"
     );
 }

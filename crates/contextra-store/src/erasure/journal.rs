@@ -1282,7 +1282,7 @@ impl std::fmt::Debug for Journal {
 impl Journal {
     /// Öffnet oder erstellt `<dir>/journal.log` im Klartextmodus (`v1`) und liest alle gültigen Frames (§5.4).
     #[cfg(test)]
-    pub async fn open(
+    pub(crate) async fn open(
         io: StoreIo,
         dir: PathBuf,
         reserve_bytes: u64,
@@ -1770,7 +1770,7 @@ impl Journal {
     }
 
     #[cfg(test)]
-    pub fn offset(&self) -> u64 {
+    pub(crate) fn offset(&self) -> u64 {
         self.offset
     }
 

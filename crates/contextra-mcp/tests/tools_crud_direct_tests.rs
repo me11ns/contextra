@@ -183,7 +183,11 @@ async fn test_crud_create_collection_variants_and_boundaries() {
 #[tokio::test(flavor = "multi_thread")]
 async fn test_crud_drop_collection_preflight_and_tenant_origin() {
     let _guard = ENV_MUTEX.lock().await;
-    let (server, _tmp) = create_test_server().await;
+    let (base, _tmp) = create_test_server().await;
+    let server = Arc::new(
+        McpServer::with_sandbox(base.db.clone(), base.embedder.clone(), base.sandbox.clone())
+            .with_erase_enabled(true),
+    );
 
     // 1. Missing confirm -> error
     let req_no_confirm = JsonRpcRequest {
@@ -192,7 +196,7 @@ async fn test_crud_drop_collection_preflight_and_tenant_origin() {
         method: "tools/call".to_string(),
         params: json!({
             "name": "contextra_drop_collection",
-            "arguments": { "collection": "default" }
+            "arguments": { "collection": "col_no_confirm" }
         }),
     };
     let resp_no_confirm = server.handle(req_no_confirm).await;
@@ -210,6 +214,7 @@ async fn test_crud_drop_collection_preflight_and_tenant_origin() {
         server.embedder.clone(),
         server.sandbox.clone(),
     )
+    .with_erase_enabled(true)
     .with_tenant_id(None);
 
     let req_tenant = JsonRpcRequest {
@@ -219,7 +224,7 @@ async fn test_crud_drop_collection_preflight_and_tenant_origin() {
         params: json!({
             "name": "contextra_drop_collection",
             "arguments": {
-                "collection": "default",
+                "collection": "col_no_tenant",
                 "confirm": true,
                 "tenant_id": 999 // Attacker tries to inject tenant parameter
             }

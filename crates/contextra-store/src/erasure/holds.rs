@@ -950,10 +950,9 @@ mod tests {
         Verdict,
     };
     use contextra_ports::gate::{DiscardRule, GateDecision};
-    use contextra_ports::scanner::ScanTechnique;
     use contextra_types::{
-        CatalogColId, ContextraError, DocKey, ErasureException, ErasurePolicy, ErasureReason,
-        RequestContext, Seq, TargetKind, TenantId, TxId,
+        CatalogColId, ContextraError, DocKey, ErasurePolicy, ErasureReason, Seq, TargetKind,
+        TenantId,
     };
 
     fn sample_docs() -> BTreeMap<[u8; 32], DocHolds> {
@@ -1133,9 +1132,8 @@ mod tests {
             Err(ErasureError::InvalidTransition)
         ));
 
-        // 2. Auch wenn ein Auftrag vor dem Hold akzeptiert wurde (`Planned`), lehnt
-        //    `destroy_keys` nach anschließendem `set_legal_hold` + `publish_gate` fail-closed ab
-        //    und widerruft niemals den Schlüssel.
+        // 2. Nach `D-231` lehnt `set_legal_hold` einen späten Hold auf ein Dokument mit
+        //    bereits angenommenem Löschauftrag (`Planned`) fail-closed mit `Conflict` ab.
         let dk2 = DocKey::try_new(b"vertrag-4712".to_vec()).unwrap();
         store
             .ensure_document_keys(tenant, col, std::slice::from_ref(&dk2))
@@ -1152,14 +1150,11 @@ mod tests {
             .accept_with_keys(&req2, &plan2, &rev_targets_2)
             .await
             .unwrap();
-        store
-            .set_legal_hold(1, 1, "vertrag-4712", "late-hold", "nachträglicher Hold")
-            .await
-            .unwrap();
-        kernel.publish_gate(id2).await.unwrap();
         assert!(matches!(
-            kernel.destroy_keys(id2).await,
-            Err(ErasureError::InvalidTransition)
+            store
+                .set_legal_hold(1, 1, "vertrag-4712", "late-hold", "nachträglicher Hold")
+                .await,
+            Err(ContextraError::Conflict(_))
         ));
 
         store.close().await.unwrap();
@@ -1279,29 +1274,15 @@ mod tests {
                 DiscardRule::Keep
             );
 
-            // `seal()` muss bei aktivem Hold LegalHold melden und `purged = false` erzwingen.
+            // Nach `D-231` lehnt `accept()` jeden Löschauftrag über ein gehaltenes Dokument
+            // bereits bei der Annahme fail-closed mit `InvalidTransition` ab.
             let id_seal = ErasureId([0x88; 16]);
             let (req_s, plan_s) = doc_erase_plan(id_seal, 1, 3, "doc-live");
             let kernel = store.erasure_kernel();
-            kernel.accept(&req_s, &plan_s).await.unwrap();
-            kernel.publish_gate(id_seal).await.unwrap();
-            kernel.begin_purge(id_seal).await.unwrap();
-            let ctx = RequestContext::new(TenantId::SYSTEM, TxId(1));
-            let clock = store.clock();
-            let witnesses: Vec<_> = kernel
-                .store_scanners()
-                .iter()
-                .map(|s| {
-                    s.scan(&ctx, &plan_s, ScanTechnique::Structural, clock.as_ref())
-                        .unwrap()
-                })
-                .collect();
-            let seal_receipt = kernel.seal(id_seal, &witnesses).await.unwrap();
-            assert!(!seal_receipt.guarantee.purged);
-            assert!(seal_receipt.exceptions.iter().any(|e| matches!(
-                e,
-                ErasureException::LegalHold { checkpoint } if checkpoint == "h-live"
-            )));
+            assert!(matches!(
+                kernel.accept(&req_s, &plan_s).await,
+                Err(ErasureError::InvalidTransition)
+            ));
 
             // Release eines nicht-restricted Dokuments -> ReleasedLive
             assert_eq!(

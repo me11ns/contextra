@@ -11,8 +11,6 @@
     clippy::disallowed_types
 )]
 
-#[path = "deletion_proof.rs"]
-mod deletion_proof;
 #[path = "fehlertypen.rs"]
 mod fehlertypen;
 #[path = "install_key.rs"]
