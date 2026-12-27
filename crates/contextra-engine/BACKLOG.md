@@ -54,7 +54,7 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 
 - **Umsetzung.** `relations_of`, `find_paths` und Kaskadenlöschung anbieten. `_ctx.relations` **nicht** aus der rohen Metadatenausgabe von `document_to_json` mitlaufen lassen, sondern als eigenes Feld ausgeben — sonst erscheint ein internes `_ctx.`-Feld in der öffentlichen Antwort.
 - **Löschen.** Kaskadenlöschung folgt `D-203`: Für transitive Ableitungen ist Löschen der Standard, nicht Behalten. `delete` bleibt logisches Ausblenden (`Retired`), physische Bereinigung nur über `erase --stage purged`.
-- **Messpflicht.** Aufbauzeit und RAM des `RelationIndex` bei 100.000 Chunks messen, bevor der Index als Standard aktiv wird. Ohne diese Zahl ist die `Edge`-RAM-Kappe nicht nachweisbar eingehalten.
+- **Messpflicht.** Aufbauzeit und RAM des `RelationIndex` bei 100.000 Chunks messen, bevor der Index als Standard aktiv wird. Ohne diese Zahl ist die Einhaltung der `Edge`-RAM-Kappe nicht belegt.
 
 ### `B-712`: Fehlende Nachweise (Messaufgabe, kein Code)
 

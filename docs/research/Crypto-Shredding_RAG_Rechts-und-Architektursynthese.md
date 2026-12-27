@@ -19,7 +19,7 @@ Geprüft wird, ob und unter welchen Bedingungen ein lokal (On-Premise) betrieben
 4. **Wirkungsbereich entscheidet.** Ein RAG-System hält Daten in mehreren Repräsentationen, darunter unverschlüsselte Such- und Vektorstrukturen im Arbeitsspeicher. Schlüsselvernichtung erfasst diese nicht. Belastbar ist nur die Kombination: physische Bereinigung der Klartext-Strukturen (Ebene A) plus kryptografische Entwertung persistenter Reste (Ebene B).
 5. **Embeddings vorsorglich wie personenbezogene Daten behandeln.** Verbindliche Klärung fehlt. Dafür sprechen gemeinsame Speicherung mit Chunk-Text, Verknüpfung über IDs und belegte Rekonstruierbarkeit.
 6. **Backups nicht überall sofort, aber nach Restore sofort erneut löschen.** Feste Höchstfrist nennt keine Behörde. Rotationsfristen (30/60/90 Tage) sind Praxis, keine Vorgabe.
-7. **Nachweis über Metadaten, nicht Inhalte.** Art. 5 Abs. 2 DSGVO verlangt Nachweisbarkeit. Der Nachweis darf keine Inhalte oder Klartext-Kennungen dauerhaft vorhalten.
+7. **Dokumentation über Metadaten, nicht Inhalte.** Art. 5 Abs. 2 DSGVO verlangt Rechenschaftspflicht über die Einhaltung der Grundsätze. Eine Dokumentation des Löschvollzugs darf keine Inhalte oder Klartext-Kennungen dauerhaft vorhalten.
 8. **Rollen.** Anbieter lokal installierter Software ohne Zugriff auf Klartext, Chunks, Vektoren und Schlüssel ist in der Regel weder Verantwortlicher noch Auftragsverarbeiter. Der Anwender trägt die datenschutzrechtliche Verantwortung. Das Risiko des Anbieters liegt im Wettbewerbs- und Vertragsrecht (Werbeversprechen).
 9. **Aufbewahrungspflichten gehen vor, je Datum geprüft.** Dann Einschränkung statt Löschung. § 35 BDSG trägt für automatisierte Vektordatenbanken und Backups nicht.
 10. **KI-Regulierung ersetzt die DSGVO nicht.** AI Act verlangt Ereignisprotokolle (nur Hochrisiko), keine dauerhafte Klartextspeicherung von Inhalten. Hochrisiko-Fristen (Anhang III) nach den vorliegenden Angaben auf 02.12.2027 verschoben.
@@ -80,7 +80,7 @@ Jeder Ort braucht eine eigene Löschbegründung.
 
 ### 1.4 Folgerung
 
-Zwei getrennt zu beantwortende Fragen: (1) Gilt das Verfahren rechtlich als Löschung oder gleichwertige Unkenntlichmachung? (2) Wirkt es technisch tatsächlich und ist es nachweisbar? Die Rechtsfrage hängt an der Technikfrage, weil Löschung nach SDM erst vollzogen ist, wenn keine lesbare Kopie beim Verantwortlichen oder seinen Auftragsverarbeitern mehr besteht.
+Zwei getrennt zu beantwortende Fragen: (1) Gilt das Verfahren rechtlich als Löschung oder gleichwertige Unkenntlichmachung? (2) Wirkt es technisch tatsächlich und entfernt es Daten sauber und vollständig? Die Rechtsfrage hängt an der Technikfrage, weil Löschung nach SDM erst vollzogen ist, wenn keine lesbare Kopie beim Verantwortlichen oder seinen Auftragsverarbeitern mehr besteht.
 
 ---
 
@@ -182,14 +182,14 @@ Schlüsselvernichtung ist nur als Unkenntlichmachung vertretbar, wenn geprüft u
 
 1. **Schlüsselgranularität.** Schlüssel deckt genau die zu löschende Einheit ab (Betroffener/Dokument). Schlüssel je Mandant/Collection führt zu Kollateralverlust fremder Daten oder zu unterbliebener Löschung.
 2. **Vernichtung aller Schlüsselkopien:** Schlüsselspeicher, KMS, HSM, Sicherungen des Schlüsselspeichers, Escrow/Recovery, Swap, Crash-/Speicherabbilder, Protokolle, Exporte. Ein append-only Schlüsselprotokoll wäre selbst Schlüsselkopie und ist unzulässig.
-3. **Kein unverschlüsselter Parallelbestand:** Embeddings, Volltextindex, Caches, Logs, Temp-Dateien, Kontexte externer LLM-Anbieter, es sei denn gesondert und nachweisbar entfernt.
+3. **Kein unverschlüsselter Parallelbestand:** Embeddings, Volltextindex, Caches, Logs, Temp-Dateien, Kontexte externer LLM-Anbieter, es sei denn gesondert, vollständig und sauber entfernt.
 4. **Metadaten ohne Re-Identifizierung.** Verbleibende Dokument-IDs, Größen, Zeitstempel, Schlüssel-IDs, Suchstatistiken dürfen den Personenbezug nicht wiederherstellen. Chiffretexte fester Länge und unveränderte IDs ermöglichen Längenanalyse und Membership-Inference.
 5. **Stand der Technik und Algorithmenwechsel** (Art. 32 Abs. 1 lit. a; Algorithmenwahl nach BSI-Empfehlungen): Obsoleszenz-Risikobewertung, periodische Neubewertung, Wechselverfahren.
 6. **Passphrase-basierte Schlüsselableitung:** Sicherheit hängt an KDF und Passphrasenstärke; Brute-Force auf das Chiffrat muss praktisch ausgeschlossen sein.
 7. **Echte Vernichtung:** Schlüsselmaterial überschreiben, Persistieren auf Datenträgern ausschließen. Entfernen eines Verzeichniseintrags genügt nicht.
 8. **Wartefristen bei Cloud-KMS:** Endgültige Vernichtung oft verzögert. Fachangaben (nur Indiz, Herstellerdokumentation prüfen): AWS KMS 7–30 Tage, Azure Key Vault Soft Delete 7–90 Tage, Google Cloud KMS standardmäßig 30 Tage. In dieser Zeit ist die Löschwirkung nicht gegeben (dokumentieren).
 9. **Keine Kompromittierung vor Vernichtung.** Wurde der Schlüssel exportiert, kopiert oder in unkontrolliertem System genutzt, trägt die Argumentation nicht.
-10. **Nachweisbarkeit** von Schlüssellebenszyklus und Vernichtung (Abschnitt 6).
+10. **Dokumentation** von Schlüssellebenszyklus und vollständiger Vernichtung (Abschnitt 6).
 
 ### 3.6 Würdigung
 
@@ -214,12 +214,12 @@ Schlüsselvernichtung ist nur als Unkenntlichmachung vertretbar, wenn geprüft u
 | Tokens/Embeddings *innerhalb eines LLM* sind keine personenbezogenen Daten; bloße Modellspeicherung keine Verarbeitung | HmbBfDI-Diskussionspapier 15.07.2024 ✔ [B] | Gegenposition, für Modellparameter formuliert; nicht auf RAG-Datenbank übertragbar. Laut Literaturfußnote (08/2025) ggf. aufgegeben ◐ |
 | Texte aus Embeddings erheblich rekonstruierbar (Inversionsangriffe; z. B. Morris et al., „Text Embeddings Reveal (Almost) As Much As Text“, EMNLP 2023; „Vec2Text“) | Technische Forschung ○ | Belegt technische Möglichkeit, nicht die Rechtslage. Preprint arXiv 2606.18497 (06/2026) zu rekonstruierbaren soft-gelöschten HNSW-Embeddings ◐, ungeprüft |
 
-**Bewertung:** Keine Entscheidung und keine Leitlinie stellt verbindlich fest, dass jedes Text-Embedding personenbezogen ist, und keine verneint es für RAG-Datenbanken. Vorsichtige Praxis: Chunks, Vektoren und Indizes wie personenbezogene Daten behandeln. Entscheidung dokumentieren. Für den Löscherfolg müssen alle Repräsentationen im Wirkungsbereich der Schlüsselvernichtung liegen oder nachweisbar anderweitig entfernt werden.
+**Bewertung:** Keine Entscheidung und keine Leitlinie stellt verbindlich fest, dass jedes Text-Embedding personenbezogen ist, und keine verneint es für RAG-Datenbanken. Vorsichtige Praxis: Chunks, Vektoren und Indizes wie personenbezogene Daten behandeln. Entscheidung dokumentieren. Für den Löscherfolg müssen alle Repräsentationen im Wirkungsbereich der Schlüsselvernichtung liegen oder anderweitig vollständig und sauber entfernt werden.
 
 ### 4.2 Backups
 
 - **[B] SDM Baustein 60, S. 2, 5 ✔:** Löschpflicht betrifft grundsätzlich auch Sicherungskopien, aber nicht zwingend zeitgleich in jedem Backup. Fällt der Aufwand integritätswahrender Einzellöschung mit dem planmäßigen Überschreiben zusammen, kann dann gelöscht werden. **In jedem Fall** unmittelbare erneute Löschung nach Rücksicherung (M60.S10) und Überwachungsprozess (M60.P08). Bei hohem Schutzbedarf außerplanmäßige Korrekturläufe (S. 7 f.). Keine Höchstfrist.
-- **[B] EDPB-CEF-Bericht (10.02.2026), Abschn. 4.2.6, S. 20 ✔ (Kanzleibericht):** Backups schützen Integrität; Veränderung je nach Setup nicht immer ratsam. Kritik an uneinheitlichen Praktiken, die sich nur auf automatisches Überschreiben oder feste Intervalle stützen. Empfehlung: anerkannte Standards sicherer Löschung, Verifikation und Nachweisbarkeit.
+- **[B] EDPB-CEF-Bericht (10.02.2026), Abschn. 4.2.6, S. 20 ✔ (Kanzleibericht):** Backups schützen Integrität; Veränderung je nach Setup nicht immer ratsam. Kritik an uneinheitlichen Praktiken, die sich nur auf automatisches Überschreiben oder feste Intervalle stützen. Empfehlung: anerkannte Standards sicherer, vollständiger Löschung, Verifikation und Dokumentation.
 - **[B] LfDI Baden-Württemberg, Best Practices (aus CEF) ◐:** Backups strukturell schützen, z. B. zu löschende Daten durch Zufallszeichen ersetzen; Löschung überprüfen und nachweisen.
 - **[B] ICO ◐:** „beyond use“, bis Überschreiben nach etabliertem Plan.
 - **⚠ Nicht belegt:** Behördenaussage, Landesbeauftragte (BY, BW, BE) akzeptierten Rotationszyklen von 30/60/90 Tagen. Keine Primärquelle. Frühere strengere Haltung des BayLfD (OH Löschung, 2022) erwähnt ◐. Konkrete Fristen sind **[P]**. Ebenso unbelegt: TTL von 7–14 Tagen für Logs/Caches als Behördenvorgabe (Praxiswert).
@@ -358,7 +358,7 @@ Remanenz im nicht adressierbaren RAM/Swap; Krypto-Obsoleszenz (Algorithmenbruch,
 
 ### 6.1 Gesetzliche Anforderungen **[R]**
 
-Art. 5 Abs. 2 (Nachweisbarkeit der Einhaltung der Grundsätze); Art. 24 Abs. 1 (TOM und Nachweis, regelmäßige Überprüfung); Art. 25 Abs. 1, 2 (Technikgestaltung, Voreinstellung einschl. Speicherfrist); Art. 32 Abs. 1 (lit. a Verschlüsselung, lit. d regelmäßige Wirksamkeitsprüfung); Art. 30 Abs. 1 lit. f ○ (Löschfristen im Verzeichnis); Art. 17 Abs. 2, 19 ○. EuGH C-340/21 (14.12.2023) ○: Im Streit muss der Verantwortliche die Angemessenheit seiner Sicherheitsmaßnahmen nachweisen.
+Art. 5 Abs. 2 (Rechenschaftspflicht zur Einhaltung der Grundsätze); Art. 24 Abs. 1 (TOM und Nachweis, regelmäßige Überprüfung); Art. 25 Abs. 1, 2 (Technikgestaltung, Voreinstellung einschl. Speicherfrist); Art. 32 Abs. 1 (lit. a Verschlüsselung, lit. d regelmäßige Wirksamkeitsprüfung); Art. 30 Abs. 1 lit. f ○ (Löschfristen im Verzeichnis); Art. 17 Abs. 2, 19 ○. EuGH C-340/21 (14.12.2023) ○: Im Streit muss der Verantwortliche die Angemessenheit seiner Sicherheitsmaßnahmen nachweisen.
 
 ### 6.2 Rechtsprechung
 

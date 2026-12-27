@@ -126,7 +126,7 @@ Maßgeblich ist, ob nach der Schlüsselvernichtung der personenbezogene Informat
 3. Kein unverschlüsselter Parallelbestand (Embeddings, Volltextindex, Caches, Logs, temporäre Dateien, Kontexte bei einem externen LLM-Anbieter).
 4. Verbleibende Metadaten (Dokument-IDs, Größen, Zeitstempel, Schlüssel-IDs) dürfen nicht re-identifizieren.
 5. Algorithmenwahl und Austauschverfahren (EDPB 02/2025 Rn. 85, 96).
-6. Nachweisbarkeit (Abschnitt 4).
+6. Dokumentation des Löschvollzugs und Rechenschaftspflicht (Abschnitt 4).
 
 > **Korrektur zur Vorfassung:** Es gibt **kein** Urteil, das Crypto-Shredding als ausreichend anerkennt. Die Vorfassung stützte das auf eine falsch zugeordnete Entscheidung. Auch die Aussage, Gerichte sähen den Chiffretext „als hinreichend anonymisiert“ an, ist nicht belegt.
 
@@ -163,7 +163,7 @@ Maßgeblich ist, ob nach der Schlüsselvernichtung der personenbezogene Informat
 
 **Bewertung:** Keine Entscheidung und keine Leitlinie stellt verbindlich fest, dass jedes Text-Embedding personenbezogen ist. Wegen der gemeinsamen Speicherung mit dem Chunk-Text, der Verknüpfung über IDs und der Rekonstruktionsmöglichkeiten ist die **vorsichtige Praxis**, Chunks, Vektoren und Indizes wie personenbezogene Daten zu behandeln. Die Vorfassung ordnete das als „gesichert“ ein; das ist unzutreffend.
 
-**Folgerung für das Produkt [P]:** Für die Löschwirkung müssen alle Repräsentationen (Quelldokument, Chunk, Vektor, Volltextindex, Cache, Log) *im Wirkungsbereich der Schlüsselvernichtung* liegen oder anderweitig nachweisbar entfernt werden.
+**Folgerung für das Produkt [P]:** Für die Löschwirkung müssen alle Repräsentationen (Quelldokument, Chunk, Vektor, Volltextindex, Cache, Log) *im Wirkungsbereich der Schlüsselvernichtung* liegen oder anderweitig vollständig und sauber entfernt werden.
 
 ---
 
