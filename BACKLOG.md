@@ -46,6 +46,8 @@ Auf Wunsch des Besitzers wurden alle Agenten gestoppt. Vorgabe für die Fortsetz
 
 **Nachtrag 2026-12-27:** `B-737a`–`c` und `B-737h` sind in `main` erledigt (`9cd7d5995`, `e9eac5a3c`, `208674454`); neu offen ist `B-737i` (P1, Engine-Backlog). Die `wt/`-Zweige unten liegen nicht auf GitHub.
 
+**E2E-Lauf 2026-12-27 (Stand `4dd4c5d5d`, Linux, Testprofil `opt-level=2`):** Release-Gate ohne Fault-Code, E2E-0 bis E2E-3 und `b1003` 6/6 grün. `acceptance_t01_t12` (`B-1005`) 5/8: T-01 (CLI `erase --stage purged` nach MCP `gated` meldet `NotFound`, Exit 3), T-06 (`--keep-derived` endet mit Exit 10, `confirm_keep_derived` fehlt, `B-765`) und T-09 (`doctor` liefert bei WAL-Befund kein JSON) sind rot, mit denselben Meldungen auch auf `1daf7f473`. Ursache ungeklärt.
+
 **Nicht in `main`** (Worktrees `../contextra-wt/prod-<name>`; der letzte Commit `WIP …` ist ungeprüft):
 
 | Zweig | Spitze | Stand |
