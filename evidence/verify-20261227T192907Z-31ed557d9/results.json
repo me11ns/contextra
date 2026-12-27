@@ -1,0 +1,286 @@
+{
+  "meta": {
+    "commit": "31ed557d9",
+    "dirty": false,
+    "diff_sha256": "",
+    "profil": "laptop",
+    "suites": [
+      "static",
+      "fsync"
+    ],
+    "host": "Linux-7.3.9-5-liquorix-amd64-x86_64-with-glibc2.41 | 8 CPUs | 9.7 GiB RAM",
+    "rustc": "cargo 1.89.0 (c24e10642 2025-06-23) | Pin 1.89.0",
+    "start": "2026-12-27T19:29:07+00:00",
+    "duration_min": 16.2,
+    "stress_runner": "nextest",
+    "stress_fast_build": true,
+    "hygiene": {
+      "klasse": "DEGRADED",
+      "gruende": [
+        "MemorySwapMax=max (erwartet 0; Start via setup_bench_env.sh)"
+      ]
+    }
+  },
+  "steps": [
+    {
+      "schritt": "unsafe_inventar",
+      "gruppe": "static",
+      "status": "FAIL",
+      "rc": 1,
+      "sekunden": 0.1,
+      "rss_mb": 0.0,
+      "detail": "357 unsafe in 3 Crates: simd=244, sys=89, arch-tests=24 | verboten ausserhalb Unsafe-Inseln: arch-tests=24",
+      "log": ""
+    },
+    {
+      "schritt": "panic_flaeche",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 0.2,
+      "rss_mb": 0.0,
+      "detail": "1795 Panic-Stellen im Nicht-Test-Code",
+      "log": ""
+    },
+    {
+      "schritt": "bench_inventory_gate",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 0.2,
+      "rss_mb": 16.6,
+      "detail": "ok",
+      "log": "logs/003_bench_inventory_gate.log"
+    },
+    {
+      "schritt": "erasure_gates",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 2.3,
+      "rss_mb": 16.9,
+      "detail": "ok",
+      "log": "logs/004_erasure_gates.log"
+    },
+    {
+      "schritt": "fmt",
+      "gruppe": "static",
+      "status": "FAIL",
+      "rc": 1,
+      "sekunden": 6.3,
+      "rss_mb": 93.3,
+      "detail": "rc=1",
+      "log": "logs/005_fmt.log"
+    },
+    {
+      "schritt": "deny",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 1.9,
+      "rss_mb": 126.5,
+      "detail": "ok",
+      "log": "logs/006_deny.log"
+    },
+    {
+      "schritt": "audit",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 2.3,
+      "rss_mb": 104.4,
+      "detail": "ok",
+      "log": "logs/007_audit.log"
+    },
+    {
+      "schritt": "clippy__contextra",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 192.0,
+      "rss_mb": 638.5,
+      "detail": "ok",
+      "log": "logs/008_clippy__contextra.log"
+    },
+    {
+      "schritt": "clippy__arch-tests",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 15.6,
+      "rss_mb": 286.7,
+      "detail": "ok",
+      "log": "logs/009_clippy__arch-tests.log"
+    },
+    {
+      "schritt": "clippy__bench",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 97.2,
+      "rss_mb": 650.1,
+      "detail": "ok",
+      "log": "logs/010_clippy__bench.log"
+    },
+    {
+      "schritt": "clippy__cli",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 64.4,
+      "rss_mb": 642.7,
+      "detail": "ok",
+      "log": "logs/011_clippy__cli.log"
+    },
+    {
+      "schritt": "clippy__crypto",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 45.5,
+      "rss_mb": 419.7,
+      "detail": "ok",
+      "log": "logs/012_clippy__crypto.log"
+    },
+    {
+      "schritt": "clippy__e2e",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 10.0,
+      "rss_mb": 282.9,
+      "detail": "ok",
+      "log": "logs/013_clippy__e2e.log"
+    },
+    {
+      "schritt": "clippy__engine",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 79.9,
+      "rss_mb": 647.9,
+      "detail": "ok",
+      "log": "logs/014_clippy__engine.log"
+    },
+    {
+      "schritt": "clippy__infer-http",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 57.7,
+      "rss_mb": 425.8,
+      "detail": "ok",
+      "log": "logs/015_clippy__infer-http.log"
+    },
+    {
+      "schritt": "clippy__ingest",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 63.5,
+      "rss_mb": 459.9,
+      "detail": "ok",
+      "log": "logs/016_clippy__ingest.log"
+    },
+    {
+      "schritt": "clippy__mcp",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 55.9,
+      "rss_mb": 654.7,
+      "detail": "ok",
+      "log": "logs/017_clippy__mcp.log"
+    },
+    {
+      "schritt": "clippy__ports",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 19.3,
+      "rss_mb": 345.6,
+      "detail": "ok",
+      "log": "logs/018_clippy__ports.log"
+    },
+    {
+      "schritt": "clippy__simd",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 37.0,
+      "rss_mb": 411.4,
+      "detail": "ok",
+      "log": "logs/019_clippy__simd.log"
+    },
+    {
+      "schritt": "clippy__store",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 90.7,
+      "rss_mb": 897.3,
+      "detail": "ok",
+      "log": "logs/020_clippy__store.log"
+    },
+    {
+      "schritt": "clippy__sys",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 14.0,
+      "rss_mb": 314.3,
+      "detail": "ok",
+      "log": "logs/021_clippy__sys.log"
+    },
+    {
+      "schritt": "clippy__testkit",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 15.3,
+      "rss_mb": 360.4,
+      "detail": "ok",
+      "log": "logs/022_clippy__testkit.log"
+    },
+    {
+      "schritt": "clippy__text",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 7.5,
+      "rss_mb": 293.1,
+      "detail": "ok",
+      "log": "logs/023_clippy__text.log"
+    },
+    {
+      "schritt": "clippy__types",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 16.2,
+      "rss_mb": 395.3,
+      "detail": "ok",
+      "log": "logs/024_clippy__types.log"
+    },
+    {
+      "schritt": "clippy__vector",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 28.3,
+      "rss_mb": 358.1,
+      "detail": "ok",
+      "log": "logs/025_clippy__vector.log"
+    },
+    {
+      "schritt": "clippy__storebench",
+      "gruppe": "static",
+      "status": "PASS",
+      "rc": 0,
+      "sekunden": 46.4,
+      "rss_mb": 473.8,
+      "detail": "ok",
+      "log": "logs/026_clippy__storebench.log"
+    }
+  ]
+}
