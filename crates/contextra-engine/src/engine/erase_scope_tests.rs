@@ -172,11 +172,36 @@ async fn b737c_erase_tenant_widerruft_deks_offener_collection_absicht() {
         .into_result()
         .unwrap();
 
-    engine
+    // Zweitverweise auf alle Dateien: Der Abschluss der Absicht muss sie melden.
+    let outside = tempfile::tempdir().unwrap();
+    hard_link_files(dir.path(), outside.path(), &mut 0);
+
+    let outcome = engine
         .erase_tenant(tenant, &EraseOptions::default())
         .await
         .unwrap();
     assert_unreadable(&engine, tenant, id, copies).await;
+    assert_eq!(outcome.affected_slots, 1);
+    assert!(
+        outcome
+            .exceptions
+            .iter()
+            .any(|e| matches!(e, ErasureException::ExternalHardlink { .. })),
+        "{:?}",
+        outcome.exceptions
+    );
+}
+
+fn hard_link_files(from: &std::path::Path, to: &std::path::Path, next: &mut u32) {
+    for entry in std::fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            hard_link_files(&path, to, next);
+        } else {
+            *next += 1;
+            std::fs::hard_link(&path, to.join(next.to_string())).unwrap();
+        }
+    }
 }
 
 /// `B-737a`: Nach einem Abbruch hinter einem reinen Schlüsselauftrag schließt die

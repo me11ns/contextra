@@ -935,11 +935,23 @@ impl Engine {
             // Unter der Sperre ist jede noch vorhandene Absicht verwaist.
             let prefix = format!("erase-col-intent:{}:", tenant.as_u64());
             let mut need_doc_resume = false;
-            for (intent_k, intent_v) in self.col_intents(prefix.as_bytes()).await? {
-                need_doc_resume |= self
-                    .finish_col_intent_locked(&intent_k, &intent_v)
-                    .await?
-                    .unwrap_or(false);
+            let orphans = self
+                .col_intents(prefix.as_bytes())
+                .await
+                .map_err(after_drop_commit)?;
+            for (intent_k, intent_v) in orphans {
+                let finished = match self.finish_col_intent_locked(&intent_k, &intent_v).await {
+                    Ok(finished) => finished,
+                    Err(e) => {
+                        self.erasure.wake.notify_one();
+                        return Err(after_drop_commit(e));
+                    }
+                };
+                if let Some(finished) = finished {
+                    need_doc_resume |= finished.need_resume;
+                    affected_slots = affected_slots.saturating_add(finished.affected_slots);
+                    union_exceptions(&mut exceptions, &finished.exceptions);
+                }
             }
             match self
                 .purge_scope_jobs_locked(tenant, &target, patterns, docs, options, Vec::new())
@@ -979,14 +991,14 @@ impl Engine {
         let pending = self.col_intents(COL_INTENT_PREFIX).await?;
         let mut finished = 0usize;
         for (intent_k, intent_v) in pending {
-            let need_resume = {
+            let done = {
                 let _run = self.erasure.run.lock().await;
                 self.finish_col_intent_locked(&intent_k, &intent_v).await?
             };
-            let Some(need_resume) = need_resume else {
+            let Some(done) = done else {
                 continue;
             };
-            if need_resume {
+            if done.need_resume {
                 self.maintenance_handle()?.resume_erasures().await?;
             }
             finished = finished.saturating_add(1);
@@ -1015,12 +1027,12 @@ impl Engine {
     }
 
     /// Schließt eine offene Collection-Löschabsicht unter gehaltener `erasure.run`-Sperre ab.
-    /// `None`, wenn sie schon erledigt war; sonst, ob noch Belege fortzusetzen sind.
+    /// `None`, wenn sie schon erledigt war; sonst das Ergebnis des Abschlusses.
     async fn finish_col_intent_locked(
         &self,
         intent_k: &Bytes,
         intent_v: &Bytes,
-    ) -> Result<Option<bool>> {
+    ) -> Result<Option<FinishedColIntent>> {
         if self
             .storage
             .get_tracked(TxId::new(0), intent_k)
@@ -1031,7 +1043,7 @@ impl Engine {
         }
         let (tenant, col) = decode_col_intent_key(intent_k)?;
         let (options, name) = decode_intent(intent_v)?;
-        let (doc_keys, _) = self
+        let (doc_keys, affected_slots) = self
             .collect_collection_doc_keys_and_slots(tenant, col)
             .await?;
         let key_targets = self.build_key_targets(tenant, col, &doc_keys)?;
@@ -1048,10 +1060,14 @@ impl Engine {
             tenant,
             collection: name.as_str().to_string(),
         }];
-        let (_, _, need_resume) = self
+        let (exceptions, _, need_resume) = self
             .purge_scope_jobs_locked(tenant, &port_target, patterns, docs, &options, key_targets)
             .await?;
-        Ok(Some(need_resume))
+        Ok(Some(FinishedColIntent {
+            exceptions,
+            affected_slots,
+            need_resume,
+        }))
     }
 
     async fn drop_collection_inner(
@@ -1485,6 +1501,14 @@ fn collection_erase_patterns(
         KeyPattern::Exact(catalog_key(tenant, name.as_str()).to_vec()),
         KeyPattern::Exact(intent_key.to_vec()),
     ]
+}
+
+/// Ergebnis einer nachträglich abgeschlossenen Collection-Löschabsicht.
+struct FinishedColIntent {
+    exceptions: Vec<ErasureException>,
+    affected_slots: usize,
+    /// Ob noch Belege fortzusetzen sind.
+    need_resume: bool,
 }
 
 /// Ein Teilauftrag: Löschmuster und Schlüsselziele.
