@@ -2,11 +2,12 @@ use crate::protocol::McpError;
 use crate::server::McpServer;
 use crate::store_access::{collection_name, doc_key, unsupported};
 use crate::tools_erase::{
-    confirm_keep_derived, derived_policy, disk_check_label, parse_reason_opt, report_exceptions,
-    stage_label,
+    confirm_keep_derived, derived_policy, disk_check_label, held_stage, level_reached,
+    parse_reason_opt, report_exceptions, stage_label,
 };
 use crate::validation::{collection_arg, id_arg, validate_collection_name};
-use contextra::{EraseStage, ErasureReason, ExpectedVersion, SourceEraseOptions};
+use contextra::{ErasureReason, ExpectedVersion, SourceEraseOptions};
+use contextra_types::AwaitLevel;
 use serde_json::{json, Value};
 
 impl McpServer {
@@ -119,9 +120,15 @@ impl McpServer {
             .map_err(McpError::from)?;
 
         Ok(json!({
-            "ok": report.stage == Some(EraseStage::Purged),
+            "ok": level_reached(
+                report.stage,
+                &report.exceptions,
+                report.occurrences,
+                AwaitLevel::Purged,
+            ),
             "collection": col_name,
-            "stage": report.stage.map(stage_label),
+            "stage": held_stage(report.stage, &report.exceptions).map(stage_label),
+            "residue_hits": report.occurrences,
             "chunks": report.chunks,
             "derived_kept": report.derived_kept,
             "exceptions": report_exceptions(&report),

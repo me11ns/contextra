@@ -14,7 +14,7 @@ use crate::validation::{optional_str, validate_collection_name};
 use crate::{protocol::McpError, server::McpServer};
 use contextra::{
     CollectionHandle, Contextra, DerivedPolicy, DiskCheck, EraseOptions, EraseReport, EraseStage,
-    ErasureEvidence, ErasureReason, NotCheckable, PurgeBasis, SourceEraseOptions,
+    ErasureEvidence, ErasureException, ErasureReason, NotCheckable, PurgeBasis, SourceEraseOptions,
 };
 use contextra_types::AwaitLevel;
 use serde_json::{json, Value};
@@ -116,6 +116,65 @@ pub(crate) fn stage_label(stage: EraseStage) -> &'static str {
     }
 }
 
+/// Eine Sperre in den Ausnahmen ist nie `purged` (`L-8`, `D-230`), auch wenn die Stufe es
+/// behauptet.
+pub(crate) fn held_stage(
+    stage: Option<EraseStage>,
+    exceptions: &[ErasureException],
+) -> Option<EraseStage> {
+    if exceptions
+        .iter()
+        .any(|e| matches!(e, ErasureException::LegalHold { .. }))
+    {
+        Some(EraseStage::Restricted)
+    } else {
+        stage
+    }
+}
+
+/// `true` nur, wenn die verlangte Stufe belegt erreicht ist (wie CLI `erase_exit`): keine
+/// Sperre, kein Rest und keine Kopie unter einem zweiten Dateinamen (`D-222` Nr. 6).
+pub(crate) fn level_reached(
+    stage: Option<EraseStage>,
+    exceptions: &[ErasureException],
+    residue_hits: usize,
+    level: AwaitLevel,
+) -> bool {
+    let external = exceptions
+        .iter()
+        .any(|e| matches!(e, ErasureException::ExternalHardlink { .. }));
+    if residue_hits > 0 || external {
+        return false;
+    }
+    match held_stage(stage, exceptions) {
+        None | Some(EraseStage::Restricted) => false,
+        Some(stage) => match level {
+            AwaitLevel::Accepted => true,
+            AwaitLevel::Gated => stage != EraseStage::Retired,
+            AwaitLevel::CryptoErased => {
+                matches!(stage, EraseStage::CryptoErased | EraseStage::Purged)
+            }
+            // `AwaitLevel` ist `non_exhaustive`: Unbekanntes verlangt die höchste Stufe.
+            _ => stage == EraseStage::Purged,
+        },
+    }
+}
+
+fn report_reached(report: &EraseReport, level: AwaitLevel) -> bool {
+    level_reached(report.stage, &report.exceptions, report.occurrences, level)
+}
+
+/// Zustand aus Beleg und Ausnahmen: Eine Sperre macht aus `purged` `restricted` (`L-8`).
+fn status_state<'a>(state: &'a str, exceptions: Option<&[ErasureException]>) -> &'a str {
+    if state == "purged"
+        && held_stage(None, exceptions.unwrap_or_default()) == Some(EraseStage::Restricted)
+    {
+        "restricted"
+    } else {
+        state
+    }
+}
+
 /// Ergebnis des Plattenscans. Er sucht nur Stichproben der gelöschten Texte, deshalb nie
 /// ein bloßes `clean`.
 pub(crate) fn disk_check_label(check: DiskCheck) -> &'static str {
@@ -196,16 +255,18 @@ pub(crate) fn report_exceptions(report: &EraseReport) -> Vec<String> {
 /// Formatiert den [`EraseReport`] eines Löschauftrags als JSON-Antwort.
 pub(crate) fn format_erase_response(
     report: &EraseReport,
+    level: AwaitLevel,
     all_ok: bool,
     results: Option<Vec<Value>>,
 ) -> Value {
-    let label = report.stage.map(stage_label);
+    let stage = held_stage(report.stage, &report.exceptions);
+    let label = stage.map(stage_label);
     let mut response = json!({
-        "ok": all_ok,
+        "ok": all_ok && report_reached(report, level),
         "state": label,
         "guarantee": label,
         "gated": matches!(
-            report.stage,
+            stage,
             Some(
                 EraseStage::Gated
                     | EraseStage::Restricted
@@ -214,9 +275,9 @@ pub(crate) fn format_erase_response(
                     | EraseStage::CryptoErased
             )
         ),
-        "restricted": report.stage == Some(EraseStage::Restricted),
-        "purged": report.stage == Some(EraseStage::Purged),
-        "crypto_erased": report.stage == Some(EraseStage::CryptoErased),
+        "restricted": stage == Some(EraseStage::Restricted),
+        "purged": stage == Some(EraseStage::Purged),
+        "crypto_erased": stage == Some(EraseStage::CryptoErased),
         "affected_slots": report.chunks,
         "derived_erased": report.derived_erased,
         "derived_kept": report.derived_kept,
@@ -244,6 +305,7 @@ async fn erase_documents(
         .iter()
         .map(|id| doc_key(id))
         .collect::<Result<Vec<_>, _>>()?;
+    let level = options.await_level;
     let batch = db
         .erase_batch(&collection_name(target.collection)?, keys, options)
         .await
@@ -260,17 +322,27 @@ async fn erase_documents(
                 results
                     .push(json!({ "id": id, "ok": false, "error": McpError::from(e).to_string() }));
             }
-            Ok(affected) => results.push(json!({
-                "id": id,
-                "ok": true,
-                "state": entry.detail.map(|d| stage_label(d.stage)),
-                "affected_slots": affected,
-                "derived": entry.derived
-            })),
+            Ok(affected) => {
+                // Ohne Einzelbefund gilt die Stufe des Gesamtberichts.
+                let (stage, exceptions) = entry
+                    .detail
+                    .as_ref()
+                    .map_or((batch.report.stage, &batch.report.exceptions), |d| {
+                        (Some(d.stage), &d.exceptions)
+                    });
+                results.push(json!({
+                    "id": id,
+                    "ok": level_reached(stage, exceptions, 0, level),
+                    "state": held_stage(stage, exceptions).map(stage_label),
+                    "affected_slots": affected,
+                    "derived": entry.derived
+                }));
+            }
         }
     }
     Ok(format_erase_response(
         &batch.report,
+        level,
         all_ok,
         target.batch.then_some(results),
     ))
@@ -316,7 +388,7 @@ impl McpServer {
                 let report = contextra::drop_collection(&self.db, &col_name, options)
                     .await
                     .map_err(McpError::from)?;
-                let mut resp = format_erase_response(&report, report.stage.is_some(), None);
+                let mut resp = format_erase_response(&report, level, true, None);
                 if let Some(map) = resp.as_object_mut() {
                     map.insert("collection".to_string(), json!(col));
                 }
@@ -326,7 +398,7 @@ impl McpServer {
                 let report = contextra::erase_tenant(&self.db, options)
                     .await
                     .map_err(McpError::from)?;
-                Ok(format_erase_response(&report, report.stage.is_some(), None))
+                Ok(format_erase_response(&report, level, true, None))
             }
         }
     }
@@ -342,8 +414,8 @@ impl McpServer {
         }
         let report = self.db.purge().await.map_err(McpError::from)?;
         Ok(json!({
-            "ok": report.stage == Some(EraseStage::Purged),
-            "stage": report.stage.map(stage_label),
+            "ok": report_reached(&report, AwaitLevel::Purged),
+            "stage": held_stage(report.stage, &report.exceptions).map(stage_label),
             "chunks": report.chunks,
             "derived_erased": report.derived_erased,
             "derived_kept": report.derived_kept,
@@ -398,10 +470,12 @@ impl McpServer {
                 )))
             }
         };
+        let mut state = state;
         let (mut exceptions, mut derived_kept) = (Value::Null, Value::Null);
         if state == "purged" {
             let receipt = col.erasure_receipt(&key).await.map_err(McpError::from)?;
             let (found, kept) = receipt.map_or((None, None), |r| (r.exceptions, r.derived_kept));
+            state = status_state(state, found.as_deref());
             exceptions = found.map_or_else(
                 || json!("unknown"),
                 |all| json!(all.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>()),
@@ -511,5 +585,64 @@ impl McpServer {
                 }))
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::indexing_slicing)]
+mod level_tests {
+    use super::*;
+
+    fn hold() -> ErasureException {
+        ErasureException::LegalHold {
+            checkpoint: "c".into(),
+        }
+    }
+
+    /// `B-826`: `ok` gibt es nur mit erreichter Stufe.
+    #[test]
+    fn b826_erfolg_nur_mit_erreichter_stufe() {
+        let ok = |stage, level| level_reached(stage, &[], 0, level);
+        assert!(ok(Some(EraseStage::Purged), AwaitLevel::Purged));
+        for stage in [
+            None,
+            Some(EraseStage::Retired),
+            Some(EraseStage::Purging),
+            Some(EraseStage::CryptoErased),
+            Some(EraseStage::Restricted),
+        ] {
+            assert!(!ok(stage, AwaitLevel::Purged), "{stage:?}");
+        }
+        assert!(!ok(Some(EraseStage::Purging), AwaitLevel::CryptoErased));
+        assert!(!ok(Some(EraseStage::Retired), AwaitLevel::Gated));
+        assert!(ok(Some(EraseStage::Gated), AwaitLevel::Gated));
+        assert!(!ok(Some(EraseStage::Restricted), AwaitLevel::Accepted));
+        let link = [ErasureException::ExternalHardlink { files: 1 }];
+        let purged = Some(EraseStage::Purged);
+        assert!(!level_reached(purged, &link, 0, AwaitLevel::Purged));
+        assert!(!level_reached(purged, &[], 1, AwaitLevel::Purged));
+        assert!(!level_reached(purged, &[hold()], 0, AwaitLevel::Purged));
+    }
+
+    /// `B-826`: Sperre und unvollständiger Lauf erscheinen in der Antwort nie als Erfolg.
+    #[test]
+    fn b826_antwort_meldet_sperre_und_teilstand() {
+        let mut report = EraseReport::default();
+        report.stage = Some(EraseStage::Purging);
+        let resp = format_erase_response(&report, AwaitLevel::Purged, true, None);
+        assert_eq!(resp["ok"], false, "{resp}");
+        assert_eq!(resp["purged"], false, "{resp}");
+
+        report.stage = Some(EraseStage::Purged);
+        report.exceptions = vec![hold()];
+        let resp = format_erase_response(&report, AwaitLevel::Purged, true, None);
+        assert_eq!(resp["ok"], false, "{resp}");
+        assert_eq!(resp["purged"], false, "{resp}");
+        assert_eq!(resp["restricted"], true, "{resp}");
+        assert_eq!(resp["state"], "restricted", "{resp}");
+
+        assert_eq!(status_state("purged", Some(&[hold()])), "restricted");
+        assert_eq!(status_state("purged", Some(&[])), "purged");
+        assert_eq!(status_state("pending", Some(&[hold()])), "pending");
     }
 }
