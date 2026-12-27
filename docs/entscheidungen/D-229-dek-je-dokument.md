@@ -1,6 +1,6 @@
 # D-229 — Ein DEK je Dokument im Schreibpfad (`AP3`)
 
-**Status:** Angenommen 2026-12-24. Umgesetzt sind die Teilschritte 1 bis 8 (2 und 3 mit den Abweichungen unten, 8 mit Stand unten; 4 bis 7 sind nicht einzeln abgenommen). Die Reichweite von `crypto_erased` (Abschnitt „Offen für den Besitzer“) ist nicht bestätigt; bis dahin gilt die enge Fassung aus Nr. 2. · **Ergänzt:** `D-203`, `D-215`, `D-216`, `D-222`, `D-225` · **SPEC:** §9.1, §9.2, §9.2.1 (`L-7`) · **Backlog:** `AP3`, `B-304`, `B-308`, `B-573`, `B-596`
+**Status:** Angenommen 2026-12-24. Umgesetzt sind die Teilschritte 1 bis 8 (2 und 3 mit den Abweichungen unten, 8 mit Stand unten); 4 bis 8 sind gegen ihre Abnahmezeilen geprüft (Abschnitt „Abnahme der Teilschritte 4 bis 8“). Die Reichweite von `crypto_erased` (Abschnitt „Offen für den Besitzer“) ist nicht bestätigt; bis dahin gilt die enge Fassung aus Nr. 2. · **Ergänzt:** `D-203`, `D-215`, `D-216`, `D-222`, `D-225` · **SPEC:** §9.1, §9.2, §9.2.1 (`L-7`) · **Backlog:** `AP3`, `B-304`, `B-308`, `B-573`, `B-596`
 
 Ist-Angaben sind am Stand `7bd7f0cd1` statisch geprüft, ohne Testlauf. Pfade ohne Präfix liegen unter `crates/`.
 
@@ -138,7 +138,23 @@ Format: Kennung `BLAKE3("CTX-DOC-DEK-V1" ‖ store_id ‖ tenant:u64le ‖ col:u
 
 ### Teilschritt 8: Stand (2026-12-25, `B-772`)
 
-Neue verschlüsselte Stores tragen `DOC_DEK` und `SEALED_SINCE_GENESIS`, übernommene nur `DOC_DEK`; ein neuer Store lehnt unversiegelte Schreibvorgänge ab (`record_versiegelt.rs`). Die Fassade leitet `doc_key` aus der URI über `CollectionHandle::derive_uri_doc_key` ab (MAC); vom Aufrufer gewählte Schlüssel bleiben (`B-763`), `erase` und `verify_erased` suchen beide Formen (`ps_loeschen.rs`). **Offen:** Ingest-Messung; die Rot-Probe „Flag auch beim Migrieren“ wurde nicht gefahren.
+Neue verschlüsselte Stores tragen `DOC_DEK` und `SEALED_SINCE_GENESIS`, übernommene nur `DOC_DEK`; ein neuer Store lehnt unversiegelte Schreibvorgänge ab (`record_versiegelt.rs`). Die Fassade leitet `doc_key` aus der URI über `CollectionHandle::derive_uri_doc_key` ab (MAC); vom Aufrufer gewählte Schlüssel bleiben (`B-763`), `erase` und `verify_erased` suchen beide Formen (`ps_loeschen.rs`). **Offen:** Ingest-Messung.
+
+### Abnahme der Teilschritte 4 bis 8 (2026-12-26)
+
+Gefahren unter Linux; am 2026-12-26 die volle Fault-Suite des Stores (115 grün) und `loom_gate` (5 grün). Die Rot-Proben zu 5, 7 und 8 wurden an diesem Stand eingebaut, rot gesehen und zurückgenommen; die zu 4 und 6 stammen aus der Vorarbeit auf `wt/ap3-abschluss` und wurden nicht wiederholt.
+
+| # | Beleg | Rot-Probe (Ergebnis rot) |
+| --- | --- | --- |
+| 4 | `contextra-engine` `sealed::tests` (`get`, Suche, Neustart, Replay, Cutover) | Ein Leser in `collection/mod.rs` auf `ChunkRecord::decode`: 6 von 9 rot |
+| 5 | `sealed_schreiber_versiegelt_text_vektor_uri_und_content_hash`; neu `contextra-store` `fault/versiegelt_absturz.rs` (Absturz an jeder Operation: kein halbes Dokument, kein DEK ohne Datensatz) | Sammlung verwaister DEKs beim Öffnen abgeschaltet: `absturz_an_jeder_operation_…` rot (verwaister DEK) |
+| 6 | `fault/loeschkette_reste.rs`: Snapshot-Test; neu der Journal-Test am offenen Auftrag | Snapshot unversiegelt: rot. Journal ohne Schlüssel: rot. Neues WAL-Segment ohne Flag `0x02`: `wal_altsegment_…` rot |
+| 7 | `core/record_versiegelt.rs` `orphan_*`; neu `orphan_sammlung_sieht_den_wal_only_commit` | Sammlung ohne Katalog und Replay-MemTable als Nachweis: `orphan_sammlung_sieht_den_wal_only_commit` rot |
+| 8 | `record_versiegelt.rs`, `contextra` `ps_loeschen.rs` | Neuer Store ohne `SEALED_SINCE_GENESIS`: 3 von 14 in `record_versiegelt` rot (`neuer_verschluesselter_store_…`, `sealed_since_genesis_lehnt_…`, `ap5_destroy_keys_…`); `ps_loeschen.rs` ohne eigene Rot-Probe |
+
+Der Testschalter `LsmConfig::seal_documents_internal` ist entfernt: Er lag im Release-Baum und hatte seit Teilschritt 8 keinen Zweck mehr. Die verschlüsselten Löschketten-Tests des Stores schreiben versiegelt (`tests/support/versiegelt.rs`); ein Fall läuft weiter auf dem übernommenen Bestand.
+
+**Nicht belegt:** Loom (keine Abnahmezeile der Teilschritte 4 bis 8 verlangt ein Modell); E2E gegen das Release-Binary zeigt für versiegelte Stores nur CLI-`erase` mit `SIGKILL` (`b1003_cli_encrypted_…`), nicht den MCP-Weg, nicht den übernommenen Bestand und nicht die Unlesbarkeit ohne DEK (folgt mit dem Widerruf, `AP5`).
 
 ## Offene Risiken
 
