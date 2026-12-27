@@ -271,6 +271,7 @@ pub async fn search(
     let profile = config::resolve_profile(args.profile.as_deref(), env)?;
     let collection = collection_name(&args.collection)?;
     let json = args.json;
+    require_data_dir(data_dir)?;
     let db = open_db(data_dir, Some(&args.embed), profile, env).await?;
     let result = db.search_text(&collection, &args.query, args.k).await;
     // Erst danach: Sonst wäre eine überfällige Quelle vor ihrem eigenen Auftrag fort.
@@ -322,7 +323,7 @@ pub async fn delete(
         None => Ok(()),
     };
 
-    let verdict = match report.stage {
+    let verdict = match held_stage(report.stage, &report.exceptions) {
         Some(EraseStage::Retired) => return settle(out, 0, close_err, written).map(|(o, _)| o),
         Some(EraseStage::Restricted) => CliError::finding(
             EXIT_POLICY,
@@ -565,14 +566,29 @@ pub async fn purge(
     apply_close_error(out, code, close_err)
 }
 
-/// Befehle, die nur Bestehendes prüfen oder bereinigen, legen keinen Store an.
+/// Befehle, die nur Bestehendes lesen oder bereinigen, legen keinen Store an (`B-871`): Ein
+/// vertippter Pfad ergäbe sonst einen leeren, „gesunden“ Store. Fehlt der Pfad, ist das Exit 3,
+/// ist er nicht erreichbar (etwa unter einer Datei), Exit 1.
 fn require_data_dir(data_dir: &Path) -> Result<(), CliError> {
-    if data_dir.is_dir() {
-        return Ok(());
+    let unusable = |why: String| {
+        CliError::internal(
+            format!(
+                "Datenverzeichnis `{}` nicht nutzbar: {why}",
+                data_dir.display()
+            ),
+            "Pfad und Schreibrechte prüfen oder --data-dir angeben".into(),
+        )
+    };
+    match std::fs::metadata(data_dir) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(unusable("ist kein Verzeichnis".into())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(CliError::from_contextra(&ContextraError::NotFound(
+                format!("Datenverzeichnis fehlt: {}", data_dir.display()).into(),
+            )))
+        }
+        Err(e) => Err(unusable(e.to_string())),
     }
-    Err(CliError::from_contextra(&ContextraError::NotFound(
-        format!("Datenverzeichnis fehlt: {}", data_dir.display()).into(),
-    )))
 }
 
 /// Führt `contextra verify-erased` aus. Exit-Code für eine Quelle: `0` nur mit Löschbeleg ohne
@@ -816,6 +832,7 @@ pub async fn doctor(
     env: &BTreeMap<String, String>,
 ) -> Result<(String, u8), CliError> {
     let profile = config::resolve_profile(args.profile.as_deref(), env)?;
+    require_data_dir(data_dir)?;
     let db = open_db(data_dir, Some(&args.embed), profile, env).await?;
     let result = db.doctor().await;
     let (report, close_err) = finish_db_preserving(db, result).await?;

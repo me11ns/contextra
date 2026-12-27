@@ -1718,7 +1718,12 @@ async fn b813_mcp_reports_exceptions_unknown_and_unchecked_own_keys() {
     let mut unknown_only = contextra::EraseReport::default();
     unknown_only.stage = Some(contextra::EraseStage::Purged);
     unknown_only.exceptions_unknown = true;
-    let resp_unknown = crate::tools_erase::format_erase_response(&unknown_only, true, None);
+    let resp_unknown = crate::tools_erase::format_erase_response(
+        &unknown_only,
+        contextra_types::AwaitLevel::Purged,
+        true,
+        None,
+    );
     assert_eq!(resp_unknown["exceptions_unknown"], true, "{resp_unknown}");
     assert_eq!(
         resp_unknown["exceptions"],
@@ -1734,7 +1739,12 @@ async fn b813_mcp_reports_exceptions_unknown_and_unchecked_own_keys() {
     mixed
         .exceptions
         .push(contextra::ErasureException::OutOfScopeExternalCopies);
-    let resp_mixed = crate::tools_erase::format_erase_response(&mixed, true, None);
+    let resp_mixed = crate::tools_erase::format_erase_response(
+        &mixed,
+        contextra_types::AwaitLevel::Purged,
+        true,
+        None,
+    );
     assert_eq!(resp_mixed["exceptions_unknown"], true, "{resp_mixed}");
     assert_eq!(
         resp_mixed["exceptions"],
@@ -1745,7 +1755,12 @@ async fn b813_mcp_reports_exceptions_unknown_and_unchecked_own_keys() {
     // `#A10`: `EraseStage::Restricted` zählt bei `gated` mit und setzt `restricted = true`.
     let mut restricted = contextra::EraseReport::default();
     restricted.stage = Some(contextra::EraseStage::Restricted);
-    let resp_restricted = crate::tools_erase::format_erase_response(&restricted, true, None);
+    let resp_restricted = crate::tools_erase::format_erase_response(
+        &restricted,
+        contextra_types::AwaitLevel::Purged,
+        true,
+        None,
+    );
     assert_eq!(resp_restricted["state"], "restricted", "{resp_restricted}");
     assert_eq!(resp_restricted["gated"], true, "{resp_restricted}");
     assert_eq!(resp_restricted["restricted"], true, "{resp_restricted}");

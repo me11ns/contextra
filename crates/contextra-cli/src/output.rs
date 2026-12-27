@@ -119,6 +119,22 @@ fn stage_or_none(stage: Option<EraseStage>) -> &'static str {
     stage.map_or("none", stage_label)
 }
 
+/// Unter einer Sperre ist die Stufe nie `purged` (`L-8`, `B-872`), auch wenn der Beleg es sagt.
+fn shown_stage(
+    stage: Option<EraseStage>,
+    exceptions: Option<&[ErasureException]>,
+) -> Option<EraseStage> {
+    let held = exceptions
+        .unwrap_or_default()
+        .iter()
+        .any(|e| matches!(e, ErasureException::LegalHold { .. }));
+    if held {
+        Some(EraseStage::Restricted)
+    } else {
+        stage
+    }
+}
+
 fn exception_labels(exceptions: &[ErasureException]) -> Vec<String> {
     exceptions.iter().map(|e| format!("{e:?}")).collect()
 }
@@ -427,6 +443,7 @@ fn basis_label(basis: PurgeBasis) -> &'static str {
 /// # Errors
 /// Bei einem Serialisierungsfehler.
 pub fn format_verify_erased(report: &VerifyReport, json: bool) -> Result<String, CliError> {
+    let stage = shown_stage(report.stage, report.exceptions.as_deref());
     let mut basis = None;
     let (evidence, records, receipt) = match &report.evidence {
         ErasureEvidence::Unknown => ("unknown", None, None),
@@ -462,7 +479,7 @@ pub fn format_verify_erased(report: &VerifyReport, json: bool) -> Result<String,
             "derived_kept": known(report.derived_kept.map(Into::into)),
             "evidence": evidence,
             "basis": basis,
-            "stage": report.stage.map(stage_label),
+            "stage": stage.map(stage_label),
             "remaining_records": records,
             "erasure_id": receipt.map(|(id, _)| id),
             "completed_at_ms": receipt.map(|(_, at)| at),
@@ -473,7 +490,7 @@ pub fn format_verify_erased(report: &VerifyReport, json: bool) -> Result<String,
     }
     let mut out = format!(
         "evidence={evidence} stage={} timestamp={}",
-        stage_or_none(report.stage),
+        stage_or_none(stage),
         report.timestamp
     );
     if let Some(records) = records {
@@ -985,5 +1002,28 @@ mod tests {
         assert_eq!(v["skipped"][0]["reason"], "Dateityp wird nicht unterstützt");
         assert_eq!(v["warnings"][0]["path"], "/tmp/b.eml");
         assert_eq!(v["warnings"][0]["detail"], "Anhang übersprungen");
+    }
+
+    #[test]
+    fn b872_sperre_zeigt_nie_purged() {
+        let hold = [ErasureException::LegalHold {
+            checkpoint: "c".into(),
+        }];
+        let purged = Some(EraseStage::Purged);
+        assert_eq!(
+            shown_stage(purged, Some(&hold)),
+            Some(EraseStage::Restricted)
+        );
+        assert_eq!(shown_stage(purged, Some(&[])), purged);
+        assert_eq!(shown_stage(purged, None), purged);
+    }
+
+    /// `B-870`: Fremdtext schreibt die Terminalanzeige nicht um.
+    #[test]
+    fn b870_steuerzeichen_werden_maskiert() {
+        assert_eq!(
+            printable("a\u{1b}[2J\r\u{7}b\n\tc"),
+            "a\u{fffd}[2J\u{fffd}\u{fffd}b\n\tc"
+        );
     }
 }

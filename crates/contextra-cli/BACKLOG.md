@@ -13,6 +13,8 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 | `B-851` | P2 | Rest von CLI-Löschbefehl und Nachweis (`SPEC §9.3`): `export`/`import` (HPKE, 1.0). Erledigt (`AP5`/`AP7`): `verify-proof <datei> --pubkey <pfad-oder-hex> --store-id <hex> [--json]` (`EXIT_PROOF_INVALID = 8`), `--proof-out` bei `verify-erased`, `store_id`/`proof_verifying_key` in `doctor`, `delete` = logisches Retire (`Retired`), `--stage crypto-erased` (+ `crypto_erased`), `erase_exit` = `EXIT_POLICY` (`10`) bei `Restricted`, globales `--profile` / `CONTEXTRA_PROFILE`. | `B-301`, `B-302` | `D-203` | Soll |
 | `B-852` | P2 | `contextra doctor` um Linux-Hardware-Prüfungen (`/proc/mounts` `barrier=1`/`data=ordered`, `/sys/block/<dev>/queue/fua`, NVMe-VWC, `fsync`-Latenzprobe `< 20 µs`, RTC-/NTS-Prüfung in `Regulated`) erweitern. | `B-203` | `D-201`, `D-203` | Soll |
 | `B-857` | P3 | Schlüssel auf unverschlüsseltem Bestand meldet der Store als `UnsupportedStoreVersion` „verschlüsselter Store ohne keys.hdr“ (`contextra-store/src/lsm/recovery.rs:preflight`), was in die Irre führt. CLI/MCP ergänzen nur einen Hinweis (`contextra-mcp/src/key_source.rs:explain_open_error`). | `store` | Audit F4 | Statisch geprüft |
+| `B-872` | P2 | `verify-proof` bindet den Beleg nicht an Quelle oder Löschauftrag (`subject_hash` braucht den Installationsschlüssel). Der CLI-Teil ist erledigt: `verify-erased` zeigt unter `LegalHold` `stage=restricted` und endet mit `10`. | `contextra` | `L-7`, `L-8` | Statisch geprüft |
+| `B-874` | P2 | `erase --resume`: Ein durch `LegalHold` gesperrter offener Auftrag zählt nur als Rückstand (Exit `7`, nie Erfolg), nicht als `10` (`D-230`). `ErasureBacklog` unterscheidet gesperrte Aufträge nicht. | `contextra-engine`, Hold-API | `D-230` | Statisch geprüft |
 | `B-39c` | P4 | Unterkommando `wal repair`. | — | `D-171` | Soll |
 | `B-32` | P4 | Unterkommando `reembed`. | `B-26` | `D-171` | Soll |
 
@@ -46,22 +48,8 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 - **Prozessabbruch:** `tests/erase_batch.rs::kill_waehrend_des_loeschens_wird_fortgesetzt` beendet das Binary ohne Testfeatures mit SIGKILL und prüft nach `erase --resume`, dass keine Quelle halb gelöscht ist. **Stand 2026-12-24 (`65995cb71`):** `erase_batch` 6/7 grün (inkl. `rest_meldet_nie_purged_und_bericht_ohne_quelle`, jetzt mit Rest unter `keys/.subjects.kdb.0.0.tmp` wegen `B-583`); `kill_waehrend_des_loeschens_wird_fortgesetzt` in Runde 5 rot wegen `B-585` (`Katalogzeilen weichen von ACT8 ab`, siehe Store-Backlog).
 - Übrige L-Punkte: `contextra-engine` und `contextra-store`.
 
-## Abgebrochene Prüfwelle 2026-12-26 (in Arbeitsbaum übernommen, Prüflauf offen)
+## Stand 2026-12-26 (`B-863` bis `B-871`, `B-873` erledigt)
 
-Code aus `wt/prod-cli` (`fa03af04f`, `B-863`..`B-870`) und der Signal-Patch `prod-cli-run_stdio_until.patch` (`B-873`: `McpServer::run_stdio_until` + `shutdown_background` + `tests/mcp_signal.rs`) wurden in den Hauptarbeitsbaum übernommen und mit `AP5`/`AP6`/`AP7`/`B-765` zusammengeführt (`emit_with_code` auch auf `DropCollection`/`EraseTenant`, `held_stage` auch auf `drop_collection`/`erase_tenant`, `--confirm-keep-derived` auch in `erase --resume`-Sperre). Noch nicht übersetzt oder getestet; zentraler Build-, Test-, Clippy- und Zero-Panic-Lauf durch Orchestrator ausstehend.
-
-Befunde aus dieser Welle (Prüflauf offen):
-
-| ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
-| --- | --- | --- | --- | --- | --- |
-| `B-863` | P0 | `commands.rs:verify_erased`: `--proof-out` behält Prüfbericht und Exit-Code (`settle`), exportiert nur bei belegter Löschung und eindeutigem Beleg (`export_proof`). | Prüflauf | `SPEC §9.2.1`, `§9.3` | Ungeprüft |
-| `B-864` | P0 | `commands.rs:{erase,delete}`: `--report`/`--proof-out` vorab gegen Datenverzeichnis und Schlüsseldatei geprüft (`check_output_path`), atomar + `sync_all` (`write_durably`), Ausgabe/Exit-Code bleiben bei Schreibfehler erhalten (`settle`). | Prüflauf | `SPEC §9.2.1`, `§9.3` | Ungeprüft |
-| `B-865` | P0 | `lib.rs:parse_erase`: `erase --resume` weist `--report`, `--stage`, `--reason`, `--cascade`, `--keep-derived`, `--confirm-keep-derived`, `--collection` ab (`new_job_only`). | Prüflauf | `SPEC §9.2.1`, `§9.3` | Ungeprüft |
-| `B-866` | P1 | `commands.rs`/`main.rs`: `erase`/`delete`/`verify-erased --bytes` legen kein Datenverzeichnis an (`require_data_dir`, `resolve_existing_data_dir`); `--bytes` prüft `files_scanned > 0` und leere `hardlinked_files`. | Prüflauf | `SPEC §9.2.1`, `§9.3` | Ungeprüft |
-| `B-867` | P1 | `commands.rs:{erase,drop_collection,erase_tenant,purge,verify_erased}`: `LegalHold`/`Restricted` liefert Exit `10` (`held_stage`, `legal_hold`). | Prüflauf | `SPEC §9.2.1`, `§9.3` | Ungeprüft |
-| `B-868` | P1 | `main.rs`: alle `println!`/`print!`/`eprintln!` durch `emit`/`emit_with_code`/`complain`/`print_info` ersetzt (`SPEC §4 R-1`). | Prüflauf | `SPEC §9.2.1`, `§9.3` | Ungeprüft |
-| `B-869` | P2 | `commands.rs:{verify_proof,load_pubkey}`: Fremddateien begrenzt gelesen (`read_bounded`, 64 KiB / 1 KiB). | Prüflauf | `SPEC §9.2.1`, `§9.3` | Ungeprüft |
-| `B-870` | P2 | `output.rs`: `verify-proof` meldet `stage=restricted` bei `LegalHold`-Flag; `doctor` bindet `healthy` an `code == 0` (`format_doctor_checked`); Steuerzeichen maskiert (`printable`). | Prüflauf | `SPEC §9.2.1`, `§9.3` | Ungeprüft |
-| `B-871` | P2 | `main.rs`: `doctor`, `ingest`, `search` auf einem vertippten `--data-dir` legen einen leeren Store an; `doctor` meldet ihn `healthy=true`. `e2e` erwartet für `doctor` auf nicht anlegbarem Pfad Exit 1, die Änderung braucht eine Vertragsentscheidung. | Entscheidung | `SPEC §9.3` | Statisch geprüft |
-| `B-872` | P2 | `verify-proof` bindet den Beleg nicht an Quelle oder Löschauftrag (`subject_hash` braucht den Installationsschlüssel); `verify-erased` meldet bei `LegalHold` in den Ausnahmen weiter `stage=purged` (CLI setzt nur Exit 10). Beides braucht die Fassade bzw. Engine. | `engine` | `L-7`, `L-8` | Statisch geprüft |
-| `B-873` | P2 | `contextra mcp` beendet bei `SIGTERM`/`SIGINT` geordnet über `McpServer::run_stdio_until` samt `shutdown_background` (`src/mcp.rs`, `src/main.rs`, `tests/mcp_signal.rs`, `README.md`). | Prüflauf | `INV-MCP-1` | Ungeprüft |
+- **Verifiziert** (`cargo test -p contextra-cli -p contextra-mcp --locked`, je Befund Rot-Probe durch Zurücknehmen der Änderung): `B-863` bis `B-870` und `B-873` wie in der Prüfwelle übernommen; Tests in `tests/output_safety.rs`, `tests/mcp_signal.rs` und den Modultests.
+- **`B-871` (entschieden):** `doctor` und `search` legen wie die Löschbefehle keinen Store an. Fehlender Pfad: Exit `3`; nicht erreichbarer Pfad (unter einer Datei): Exit `1`, wie `e2e` es verlangt. `ingest` und `mcp` legen weiter an.
+- **Laufzeit:** `tests/erase_batch.rs` braucht im Debug-Build rund 11 Minuten, `tests/ops_commands.rs` rund 6.
