@@ -452,6 +452,7 @@ pub fn format_verify_erased(report: &VerifyReport, json: bool) -> Result<String,
         ErasureEvidence::Pending => ("pending", None, None),
         // Gelöscht, aber der Plattenscan steht aus oder konnte nichts prüfen: nie `purged`.
         ErasureEvidence::Unscanned => ("unscanned", None, None),
+        ErasureEvidence::Restricted => ("restricted", None, None),
         ErasureEvidence::Purged {
             erasure_id,
             completed_at_ms,

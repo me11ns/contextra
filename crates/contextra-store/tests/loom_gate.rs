@@ -351,3 +351,44 @@ fn loom_abort_hold_crash_lets_erase_stay_consistent() {
         assert_eq!(model.gate_discard_rule(doc_key, 2), DiscardRule::MayDrop);
     });
 }
+
+/// `D-231`: Ein neuer Hold auf ein `Restricted`-Dokument gegen die Aufhebung des letzten
+/// alten Holds. Das Dokument bleibt in jeder Verschränkung `Restricted`; kein Weg führt zurück
+/// zu `Live` oder `Gated`, die aufgeschobene Löschung geht nicht verloren.
+#[test]
+fn loom_release_vs_neuer_hold_auf_restricted_behaelt_die_sperre() {
+    builder().check(|| {
+        let model = Arc::new(HoldRaceModel::new());
+        let doc_key = b"t:1:doc:restricted";
+        let token = model.begin_hold(doc_key, "h1").unwrap();
+        model.commit_hold(doc_key, token).unwrap();
+        assert!(matches!(
+            model.gate_and_decide_erase(doc_key, 1),
+            EraseHoldDecision::Restricted { .. }
+        ));
+
+        let h_model = Arc::clone(&model);
+        let hold_t = thread::spawn(move || {
+            let token = h_model.begin_hold(doc_key, "h2").unwrap();
+            h_model.commit_hold(doc_key, token).unwrap();
+        });
+        let r_model = Arc::clone(&model);
+        let release_t = thread::spawn(move || {
+            // Während `HoldRekeying` kennt der Zustand `h1` nicht: erneut versuchen.
+            loop {
+                match r_model.release_hold(doc_key, "h1") {
+                    Ok(_) => break,
+                    Err(_) => r_model.wait_while_rekeying(doc_key),
+                }
+            }
+        });
+        hold_t.join().unwrap();
+        release_t.join().unwrap();
+
+        assert!(
+            matches!(model.doc_state(doc_key), DocHoldState::Restricted { ref hold_ids, .. } if hold_ids.len() == 1),
+            "{:?}",
+            model.doc_state(doc_key)
+        );
+    });
+}

@@ -77,7 +77,7 @@ mod batch_read;
 pub(crate) mod catalog_kv;
 pub mod catalog_state;
 pub mod config;
-mod doc_keys;
+pub(crate) mod doc_keys;
 pub(crate) mod engine;
 pub(crate) mod guard;
 mod keys;

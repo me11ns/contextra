@@ -27,7 +27,7 @@ use std::sync::Arc;
 pub(crate) const HOLDS_FILE_NAME: &str = "holds.bin";
 
 const HOLDS_MAGIC: &[u8; 8] = b"CTXHLD01";
-const HOLDS_VERSION: u16 = 1;
+const HOLDS_VERSION: u16 = 2;
 const HOLDS_FLAG_PLAIN: u8 = 0;
 const HOLDS_FLAG_ENCRYPTED: u8 = 1;
 const HOLDS_HEADER_LEN: usize = 16;
@@ -46,6 +46,7 @@ const HOLD_GATE_ID_DOMAIN: &[u8] = b"CTX-HOLD-GATE-V1";
 
 const MAX_DOCS: usize = 1_000_000;
 const MAX_HOLDS_PER_DOC: usize = 65_536;
+const MAX_RESTRICTED_KEYS: usize = 1_000_000;
 
 /// Berechnet den deterministischen 32-Byte-Dokument-Hash ohne I/O.
 ///
@@ -135,6 +136,15 @@ pub enum LegalHoldReleaseOutcome {
     },
 }
 
+/// Hold-Stand eines Dokuments (`D-231`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HoldState {
+    /// Aktive Hold-Kennungen.
+    pub holds: BTreeSet<String>,
+    /// `true`, wenn eine Löschung verlangt, aber aufgeschoben ist.
+    pub restricted: bool,
+}
+
 /// Interner Eintrag eines einzelnen Holds pro Dokument.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HoldEntry {
@@ -153,6 +163,9 @@ pub(crate) struct DocHolds {
     pub holds: BTreeMap<String, HoldEntry>,
     pub restricted: bool,
     pub erasure_id: Option<ErasureId>,
+    /// Gesperrte Datensatz- und Vektorschlüssel (PII-frei), damit die Lesesperre den Neustart
+    /// übersteht.
+    pub restricted_keys: BTreeSet<Vec<u8>>,
 }
 
 impl DocHolds {
@@ -286,6 +299,7 @@ impl HoldStore {
                 holds: BTreeMap::new(),
                 restricted: false,
                 erasure_id: None,
+                restricted_keys: BTreeSet::new(),
             });
             doc.tenant = tenant;
             doc.collection = collection;
@@ -332,12 +346,16 @@ impl HoldStore {
         else {
             return Ok(None);
         };
-        let is_empty = self
+        let (is_empty, restricted) = self
             .docs
             .get(doc_key_hash)
-            .is_none_or(|doc| doc.holds.is_empty());
-        let released_last_hold_key_id = if is_empty {
+            .map_or((true, false), |doc| (doc.holds.is_empty(), doc.restricted));
+        // Ein gesperrtes Dokument bleibt verzeichnet, bis die Löschung nachgeholt ist: Sonst
+        // wäre es nach einem Absturz wieder regulär lesbar.
+        if is_empty && !restricted {
             self.docs.remove(doc_key_hash);
+        }
+        let released_last_hold_key_id = if is_empty {
             removed_entry.hold_key_id
         } else {
             None
@@ -356,12 +374,14 @@ impl HoldStore {
         &mut self,
         doc_key_hash: &[u8; 32],
         erasure_id: Option<ErasureId>,
+        keys: BTreeSet<Vec<u8>>,
     ) -> Result<bool, ErasureError> {
         let Some(backup) = self.docs.get(doc_key_hash).cloned() else {
             return Ok(false);
         };
         if let Some(doc) = self.docs.get_mut(doc_key_hash) {
             doc.restricted = true;
+            doc.restricted_keys.extend(keys);
             if doc.erasure_id.is_none() {
                 doc.erasure_id = erasure_id;
             }
@@ -371,6 +391,43 @@ impl HoldStore {
             return Err(err);
         }
         Ok(true)
+    }
+
+    /// Entfernt den Eintrag eines gesperrten Dokuments ohne verbleibende Holds und persistiert
+    /// atomar. Liefert den entfernten Eintrag.
+    pub(crate) async fn end_restriction_and_persist(
+        &mut self,
+        doc_key_hash: &[u8; 32],
+    ) -> Result<Option<DocHolds>, ErasureError> {
+        let releasable = self
+            .docs
+            .get(doc_key_hash)
+            .is_some_and(|doc| doc.holds.is_empty() && doc.restricted);
+        if !releasable {
+            return Ok(None);
+        }
+        let removed = self.docs.remove(doc_key_hash);
+        if let Err(err) = self.persist().await {
+            if let Some(prev) = removed {
+                self.docs.insert(*doc_key_hash, prev);
+            }
+            return Err(err);
+        }
+        Ok(removed)
+    }
+
+    /// Ob in der Collection eine aufgeschobene Löschung steht.
+    pub(crate) fn has_restricted(&self, tenant: u32, col: u32) -> bool {
+        self.docs
+            .values()
+            .any(|d| d.tenant == tenant && d.collection == col && d.restricted)
+    }
+
+    /// Ob in der Collection (ohne `col`: beim Mandanten) ein Dokument gehalten oder gesperrt ist.
+    pub(crate) fn has_entries(&self, tenant: u32, col: Option<u32>) -> bool {
+        self.docs
+            .values()
+            .any(|d| d.tenant == tenant && col.is_none_or(|c| d.collection == c))
     }
 
     /// Liefert alle aktiven Legal Holds für einen Mandanten (optional gefiltert auf eine Collection).
@@ -457,9 +514,15 @@ impl HoldStore {
             }
             match pattern {
                 KeyPattern::Exact(raw) => {
+                    for doc in self.docs.values() {
+                        if doc.restricted_keys.contains(raw) {
+                            matched.extend(doc.holds.keys().cloned());
+                        }
+                    }
                     if let Some(sid) = store_id {
                         if let Some((tenant, col, doc_key)) =
                             crate::record::decode_manifest_key(raw)
+                                .or_else(|| crate::lsm::doc_keys::decode_erase_intent_key(raw))
                         {
                             let hash = document_id_32(
                                 &sid,
@@ -659,14 +722,17 @@ impl HoldStore {
     }
 
     fn encode_payload(docs: &BTreeMap<[u8; 32], DocHolds>) -> Result<Vec<u8>, ErasureError> {
-        let non_empty_count = docs.values().filter(|d| !d.holds.is_empty()).count();
+        let non_empty_count = docs
+            .values()
+            .filter(|d| !d.holds.is_empty() || d.restricted)
+            .count();
         let doc_count = u32::try_from(non_empty_count)
             .map_err(|_| ErasureError::InvalidTarget("too many held documents"))?;
         let mut out = Vec::with_capacity(4 + non_empty_count.saturating_mul(96));
         out.extend_from_slice(&doc_count.to_le_bytes());
 
         for doc in docs.values() {
-            if doc.holds.is_empty() {
+            if doc.holds.is_empty() && !doc.restricted {
                 continue;
             }
             out.extend_from_slice(&doc.tenant.to_le_bytes());
@@ -679,6 +745,15 @@ impl HoldStore {
                     out.extend_from_slice(&eid.0);
                 }
                 None => out.push(0),
+            }
+            let key_count = u32::try_from(doc.restricted_keys.len())
+                .map_err(|_| ErasureError::InvalidTarget("too many restricted keys"))?;
+            out.extend_from_slice(&key_count.to_le_bytes());
+            for key in &doc.restricted_keys {
+                let key_len = u16::try_from(key.len())
+                    .map_err(|_| ErasureError::InvalidTarget("restricted key exceeds u16"))?;
+                out.extend_from_slice(&key_len.to_le_bytes());
+                out.extend_from_slice(key);
             }
             let hold_count = u32::try_from(doc.holds.len())
                 .map_err(|_| ErasureError::InvalidTarget("too many holds on document"))?;
@@ -739,9 +814,21 @@ impl HoldStore {
                     ))
                 }
             };
+            let key_count = usize::try_from(r.read_u32()?)
+                .map_err(|_| ErasureError::Io("holds key_count überläuft usize".into()))?;
+            if key_count > MAX_RESTRICTED_KEYS {
+                return Err(ErasureError::Io(
+                    "holds.bin zu viele gesperrte Schlüssel".into(),
+                ));
+            }
+            let mut restricted_keys = BTreeSet::new();
+            for _ in 0..key_count {
+                let len = usize::from(r.read_u16()?);
+                restricted_keys.insert(r.read_bytes(len)?.to_vec());
+            }
             let hold_count = usize::try_from(r.read_u32()?)
                 .map_err(|_| ErasureError::Io("holds hold_count überläuft usize".into()))?;
-            if hold_count == 0 || hold_count > MAX_HOLDS_PER_DOC {
+            if (hold_count == 0 && !restricted) || hold_count > MAX_HOLDS_PER_DOC {
                 return Err(ErasureError::Io(
                     "holds.bin ungültige Hold-Anzahl je Dokument".into(),
                 ));
@@ -790,6 +877,7 @@ impl HoldStore {
                     holds,
                     restricted,
                     erasure_id,
+                    restricted_keys,
                 },
             );
         }
@@ -890,6 +978,7 @@ mod tests {
                 holds,
                 restricted: true,
                 erasure_id: Some(ErasureId([0xAB; 16])),
+                restricted_keys: BTreeSet::from([b"t:1:c:2:r:0".to_vec()]),
             },
         );
         docs

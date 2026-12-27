@@ -794,8 +794,17 @@ impl CollectionHandle {
         let initiates_purge = matches!(level, AwaitLevel::CryptoErased | AwaitLevel::Purged);
         // Vor den Quellen: Bricht der Lauf ab, stehen sie noch und derselbe Aufruf setzt fort.
         let gone = if initiates_purge && kept.values().any(|d| !d.is_empty()) {
-            self.detach_sources(&accepted.iter().cloned().collect(), options)
-                .await?
+            // Gehaltene Wurzeln werden nicht ausgeblendet; ihre Ableitungen behalten den Verweis.
+            let mut going = BTreeSet::new();
+            for doc_key in &accepted {
+                if !self
+                    .is_held_or_restricted(self.tenant, self.col, doc_key)
+                    .await?
+                {
+                    going.insert(doc_key.clone());
+                }
+            }
+            self.detach_sources(&going, options).await?
         } else {
             BTreeSet::new()
         };
@@ -1009,9 +1018,25 @@ impl CollectionHandle {
         let mut blocked: BTreeMap<DocKey, ContextraError> = BTreeMap::new();
         let mut resumed: BTreeMap<DocKey, usize> = BTreeMap::new();
         let mut crypto_resumed: BTreeMap<DocKey, usize> = BTreeMap::new();
+        // Vor jedem Retire: Ein nicht lesbarer Hold-Stand bricht alles ab (`D-231`).
+        let mut held = BTreeSet::new();
+        let mut released = BTreeSet::new();
+        for doc_key in &docs {
+            let state = self.hold_state_of(self.tenant, self.col, doc_key).await?;
+            if !state.holds.is_empty() {
+                held.insert(doc_key.clone());
+            } else if state.restricted {
+                if let Ok(tenant) = u32::try_from(self.tenant.as_u64()) {
+                    self.storage
+                        .lift_restriction(tenant, self.col.as_u32(), doc_key.as_bytes())
+                        .await?;
+                    released.insert(doc_key.clone());
+                }
+            }
+        }
         if kernel_job {
             let mut wanted = BTreeMap::new();
-            for doc_key in &docs {
+            for doc_key in docs.iter().filter(|d| !held.contains(*d)) {
                 let source = self
                     .storage
                     .source_record(self.tenant, self.col, doc_key)
@@ -1077,7 +1102,9 @@ impl CollectionHandle {
 
         let retire: Vec<DocKey> = docs
             .iter()
-            .filter(|d| !blocked.contains_key(*d) && !crypto_resumed.contains_key(*d))
+            .filter(|d| {
+                !blocked.contains_key(*d) && !crypto_resumed.contains_key(*d) && !held.contains(*d)
+            })
             .cloned()
             .collect();
         let mut manifests: BTreeMap<DocKey, Option<DocumentManifest>> = retire
@@ -1085,6 +1112,13 @@ impl CollectionHandle {
             .cloned()
             .zip(self.retire_documents(&retire, level, options).await?)
             .collect();
+        if let Ok(tenant) = u32::try_from(self.tenant.as_u64()) {
+            for doc_key in &released {
+                self.storage
+                    .end_restriction(tenant, self.col.as_u32(), doc_key.as_bytes())
+                    .await?;
+            }
+        }
 
         // Nach erfolgreichem Retire (oder falls bereits weich gelöscht) alle Datensätze lesen:
         // Kein neues upsert kann mehr in diesen Löschvorgang fallen (`A1b`). Aktuelle
@@ -1114,6 +1148,11 @@ impl CollectionHandle {
                         crypto_erased: true,
                     }),
                 });
+                continue;
+            }
+            if held.contains(&doc_key) {
+                let outcome = self.restrict_document(&doc_key, level, options).await;
+                items.push(BatchEraseItem { doc_key, outcome });
                 continue;
             }
             let manifest = manifests.remove(&doc_key).flatten();
@@ -1652,6 +1691,18 @@ impl CollectionHandle {
         }
         revoked_keys.extend(older.revoked_keys);
 
+        // Gehaltene Dokumente bleiben unangetastet, auch ihre alten Fassungen.
+        let mut held = 0usize;
+        for doc_key in documents.keys().cloned().collect::<Vec<_>>() {
+            if self
+                .is_held_or_restricted(self.tenant, self.col, &doc_key)
+                .await?
+            {
+                documents.remove(&doc_key);
+                held = held.saturating_add(1);
+            }
+        }
+
         let options = EraseOptions {
             reason: ErasureReason::OperatorAction,
             ..EraseOptions::default()
@@ -1676,7 +1727,11 @@ impl CollectionHandle {
             marks = self.confirm_marks(marks).await?;
         }
         let mut outcome = EraseOutcome {
-            stage: EraseStage::Purged,
+            stage: if held == 0 {
+                EraseStage::Purged
+            } else {
+                EraseStage::Restricted
+            },
             affected_slots: 0,
             exceptions: Vec::new(),
             exceptions_unknown: false,

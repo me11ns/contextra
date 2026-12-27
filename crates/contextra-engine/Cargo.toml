@@ -161,3 +161,7 @@ path = "tests/vector_durability.rs"
 [[test]]
 name = "reopen_cutover"
 path = "tests/reopen_cutover.rs"
+
+[[test]]
+name = "legal_hold"
+path = "tests/legal_hold.rs"

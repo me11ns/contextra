@@ -84,7 +84,7 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 ### Übergabe aus `contextra-types` (erledigt)
 
 - `EraseStage::Restricted` ergänzt (`erasure/mod.rs`, Labels in `contextra-mcp` und `contextra-cli`); `MAX_RECORD_BYTES` verweist auf `contextra_types::MAX_RECORD_BYTES_BASE`; `metrics_names.rs` entfernt (`B-701`, kein benannter Leser).
-- Offen: `Restricted` wird noch von keinem Pfad erzeugt (kommt mit `LegalHold`/`Hold-DEK`, `D-203`). `decay_factor(_wallclock)` mit `access_count`: kein externer Aufrufer in `rg` gefunden.
+- `Restricted` erzeugt der Legal Hold (`D-231`); der Verfallsweg (`decay`) erzeugt ihn nicht. `decay_factor(_wallclock)` mit `access_count`: kein externer Aufrufer in `rg` gefunden.
 
 ### Übergabe Hintergrund-Kalibrierung & Cutover-Isolation (Stand 2026-12-21)
 
@@ -146,7 +146,7 @@ Zustandsautomat an einer Stelle: `src/erasure/kernel.rs::drive_job`. Wiederaufna
 | `L-5` | `ohne_plattenscan_kein_purged`, `rest_im_plattenscan_widerlegt_den_beleg`, `wiederholung_nach_rest_meldet_nicht_purged`, `verlorener_scan_*`; Fassade `gefundener_rest_ergibt_purging`, `abgebrochener_scan_ergibt_nie_purged`, `short_text_is_not_reported_clean` | Engine Verifiziert (`--lib`); Fassade, CLI, MCP hier nicht geprüft |
 | `L-6` | Verschlüsselung und Löschung über die Bibliothek: `matrix_verschluesselt_*` | Bibliothek Verifiziert; CLI, MCP nicht Teil der Engine |
 | `L-7` | keine | Fehlt (`CryptoShred`, Proof v4: `AP3`, `AP5`) |
-| `L-8` | Ableitungen: `relations.rs` (`erase_cascade_*`, `purged_mit_keep_*`) | `LegalHold` und `drop_collection` Fehlt (`AP4`, `AP6`) |
+| `L-8` | Ableitungen: `relations.rs`; Hold: `tests/legal_hold.rs` (`D-231`) | `LegalHold` in der Engine umgesetzt (`set_hold`, `release_hold`, `hold_state`, `ErasureEvidence::Restricted`); Fassade, CLI, MCP offen (`AP4`) |
 | `L-9` | keine in der Engine (`tests/e2e`, `B-1003`) | Ungeprüft |
 
 ## Abgebrochene Prüfwelle 2026-12-26

@@ -219,7 +219,17 @@ impl CollectionHandle {
         for source in sources {
             dependents.extend(self.stored_dependents(source).await?);
         }
-        let dependents: Vec<DocKey> = dependents.difference(sources).cloned().collect();
+        // Gehaltene Ableitungen lassen sich nicht umschreiben; sie behalten ihren Verweis.
+        let mut free = Vec::new();
+        for doc_key in dependents.difference(sources) {
+            if !self
+                .is_held_or_restricted(self.tenant, self.col, doc_key)
+                .await?
+            {
+                free.push(doc_key.clone());
+            }
+        }
+        let dependents = free;
         if dependents.is_empty() {
             return Ok(BTreeSet::new());
         }

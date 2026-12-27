@@ -8,6 +8,8 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 
 **`B-770` (Differentialtest, `ENOENT`), Stand 2026-12-25, Ursache offen:** `557a91ed5` hatte versehentlich eine Probe eingecheckt (`drop(storage); // TEMP-OHNE-CLOSE`, beide `Restart`-Zweige in `tests/differential/redb_operation_sequence.rs`); `close().await` (`B-525`) steht wieder, der Test nennt jetzt vor dem Fehler die Operation (`op N: …`). Der CI-Fehler ließ sich nicht nachstellen: 21 Läufe des Tests ohne `close` mit der CI-Saat in drei Prozessen und rund 280 Zufallsrunden mit `drop` und Wiederöffnen ohne Fehler. Damit ist **nicht belegt**, dass das Wiederöffnen nach `drop` ohne `close` die Ursache war oder fehlerfrei ist. Tritt der Fehler wieder auf, zuerst die letzte `op`-Zeile im Log lesen.
 
+**Legal Hold (`AP4`, `D-231`), Stand 2026-12-26:** Überschreibende Commits, `DropCollection`, Cutover mit aufgeschobener Löschung, Löschaufträge und Schlüsselwiderruf werden für gehaltene Dokumente abgelehnt; die Lesesperre der Datensätze übersteht den Neustart (`holds.bin` Version 2); unlesbares Register ist fail-closed. Schnittstelle: `set_legal_hold`, `release_legal_hold`, `hold_state`, `mark_held_doc_restricted`, `lift_restriction`, `end_restriction`, `has_restricted_documents`. Offen: `Hold-DEK` schlüsselt nichts um; `set_hold` gegen paralleles Überschreiben ist nur durch die Dokumentsperre der Engine geschützt, nicht durch den Store allein.
+
 ## Richtung (`D-211` — `O7 Single-Truth-8R`)
 
 Finaler 1.0-Architekturentscheid ist **`O7 — Single-Truth-8R`** ([`D-211`](../../docs/entscheidungen/D-211-single-truth-8r-architekturentscheid.md), [`docs/SPEC-IMPL-8R.md`](../../docs/SPEC-IMPL-8R.md)):
@@ -179,7 +181,7 @@ Abgleich der Kriterien (`AP0`, Store und Crypto). Verifiziert = in diesem Stand 
 | `L-5` | `data_dir_inventory::fremde_datei_verhindert_nur_das_siegel`, `seg_rewrite_enospc_is_pending_never_sealed`, `loeschkette_reste::unknown_files_keep_the_order_open` | Verifiziert für das Siegel; `basis` erst Engine und Fassade |
 | `L-6` | `LsmConfig::encryption_passphrase`, `LsmStorage::change_passphrase` (`tests/core/schluesselregister.rs`) | Teilweise; Rest `AP7` |
 | `L-7` | `contextra-crypto`: `tests/subject_keys.rs` (Widerruf, Absturz je Schritt), `subject_keys_leaves.rs`, `deletion_proof.rs` | Statisch für Crypto; Store hat Codecs und Fassade für Dokument-DEKs (`tests/core/record_versiegelt.rs`), noch ohne Schreiber und Leser (`B-573`) |
-| `L-8` | `subject_keys.rs:widerruf_entfernt_nur_das_subjekt_und_hold_bleibt_lesbar`; Store-`AP4` (`holds.rs`, `hold_coord.rs`, `gate.rs`, `erasure/mod.rs`, `lsm/engine.rs`) im Arbeitsbaum umgesetzt, Kompilier-/Testlauf ausstehend | Statisch geprüft (`AP4` Store umgesetzt; Engine/Tests offen) |
+| `L-8` | `tests/fault/legal_hold.rs`, `loom_release_vs_neuer_hold_auf_restricted_behaelt_die_sperre`, `loom_set_hold_vs_erase_never_purges_confirmed_hold`, `subject_keys.rs:widerruf_entfernt_nur_das_subjekt_und_hold_bleibt_lesbar` | Store umgesetzt (`D-231`); offen: Umschlüsselung auf `Hold-DEK`, `drop_collection`-Abnahme mit Hold nur als Ablehnung |
 | `L-9` | keiner | Fehlt (`AP8`) |
 
 - **`B-596`** (P2, `L-3`): **Erledigt (`AP3-6`).** `lsm/ops/compaction.rs` versiegelt `hnsw-*.bin` unter Store-DEK (`CTXHNSW1`); `loeschkette_reste::encrypted_index_snapshot_is_not_stored_in_plaintext` reaktiviert und grün.

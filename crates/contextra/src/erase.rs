@@ -480,7 +480,8 @@ fn evidence_rank(evidence: &ErasureEvidence) -> u8 {
         ErasureEvidence::Unscanned => 3,
         ErasureEvidence::Pending => 4,
         ErasureEvidence::Retired { .. } => 5,
-        _ => 6,
+        ErasureEvidence::Restricted => 6,
+        _ => 7,
     }
 }
 
@@ -518,6 +519,7 @@ pub(crate) async fn verify_erased(
         // Offener oder gescheiterter Plattenscan ist nie `Purged` (`B-747`, `D-226`).
         ErasureEvidence::Pending | ErasureEvidence::Unscanned => Some(EraseStage::Purging),
         ErasureEvidence::Retired { .. } => Some(EraseStage::Retired),
+        ErasureEvidence::Restricted => Some(EraseStage::Restricted),
         _ => None,
     };
     let root = data_dir.to_path_buf();

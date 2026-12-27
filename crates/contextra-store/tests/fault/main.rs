@@ -31,6 +31,7 @@ mod fault_kinds;
 mod fsync_sites;
 mod gen_cutover;
 mod group_commit_actor;
+mod legal_hold;
 mod loeschkette_reste;
 mod replaced_sync_open;
 mod schluessel_absturz;

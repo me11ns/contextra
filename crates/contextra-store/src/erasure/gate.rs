@@ -420,6 +420,19 @@ impl GateSnapshot {
         snap
     }
 
+    /// Hebt die Lesesperre eines gehaltenen Dokuments samt ihrem Gate-Eintrag auf.
+    #[cfg(not(contextra_loom))]
+    pub fn without_restriction(
+        &self,
+        new_epoch: u64,
+        id: ErasureId,
+        doc_key_hash: &[u8; 32],
+    ) -> Self {
+        let mut snap = self.without_job(new_epoch, id);
+        snap.restricted_doc_hashes.remove(doc_key_hash);
+        snap
+    }
+
     #[cfg(not(contextra_loom))]
     pub fn with_restricted_doc_hash(&self, new_epoch: u64, doc_key_hash: [u8; 32]) -> Self {
         let mut snap = self.clone();

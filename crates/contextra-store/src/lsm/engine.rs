@@ -17,7 +17,7 @@ use crate::txn::{SnapshotGuard, SnapshotRegistry, TxBuffer};
 use crate::wal::mfw5::OpenReport;
 use bytes::Bytes;
 use contextra_ports::{
-    CommitApplier, CommitOutcome, CommitRequest, KvPair, ResourceTracker, StorageEngine,
+    CommitApplier, CommitOutcome, CommitRequest, KvPair, ResourceTracker, StagedOp, StorageEngine,
 };
 use contextra_types::{
     CatalogColId, ChunkSlot, CommitSeq, ContextraError, DocKey, Result, TenantId,
@@ -145,6 +145,9 @@ impl LsmStorage {
         if let Err(err) = self.ensure_open() {
             return CommitOutcome::Rejected(err);
         }
+        if let Err(err) = self.check_holds(&req).await {
+            return CommitOutcome::Rejected(err);
+        }
         self.pipeline.submit(req).await
     }
 
@@ -224,6 +227,109 @@ impl LsmStorage {
         self.pipeline.budget()
     }
 
+    /// Gewöhnliche Schreiber dürfen das Manifest eines gehaltenen oder gesperrten Dokuments
+    /// nicht ändern (`D-231`): Die nächste Verdichtung entfernte sonst den gehaltenen Stand.
+    /// Ebenso bleibt eine Collection mit gehaltenen Dokumenten bestehen.
+    pub(crate) async fn check_holds(&self, req: &CommitRequest) -> Result<()> {
+        let held = || {
+            Err(ContextraError::PolicyViolation(
+                "Dokument steht unter Legal Hold".into(),
+            ))
+        };
+        match req {
+            CommitRequest::SubmitBatch { ops } => {
+                for op in ops {
+                    let manifest = match op {
+                        StagedOp::PutManifest {
+                            tenant,
+                            col,
+                            doc_key,
+                            ..
+                        }
+                        | StagedOp::DeleteManifest {
+                            tenant,
+                            col,
+                            doc_key,
+                            ..
+                        } => Some((*tenant, *col, doc_key.clone())),
+                        StagedOp::KvPut { key, .. } | StagedOp::KvDelete { key } => {
+                            crate::record::decode_manifest_key(key)
+                        }
+                        _ => None,
+                    };
+                    let Some((tenant, col, doc)) = manifest else {
+                        continue;
+                    };
+                    self.erasure.ensure_holds_readable()?;
+                    let hash = crate::erasure::holds::document_id_32(
+                        &self.store_id(),
+                        tenant.as_u64(),
+                        col.as_u32(),
+                        doc.as_bytes(),
+                    );
+                    if self.manifest_frozen(&hash) {
+                        return held();
+                    }
+                }
+                Ok(())
+            }
+            CommitRequest::CompactCutover { tenant, col, .. } => {
+                let Ok(tenant) = u32::try_from(tenant.as_u64()) else {
+                    return Ok(());
+                };
+                if self.has_restricted_documents(tenant, col.as_u32()).await? {
+                    return held();
+                }
+                Ok(())
+            }
+            CommitRequest::DropCollection {
+                tenant, intent_key, ..
+            } => {
+                let Ok(tenant) = u32::try_from(tenant.as_u64()) else {
+                    return Ok(());
+                };
+                self.erasure.ensure_holds_readable()?;
+                // `…:{tenant}:{col}`; ohne lesbare Kennung zählt der ganze Mandant.
+                let col = intent_key
+                    .rsplit(|b| *b == b':')
+                    .next()
+                    .and_then(|raw| std::str::from_utf8(raw).ok())
+                    .and_then(|raw| raw.parse::<u32>().ok());
+                if self
+                    .erasure
+                    .holds_store()
+                    .lock()
+                    .await
+                    .has_entries(tenant, col)
+                {
+                    return held();
+                }
+                Ok(())
+            }
+            CommitRequest::CreateCollection { .. } | CommitRequest::BindFingerprint { .. } => {
+                Ok(())
+            }
+        }
+    }
+
+    fn manifest_frozen(&self, hash: &[u8; 32]) -> bool {
+        use crate::erasure::hold_coord::DocHoldState;
+        match self.erasure.hold_coord().state(hash) {
+            DocHoldState::HoldRekeying { .. } | DocHoldState::Held { .. } => true,
+            // Nach dem letzten Hold darf erst nach `lift_restriction` ausgeblendet werden.
+            DocHoldState::Restricted { hold_ids, .. } => {
+                !hold_ids.is_empty()
+                    || self
+                        .erasure
+                        .gate_ref()
+                        .snapshot()
+                        .restricted_doc_hashes
+                        .contains(hash)
+            }
+            DocHoldState::Live | DocHoldState::Gated { .. } | DocHoldState::Purged => false,
+        }
+    }
+
     /// Liefert den primären Erasure-Kernel dieses Stores.
     pub fn erasure_kernel(&self) -> Arc<dyn contextra_ports::ErasureKernel> {
         Arc::clone(&self.erasure) as Arc<dyn contextra_ports::ErasureKernel>
@@ -243,13 +349,15 @@ impl LsmStorage {
         &self,
         tenant: u32,
         col: u32,
-        doc_key: &str,
+        doc_key: impl AsRef<[u8]>,
         hold_id: &str,
         reason: &str,
     ) -> Result<crate::erasure::LegalHoldRecord> {
         use crate::erasure::hold_coord::HoldCoordError;
 
         self.ensure_open()?;
+        let doc_key = doc_key.as_ref();
+        self.erasure.ensure_holds_readable()?;
         if doc_key.is_empty() {
             return Err(ContextraError::invalid_input(
                 "doc_key darf nicht leer sein",
@@ -272,12 +380,10 @@ impl LsmStorage {
         }
 
         let store_id = self.store_id();
-        let doc_key_hash = crate::erasure::holds::document_id_32(
-            &store_id,
-            u64::from(tenant),
-            col,
-            doc_key.as_bytes(),
-        );
+        let doc_key_hash =
+            crate::erasure::holds::document_id_32(&store_id, u64::from(tenant), col, doc_key);
+        // Bis zur Rückkehr unter der Kernel-Sperre: `accept` sieht den Hold ganz oder gar nicht.
+        let _kernel = self.erasure.state_ref().lock().await;
         if self
             .erasure
             .has_active_erasure_for_doc(tenant, col, doc_key)
@@ -359,13 +465,15 @@ impl LsmStorage {
         &self,
         tenant: u32,
         col: u32,
-        doc_key: &str,
+        doc_key: impl AsRef<[u8]>,
         hold_id: &str,
     ) -> Result<crate::erasure::LegalHoldReleaseOutcome> {
         use crate::erasure::hold_coord::{HoldCoordError, ReleaseOutcome};
         use crate::erasure::LegalHoldReleaseOutcome;
 
         self.ensure_open()?;
+        let doc_key = doc_key.as_ref();
+        self.erasure.ensure_holds_readable()?;
         if hold_id.is_empty() {
             return Err(ContextraError::invalid_input(
                 "hold_id darf nicht leer sein",
@@ -373,13 +481,10 @@ impl LsmStorage {
         }
 
         let store_id = self.store_id();
-        let doc_key_hash = crate::erasure::holds::document_id_32(
-            &store_id,
-            u64::from(tenant),
-            col,
-            doc_key.as_bytes(),
-        );
+        let doc_key_hash =
+            crate::erasure::holds::document_id_32(&store_id, u64::from(tenant), col, doc_key);
 
+        let _kernel = self.erasure.state_ref().lock().await;
         let mut holds = self.erasure.holds_store().lock().await;
         let backup = holds.get_doc(&doc_key_hash).cloned();
         let coord_outcome = self
@@ -447,6 +552,7 @@ impl LsmStorage {
         col: Option<u32>,
     ) -> Result<Vec<crate::erasure::LegalHoldRecord>> {
         self.ensure_open()?;
+        self.erasure.ensure_holds_readable()?;
         let holds = self.erasure.holds_store().lock().await;
         Ok(holds.list(tenant, col))
     }
@@ -456,14 +562,15 @@ impl LsmStorage {
         &self,
         tenant: u32,
         col: u32,
-        doc_key: &str,
+        doc_key: impl AsRef<[u8]>,
     ) -> Result<Vec<crate::erasure::LegalHoldRecord>> {
         self.ensure_open()?;
+        self.erasure.ensure_holds_readable()?;
         let doc_key_hash = crate::erasure::holds::document_id_32(
             &self.store_id(),
             u64::from(tenant),
             col,
-            doc_key.as_bytes(),
+            doc_key.as_ref(),
         );
         let holds = self.erasure.holds_store().lock().await;
         Ok(holds.active_for_doc(&doc_key_hash))
@@ -489,19 +596,31 @@ impl LsmStorage {
         &self,
         tenant: u32,
         col: u32,
-        doc_key: &str,
+        doc_key: impl AsRef<[u8]>,
         scope: contextra_ports::erasure::KeyScope,
         erasure_id: Option<contextra_types::ErasureId>,
     ) -> Result<Vec<String>> {
         use crate::erasure::hold_coord::{DocHoldState, EraseHoldDecision};
 
         self.ensure_open()?;
+        self.erasure.ensure_holds_readable()?;
         let doc_key_hash = crate::erasure::holds::document_id_32(
             &self.store_id(),
             u64::from(tenant),
             col,
-            doc_key.as_bytes(),
+            doc_key.as_ref(),
         );
+        let keys: std::collections::BTreeSet<Vec<u8>> = scope
+            .rules()
+            .iter()
+            .filter_map(|(pattern, verdict)| match (pattern, verdict) {
+                (
+                    contextra_ports::erasure::KeyPattern::Exact(key),
+                    contextra_ports::erasure::Verdict::In,
+                ) => Some(key.clone()),
+                _ => None,
+            })
+            .collect();
         let gate_id = erasure_id
             .unwrap_or_else(|| crate::erasure::holds::synthetic_hold_gate_id(&doc_key_hash));
 
@@ -539,11 +658,115 @@ impl LsmStorage {
         {
             let mut holds = self.erasure.holds_store().lock().await;
             holds
-                .mark_restricted_and_persist(&doc_key_hash, erasure_id)
+                .mark_restricted_and_persist(&doc_key_hash, erasure_id, keys)
                 .await
                 .map_err(ContextraError::from)?;
         }
         Ok(active_hold_ids)
+    }
+
+    /// Hold-Stand eines Dokuments (`D-231`).
+    ///
+    /// # Errors
+    /// `Storage`, wenn `holds.bin` unlesbar ist. Dann darf nichts gelöscht und nichts als
+    /// gelöscht gemeldet werden.
+    pub async fn hold_state(
+        &self,
+        tenant: u32,
+        col: u32,
+        doc_key: impl AsRef<[u8]>,
+    ) -> Result<crate::erasure::HoldState> {
+        self.ensure_open()?;
+        self.erasure.ensure_holds_readable()?;
+        let hash = self.hold_hash(tenant, col, doc_key.as_ref());
+        let holds = self.erasure.holds_store().lock().await;
+        Ok(holds
+            .get_doc(&hash)
+            .map(|doc| crate::erasure::HoldState {
+                holds: doc.holds.keys().cloned().collect(),
+                restricted: doc.restricted,
+            })
+            .unwrap_or_default())
+    }
+
+    /// Hebt die Lesesperre nach dem letzten Hold vorläufig auf, damit die Löschung lesen kann.
+    /// Nach einem Neustart vor [`Self::end_restriction`] gilt sie wieder.
+    ///
+    /// # Errors
+    /// `PolicyViolation` bei aktivem Hold.
+    pub async fn lift_restriction(
+        &self,
+        tenant: u32,
+        col: u32,
+        doc_key: impl AsRef<[u8]>,
+    ) -> Result<()> {
+        self.ensure_open()?;
+        self.erasure.ensure_holds_readable()?;
+        let hash = self.hold_hash(tenant, col, doc_key.as_ref());
+        let holds = self.erasure.holds_store().lock().await;
+        let Some(doc) = holds.get_doc(&hash) else {
+            return Ok(());
+        };
+        if !doc.holds.is_empty() {
+            return Err(ContextraError::PolicyViolation(
+                "Dokument steht unter Legal Hold".into(),
+            ));
+        }
+        self.open_restricted_gate(doc.erasure_id, &hash);
+        Ok(())
+    }
+
+    /// Entfernt die Sperre dauerhaft; erst rufen, wenn die Löschung das Dokument ausgeblendet
+    /// und ihre Absicht dauerhaft hat.
+    ///
+    /// # Errors
+    /// `PolicyViolation` bei aktivem Hold, `Storage` bei Schreibfehlern.
+    pub async fn end_restriction(
+        &self,
+        tenant: u32,
+        col: u32,
+        doc_key: impl AsRef<[u8]>,
+    ) -> Result<()> {
+        self.lift_restriction(tenant, col, doc_key.as_ref()).await?;
+        let hash = self.hold_hash(tenant, col, doc_key.as_ref());
+        let _kernel = self.erasure.state_ref().lock().await;
+        let mut holds = self.erasure.holds_store().lock().await;
+        holds.end_restriction_and_persist(&hash).await?;
+        self.erasure.hold_coord().end_restriction(&hash);
+        Ok(())
+    }
+
+    /// Ob in der Collection eine Löschung durch einen Hold aufgeschoben ist. Solange das gilt,
+    /// darf die Collection nicht in eine neue Generation umgeschrieben werden: Die gesperrten
+    /// Dokumente sind für den Umschreiber unsichtbar und gingen verloren.
+    ///
+    /// # Errors
+    /// `Storage`, wenn `holds.bin` unlesbar ist.
+    pub async fn has_restricted_documents(&self, tenant: u32, col: u32) -> Result<bool> {
+        self.ensure_open()?;
+        self.erasure.ensure_holds_readable()?;
+        Ok(self
+            .erasure
+            .holds_store()
+            .lock()
+            .await
+            .has_restricted(tenant, col))
+    }
+
+    fn hold_hash(&self, tenant: u32, col: u32, doc_key: &[u8]) -> [u8; 32] {
+        crate::erasure::holds::document_id_32(&self.store_id(), u64::from(tenant), col, doc_key)
+    }
+
+    fn open_restricted_gate(
+        &self,
+        erasure_id: Option<contextra_types::ErasureId>,
+        hash: &[u8; 32],
+    ) {
+        let gate_id =
+            erasure_id.unwrap_or_else(|| crate::erasure::holds::synthetic_hold_gate_id(hash));
+        self.erasure
+            .gate_ref()
+            .install_snapshot(|s, ep| s.without_restriction(ep, gate_id, hash));
     }
 
     /// Registriert Version-Collapse-Einträge im Erasure-Kernel.

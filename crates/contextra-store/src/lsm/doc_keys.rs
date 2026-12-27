@@ -605,7 +605,7 @@ pub(super) struct OrphanDekScan<'a> {
 }
 
 /// Parst `erase-intent:{tenant}:{col}:{doc_key}` ohne Allokations-Panik.
-fn decode_erase_intent_key(key: &[u8]) -> Option<(TenantId, CatalogColId, DocKey)> {
+pub(crate) fn decode_erase_intent_key(key: &[u8]) -> Option<(TenantId, CatalogColId, DocKey)> {
     let rest = key.strip_prefix(ERASE_INTENT_PREFIX)?;
     let mut parts = rest.splitn(3, |b| *b == b':');
     let tenant_bytes = parts.next()?;
@@ -786,7 +786,10 @@ pub(super) async fn collect_orphan_deks(ctx: OrphanDekScan<'_>) -> Result<u64> {
 
     // 3a-bis. Aktive Legal Holds (`AP4`): Dokument-DEK eines gehaltenen Dokuments niemals als
     // verwaist abräumen.
-    live.extend(ctx.erasure.held_doc_dek_hashes().await);
+    let Some(held) = ctx.erasure.held_doc_dek_hashes().await else {
+        return Ok(0);
+    };
+    live.extend(held);
 
     // 3b. Offene und abgeschlossene Erasure-Jobs (`Exact`-Regeln).
     let completed_plans = ctx.erasure.completed_plans().await;

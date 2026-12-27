@@ -5,6 +5,7 @@
 //! Lesepfad (`search/`) und den Kontext-Packer (`packer/`).
 
 mod doc_locks;
+mod hold;
 mod purge;
 #[cfg(all(test, feature = "test-utils"))]
 mod purge_tests;
@@ -1802,6 +1803,17 @@ impl CollectionHandle {
         // Eigener Task: Verwirft der Aufrufer die Future, läuft der Cutover im Store weiter,
         // und die Sperre muss bis zu seinem Ende halten.
         let (storage, tenant, col) = (Arc::clone(&self.storage), self.tenant, self.col);
+        // Eine durch Hold aufgeschobene Löschung sperrt Datensätze, die der Cutover nicht lesen
+        // kann (`D-231`): Die Collection bleibt bis zur Aufhebung, wie sie ist.
+        if let Ok(tenant) = u32::try_from(tenant.as_u64()) {
+            if self
+                .storage
+                .has_restricted_documents(tenant, col.as_u32())
+                .await?
+            {
+                return Ok(false);
+            }
+        }
         let cutover = tokio::spawn(async move {
             let _admitted = admitted;
             storage.compact_collection(tenant, col).await

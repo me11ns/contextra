@@ -25,7 +25,7 @@ Release-Gate ist `SPEC §10` A-9 mit den Kriterien `L-1` bis `L-9` aus `SPEC §9
 | F4 | Verschlüsselung in CLI und MCP. | geschrieben, **Ungeprüft** | `L-6` |
 | F5 | Reste in `segment-loss/`. | erledigt (`65995cb71`) | `L-3` |
 | F6 | Plattenprüfung ist nur eine Stichprobe. | offen (`B-760`) | `L-3`, `L-5` |
-| F7 | `LegalHold` und `drop_collection`. | `drop_collection` & `erase_tenant` in Store/Engine umgesetzt (`AP6`); `LegalHold` (`AP4`) & Fassade/CLI/MCP-Anbindung offen | `L-8` |
+| F7 | `LegalHold` und `drop_collection`. | `drop_collection` & `erase_tenant` in Store/Engine umgesetzt (`AP6`); `LegalHold` (`D-231`) in Store/Engine, Fassade/CLI/MCP-Anbindung offen | `L-8` |
 
 Zum Abschluss: E2E-Abnahme `B-1003` gegen das Release-Binary (`L-9`).
 

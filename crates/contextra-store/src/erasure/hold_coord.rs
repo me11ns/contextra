@@ -45,6 +45,8 @@ pub enum DocHoldState {
         hold_id: String,
         /// Bereits vor diesem `begin_hold` bestätigte Holds (leer bei Vorzustand `Live`).
         existing_holds: BTreeSet<String>,
+        /// Vorzustand war `Restricted`: Eine verlangte Löschung steht noch aus.
+        restricted: bool,
         /// Monotone Token-ID zur Absicherung gegen veraltete `commit_hold`/`abort_hold`-Aufrufe.
         token_id: u64,
     },
@@ -198,7 +200,8 @@ impl HoldCoordinator {
 
     /// Beginnt einen Legal-Hold-Übergang für `doc_key` (`Live`/`Held` → `HoldRekeying`).
     ///
-    /// Lehnt ab mit [`HoldCoordError::AlreadyErasing`] bei `Gated`/`Restricted`/`Purged` und
+    /// Aus `Restricted` ist ein weiterer Hold zulässig: Die Daten sind noch vollständig da.
+    /// Lehnt ab mit [`HoldCoordError::AlreadyErasing`] bei `Gated`/`Purged` und
     /// mit [`HoldCoordError::RekeyInProgress`], solange bereits ein anderes `begin_hold` läuft.
     pub fn begin_hold(
         &self,
@@ -210,13 +213,14 @@ impl HoldCoordinator {
             return Err(HoldCoordError::InvalidHoldId);
         }
         let mut guard = ranked_hold!(self.state.lock());
-        let existing_holds = match guard.docs.get(&doc_key) {
-            None | Some(DocHoldState::Live) => BTreeSet::new(),
-            Some(DocHoldState::Held { hold_ids }) => hold_ids.clone(),
+        let (existing_holds, restricted) = match guard.docs.get(&doc_key) {
+            None | Some(DocHoldState::Live) => (BTreeSet::new(), false),
+            Some(DocHoldState::Held { hold_ids }) => (hold_ids.clone(), false),
+            Some(DocHoldState::Restricted { hold_ids, .. }) => (hold_ids.clone(), true),
             Some(DocHoldState::HoldRekeying { .. }) => return Err(HoldCoordError::RekeyInProgress),
-            Some(
-                DocHoldState::Gated { .. } | DocHoldState::Restricted { .. } | DocHoldState::Purged,
-            ) => return Err(HoldCoordError::AlreadyErasing),
+            Some(DocHoldState::Gated { .. } | DocHoldState::Purged) => {
+                return Err(HoldCoordError::AlreadyErasing)
+            }
         };
         guard.next_token_id = guard.next_token_id.saturating_add(1);
         let token_id = guard.next_token_id;
@@ -225,6 +229,7 @@ impl HoldCoordinator {
             DocHoldState::HoldRekeying {
                 hold_id: hold_id.clone(),
                 existing_holds,
+                restricted,
                 token_id,
             },
         );
@@ -235,51 +240,61 @@ impl HoldCoordinator {
     /// Löschaufträge.
     pub fn commit_hold(&self, doc_key: &[u8], token: HoldToken) -> Result<(), HoldCoordError> {
         let mut guard = ranked_hold!(self.state.lock());
-        let next_holds = match guard.docs.get(doc_key) {
+        let (next_holds, restricted) = match guard.docs.get(doc_key) {
             Some(DocHoldState::HoldRekeying {
                 hold_id,
                 existing_holds,
+                restricted,
                 token_id,
             }) if *token_id == token.token_id && *hold_id == token.hold_id => {
                 let mut holds = existing_holds.clone();
                 holds.insert(hold_id.clone());
-                holds
+                (holds, *restricted)
             }
             _ => return Err(HoldCoordError::InvalidToken),
         };
-        guard.docs.insert(
-            doc_key.to_vec(),
-            DocHoldState::Held {
-                hold_ids: next_holds,
-            },
-        );
+        guard
+            .docs
+            .insert(doc_key.to_vec(), held_state(next_holds, restricted));
         self.rekey_done.notify_all();
         Ok(())
     }
 
-    /// Bricht ein begonnenes Hold-Rekeying ab und stellt den exakten Vorzustand (`Live` oder
-    /// bisheriges `Held`) wieder her; weckt wartende Löschaufträge.
+    /// Bricht ein begonnenes Hold-Rekeying ab und stellt den exakten Vorzustand (`Live`,
+    /// bisheriges `Held` oder `Restricted`) wieder her; weckt wartende Löschaufträge.
     pub fn abort_hold(&self, doc_key: &[u8], token: HoldToken) -> Result<(), HoldCoordError> {
         let mut guard = ranked_hold!(self.state.lock());
-        let restored = match guard.docs.get(doc_key) {
+        let (restored, restricted) = match guard.docs.get(doc_key) {
             Some(DocHoldState::HoldRekeying {
                 hold_id,
                 existing_holds,
+                restricted,
                 token_id,
             }) if *token_id == token.token_id && *hold_id == token.hold_id => {
-                existing_holds.clone()
+                (existing_holds.clone(), *restricted)
             }
             _ => return Err(HoldCoordError::InvalidToken),
         };
-        if restored.is_empty() {
+        if restored.is_empty() && !restricted {
             guard.docs.remove(doc_key);
         } else {
             guard
                 .docs
-                .insert(doc_key.to_vec(), DocHoldState::Held { hold_ids: restored });
+                .insert(doc_key.to_vec(), held_state(restored, restricted));
         }
         self.rekey_done.notify_all();
         Ok(())
+    }
+
+    /// Entfernt eine Sperre ohne verbleibende Holds, sobald die Löschung nachgeholt ist.
+    pub fn end_restriction(&self, doc_key: &[u8]) {
+        let mut guard = ranked_hold!(self.state.lock());
+        if matches!(
+            guard.docs.get(doc_key),
+            Some(DocHoldState::Restricted { hold_ids, .. }) if hold_ids.is_empty()
+        ) {
+            guard.docs.remove(doc_key);
+        }
     }
 
     /// Wartet synchron, bis ein laufendes `HoldRekeying` für `doc_key` durch `commit_hold`
@@ -413,14 +428,9 @@ impl HoldCoordinator {
                     return Err(HoldCoordError::HoldNotFound);
                 }
                 if hold_ids.is_empty() {
-                    let stored_id = *erasure_id;
-                    if let Some(eid) = stored_id {
-                        guard
-                            .docs
-                            .insert(doc_key.to_vec(), DocHoldState::Gated { erasure_id: eid });
-                    }
+                    // Der Zustand bleibt `Restricted`, bis `end_restriction` ihn entfernt.
                     Ok(ReleaseOutcome::ProceedToPurge {
-                        erasure_id: stored_id,
+                        erasure_id: *erasure_id,
                     })
                 } else {
                     Ok(ReleaseOutcome::StillHeld {
@@ -529,6 +539,17 @@ impl HoldCoordinator {
         } else {
             guard.docs.remove(&doc_key);
         }
+    }
+}
+
+fn held_state(hold_ids: BTreeSet<String>, restricted: bool) -> DocHoldState {
+    if restricted {
+        DocHoldState::Restricted {
+            hold_ids,
+            erasure_id: None,
+        }
+    } else {
+        DocHoldState::Held { hold_ids }
     }
 }
 
@@ -669,10 +690,10 @@ mod tests {
         );
         // Reguläre Leser bleiben im Gate gesperrt, bis der Purge übernimmt.
         assert_eq!(gate.check(&doc), GateDecision::Restricted);
-        assert_eq!(
-            coord.begin_hold(doc.clone(), "h3"),
-            Err(HoldCoordError::AlreadyErasing)
-        );
+        // Vor dem Nachholen sind die Daten noch da: Ein neuer Hold ist zulässig (`D-231`).
+        let t4 = coord.begin_hold(doc.clone(), "h3").unwrap();
+        coord.commit_hold(&doc, t4).unwrap();
+        assert!(matches!(coord.state(&doc), DocHoldState::Restricted { .. }));
     }
 
     #[test]

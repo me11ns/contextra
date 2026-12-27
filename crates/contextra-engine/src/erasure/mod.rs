@@ -67,7 +67,8 @@
 //!
 //! # Offene Lücken
 //!
-//! - **Kein Legal Hold** (`D-222` Nr. 12): Er lässt sich weder setzen noch aufheben.
+//! - **Legal Hold** (`D-231`): nur über die Engine-API, ohne Oberflächen (Fassade, CLI, MCP)
+//!   und ohne Umschlüsselung der Datensätze auf den `Hold-DEK`.
 //! - **Kein Löschweg für Collection oder Mandant**, auch kein `drop_collection`;
 //!   [`EraseTarget::Slots`] reicht höchstens bis `Gated`.
 
@@ -197,6 +198,9 @@ pub enum ErasureEvidence {
         /// Was über das Siegel hinaus geprüft wurde.
         basis: PurgeBasis,
     },
+    /// Löschung verlangt, aber ein Legal Hold hält das Dokument: für reguläre Leser gesperrt,
+    /// nichts entfernt (`D-231`).
+    Restricted,
 }
 
 /// Grundlage eines [`ErasureEvidence::Purged`] (`D-226`). Beide setzen das Siegel des

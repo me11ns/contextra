@@ -241,10 +241,9 @@ async fn commit_internal(storage: &LsmStorage, tx_id: TxId) -> Result<()> {
         ops,
     };
 
-    let outcome = storage
-        .pipeline
-        .submit(CommitRequest::SubmitBatch { ops: staged_ops })
-        .await;
+    let request = CommitRequest::SubmitBatch { ops: staged_ops };
+    storage.check_holds(&request).await?;
+    let outcome = storage.pipeline.submit(request).await;
     drop(_track_guard);
     outcome.into_result()?;
 

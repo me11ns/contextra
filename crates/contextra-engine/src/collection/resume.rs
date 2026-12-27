@@ -51,7 +51,7 @@ const INTENT_PAGE: usize = 256;
 
 impl CollectionHandle {
     /// Dasselbe Handle für eine andere Collection derselben Engine.
-    fn for_collection(
+    pub(super) fn for_collection(
         &self,
         tenant: TenantId,
         col: CatalogColId,
@@ -305,6 +305,9 @@ impl CollectionHandle {
     /// Store-Fehler beim Lesen; `Closed` nach dem Schließen.
     pub async fn deletion_proof(&self, doc_key: &DocKey) -> Result<Option<Vec<u8>>> {
         self.ensure_open()?;
+        if self.hold_state(doc_key).await?.restricted {
+            return Ok(None);
+        }
         let key = proof_key(&self.install_key, self.tenant, self.col, doc_key)?;
         Ok(self
             .storage
@@ -447,6 +450,10 @@ impl CollectionHandle {
     /// Store-Fehler beim Lesen; `Closed` nach dem Schließen.
     pub async fn erasure_receipt(&self, doc_key: &DocKey) -> Result<Option<ErasureReceipt>> {
         self.ensure_open()?;
+        // Solange eine Löschung aufgeschoben ist, gilt kein früherer Beleg (`D-231`).
+        if self.hold_state(doc_key).await?.restricted {
+            return Ok(None);
+        }
         Ok(self.receipt(doc_key).await?.map(|r| ErasureReceipt {
             erasure_id: hex_id(r.id),
             completed_at_ms: r.completed_at_ms,
@@ -588,6 +595,16 @@ impl CollectionHandle {
         self.ensure_open()?;
         // Wie ein Schreiber: Kein Löschvorgang liegt halb zwischen den Lesezugriffen.
         let _doc = self.doc_locks.write(self.tenant, self.col, doc_key).await;
+        // Zuerst der Hold: Die Sperre verbirgt das Manifest, und ohne lesbaren Hold-Stand gibt
+        // es keine Aussage (`D-231`).
+        let hold = self.hold_state_of(self.tenant, self.col, doc_key).await?;
+        if hold.restricted {
+            return Ok(if hold.holds.is_empty() {
+                ErasureEvidence::Pending
+            } else {
+                ErasureEvidence::Restricted
+            });
+        }
         if self
             .read_existing_manifest_under_pin(doc_key)
             .await?
@@ -786,6 +803,12 @@ impl CollectionHandle {
         self.ensure_open()?;
         let mut check = self.erasure.resume_check.lock().await;
         let mut first_error: Option<ContextraError> = None;
+        // Ein gescheiterter Hold-Fall hält die übrigen Löschungen nicht auf.
+        match self.resume_held_intents().await {
+            Err(ContextraError::Closed) => return Err(ContextraError::Closed),
+            Err(e) => first_error = Some(e),
+            Ok(()) => {}
+        }
 
         // Marken noch offener Journal-Aufträge sichern, bevor `drive_open_jobs` deren
         // Datensätze physisch entfernt (`B-762`).
@@ -937,6 +960,9 @@ impl CollectionHandle {
                 continue;
             };
             let id = (tenant, col, doc);
+            if self.is_held_or_restricted(id.0, id.1, &id.2).await? {
+                continue;
+            }
             if self.erasure.awaiting_scan.lock().contains(&id) {
                 continue;
             }
@@ -1072,6 +1098,9 @@ impl CollectionHandle {
                 .get_tracked(TxId::new(0), &intent)
                 .await?
                 .is_some()
+                && !self
+                    .is_held_or_restricted(self.tenant, self.col, doc_key)
+                    .await?
             {
                 pending.push(doc_key);
             }

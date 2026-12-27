@@ -40,7 +40,7 @@ pub(crate) mod purge_lsm;
 pub(crate) mod purge_segments;
 pub(crate) mod quarantine;
 
-pub use holds::{LegalHoldRecord, LegalHoldReleaseOutcome};
+pub use holds::{HoldState, LegalHoldRecord, LegalHoldReleaseOutcome};
 
 use crate::erasure::filter::CollapseMap;
 use crate::erasure::gate::{GatePhase, JobGate, StoreGate};
@@ -337,6 +337,8 @@ pub struct StoreErasureKernel {
     pending: Arc<PendingDelete>,
     holds: Arc<tokio::sync::Mutex<HoldStore>>,
     hold_coord: Arc<HoldCoordinator>,
+    /// `holds.bin` ist unlesbar: Dann ist kein Hold-Stand bekannt (`D-231`).
+    holds_unreadable: bool,
     state: Arc<crate::lsm::lock_order::OrderedMutex<KernelState>>,
     /// Synchroner Snapshot für `open_jobs()` und `status()` ohne `.await` auf Rang 150.
     status_cache: Arc<parking_lot::RwLock<BTreeMap<ErasureId, ErasureStatus>>>,
@@ -592,6 +594,7 @@ impl StoreErasureKernel {
                 pending,
                 holds: Arc::new(tokio::sync::Mutex::new(holds_open.store)),
                 hold_coord,
+                holds_unreadable: holds_open.corrupt,
                 state: Arc::new(crate::lsm::lock_order::OrderedMutex::new(
                     crate::lsm::lock_order::RANK_ERASURE_KERNEL,
                     ks,
@@ -643,10 +646,16 @@ impl StoreErasureKernel {
                     .erasure_id
                     .unwrap_or_else(|| synthetic_hold_gate_id(&doc.doc_key_hash));
                 if existing_gate_ids.insert(gate_id) {
-                    match contextra_ports::erasure::KeyScope::new(vec![(
-                        contextra_ports::erasure::KeyPattern::Exact(doc.doc_key_hash.to_vec()),
-                        contextra_ports::erasure::Verdict::In,
-                    )]) {
+                    let rules = std::iter::once(doc.doc_key_hash.to_vec())
+                        .chain(doc.restricted_keys.iter().cloned())
+                        .map(|key| {
+                            (
+                                contextra_ports::erasure::KeyPattern::Exact(key),
+                                contextra_ports::erasure::Verdict::In,
+                            )
+                        })
+                        .collect();
+                    match contextra_ports::erasure::KeyScope::new(rules) {
                         Ok(scope) => {
                             gate_jobs.push(Arc::new(JobGate {
                                 id: gate_id,
@@ -707,6 +716,7 @@ impl StoreErasureKernel {
             pending,
             holds: Arc::new(tokio::sync::Mutex::new(holds_open.store)),
             hold_coord,
+            holds_unreadable: false,
             state: Arc::new(crate::lsm::lock_order::OrderedMutex::new(
                 crate::lsm::lock_order::RANK_ERASURE_KERNEL,
                 ks,
@@ -756,14 +766,17 @@ impl StoreErasureKernel {
         &self.hold_coord
     }
 
-    pub(crate) async fn held_doc_dek_hashes(&self) -> Vec<[u8; 16]> {
-        self.holds.lock().await.held_dek_hashes_16()
+    pub(crate) async fn held_doc_dek_hashes(&self) -> Option<Vec<[u8; 16]>> {
+        if self.holds_unreadable {
+            return None;
+        }
+        Some(self.holds.lock().await.held_dek_hashes_16())
     }
 
     /// Prüft synchron über `open_views_cache`, ob für dieses Dokument bereits ein aktiver
     /// Löschauftrag im Gate oder im Purge läuft (verhindert späte Holds nach `publish_gate`).
-    pub(crate) fn has_active_erasure_for_doc(&self, tenant: u32, col: u32, doc_key: &str) -> bool {
-        let Ok(dk) = contextra_types::DocKey::try_new(doc_key.as_bytes().to_vec()) else {
+    pub(crate) fn has_active_erasure_for_doc(&self, tenant: u32, col: u32, doc_key: &[u8]) -> bool {
+        let Ok(dk) = contextra_types::DocKey::try_new(doc_key.to_vec()) else {
             return false;
         };
         let mkey = crate::record::manifest_key(
@@ -771,17 +784,27 @@ impl StoreErasureKernel {
             contextra_types::CatalogColId(col),
             &dk,
         );
+        // Die Sicht enthält genau die nicht beendeten Aufträge, auch nur angenommene.
         let views = self.open_views_cache.read();
-        views.iter().any(|v| {
-            matches!(
-                v.state,
-                ErasureState::Gating
-                    | ErasureState::Gated
-                    | ErasureState::KeysDestroying
-                    | ErasureState::Purging
-                    | ErasureState::Verifying
-            ) && crate::erasure::gate::scope_contains(&v.scope.keys, mkey.as_ref())
-        })
+        views
+            .iter()
+            .any(|v| crate::erasure::gate::scope_contains(&v.scope.keys, mkey.as_ref()))
+    }
+
+    /// Kernel-Sperre, unter der Holds gesetzt, aufgehoben und Aufträge angenommen werden.
+    pub(crate) fn state_ref(&self) -> &crate::lsm::lock_order::OrderedMutex<KernelState> {
+        &self.state
+    }
+
+    /// # Fehler
+    /// `Storage`, wenn `holds.bin` beim Öffnen unlesbar war.
+    pub(crate) fn ensure_holds_readable(&self) -> Result<(), ErasureError> {
+        if self.holds_unreadable {
+            return Err(ErasureError::Io(
+                "erasure/holds.bin ist unlesbar: Hold-Stand unbekannt".into(),
+            ));
+        }
+        Ok(())
     }
 
     async fn active_holds_blocking_key_targets(
@@ -1351,6 +1374,21 @@ impl ErasureKernel for StoreErasureKernel {
             let mut ks = self.state.lock().await;
             if ks.journal.is_poisoned() {
                 return Err(ErasureError::JournalPoisoned);
+            }
+
+            // Kein Löschauftrag über ein gehaltenes Dokument (`D-231`); unter derselben
+            // Sperre wie `set_legal_hold`, sonst läge zwischen Prüfung und Annahme ein Hold.
+            {
+                let store_id = self.deps.get().map(|d| d.manifest.state().store_id());
+                if !self
+                    .holds
+                    .lock()
+                    .await
+                    .matching_holds_for_scope(store_id, plan)
+                    .is_empty()
+                {
+                    return Err(ErasureError::InvalidTransition);
+                }
             }
 
             // (1) Idempotenzprüfung
