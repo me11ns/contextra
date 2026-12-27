@@ -343,6 +343,8 @@ Abgleich der Kriterien (`AP0`, Store und Crypto). Verifiziert = in diesem Stand 
 
 ## Wissen für Änderungen
 
+**Löschscanner und Gate-Grenze (`B-737h`, `208674454`).** MemTable- und SSTable-Scanner zählen einen Tombstone hinter `up_to` des Auftrags nicht als Rest: Er trägt keine Nutzdaten und entsteht, wenn eine Retired-Marke nach der Annahme entfällt. Werte hinter der Grenze und Tombstones bis zur Grenze zählen weiter (Test `erasure::purge_lsm::b737h_tests`).
+
 **Sperren und Aufräum-Arbeiter (`B-533`, `B-556`).** Neue Sperren sind `RankedMutex`/`RankedRwLock` (`src/lsm/ranked_mutex.rs`) und stehen mit Schachtelung im `LOCK_INVENTORY`; das gemeinsame `Drop` in `Held` nie entfernen, sonst lässt sich die Rangprüfung umgehen. Die Prüfung feuert erst bei der Codeerzeugung (Doctests `--doc`, nicht `check`). `PendingDelete` nimmt erst die Kandidaten, dann den Manifest-Stand, und hält `state` nie über I/O. Ein `PendingSignal::stop` ist endgültig.
 
 **Lesetests an Blockgrenzen.** Der Index nennt je Block den **letzten** Schlüssel; für genau diesen liest `get_at_sync` im Folgeblock weiter (Versionen über Blockgrenzen). Manipulationstests wählen einen Schlüssel im Blockinneren.

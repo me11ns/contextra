@@ -155,11 +155,13 @@ Arbeit auf Wunsch des Besitzers abgebrochen. Zweig `wt/prod-engine` (`3ba3b1804`
 
 Nächster Schritt: Zweig auf `main` rebasen, Tests, beide Clippy-Läufe, Zero-Panic-Lauf und Rot-Proben ausführen, erst dann integrieren.
 
+`B-737a`–`B-737c` sind in `main` erledigt (`9cd7d5995`, `e9eac5a3c`; Tests `engine/erase_scope_tests.rs`; `737a` nicht mit über 4.096 echten Dokumenten gefahren). `B-737h` war ein Produktfehler im Store und ist behoben (`208674454`; `l12` 600/600 grün).
+
 Befunde aus dieser Welle, für `main` offen:
 
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
-| `B-737h` | P1 | `tests/erase_recovery.rs:l12_gleichzeitige_loeschwege_enden_sauber` flattert (vorbestehend, Stand `1daf7f473`: 30 von 580 Läufen rot): `erase` meldet bei gleichzeitigem `upsert`/`compact_now` `DurabilityOutcomeUnknown` („1 Reste nach 8 Durchläufen“). Klären, ob Produktfehler oder zu enge Testerwartung. Kennungsbereich voll, daher Unterkennung. | — | `L-2`, `L-8` | Verifiziert |
+| `B-737i` | P1 | `engine.rs:collection_erase_patterns`: Die Regel `catalog_key(tenant, name)` und `DocScope::Collection` hängen am Namen. Wird nach abgebrochenem `drop_collection` eine gleichnamige Collection angelegt, entfernt `resume_col_intents` auch diese (im RAM und nach Neustart nachgestellt; vorbestehend). Behebung muss auch das gleichzeitige `create_collection` abdecken. Ob ihre Dokumente physisch mitgelöscht werden, ist ungeprüft. | — | `L-2`, `L-8` | Verifiziert |
 | `B-737d` | P2 | Offene `erase-col-intent:` setzt nur `Engine::open`/`resume_erasures` fort, nicht der Wiederaufnahme-Worker; `quiesce` zählt sie nicht. Fehler nach dem Commit sind entgegen der Doku nicht immer `DurabilityOutcomeUnknown`. | — | `L-2`, `L-5` | Statisch geprüft |
 | `B-737e` | P2 | `engine.rs:erase_tenant`: Ein gleichzeitiges `create_collection` desselben Mandanten fällt in das Schlusspräfix, ohne aus dem RAM-Katalog zu verschwinden oder seine DEKs zu widerrufen. | — | `L-7` | Statisch geprüft |
 | `B-737f` | P2 | `drop_collection`/`erase_tenant` schreiben weder Löschbeleg noch `DeletionProofV4`, machen keinen Plattenscan und melden auch im Klartextspeicher `Purged`. Fassade, CLI und MCP dürfen das so nicht als belegt weitergeben; Belegform für Collection und Mandant entscheiden. | Entscheidung | `L-5`, `L-7`, `L-8` | Statisch geprüft |

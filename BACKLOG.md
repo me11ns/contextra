@@ -44,6 +44,8 @@ Auf Wunsch des Besitzers wurden alle Agenten gestoppt. Vorgabe für die Fortsetz
 
 **In `main` integriert und je Crate geprüft:** `contextra-text` (`d4d351dfe`), `contextra-types` (`08df506ad`), `contextra-sys` (`04c042990`). Ein Workspace-Abschluss-Gate über den Gesamtstand lief nicht.
 
+**Nachtrag 2026-12-27:** `B-737a`–`c` und `B-737h` sind in `main` erledigt (`9cd7d5995`, `e9eac5a3c`, `208674454`); neu offen ist `B-737i` (P1, Engine-Backlog). Die `wt/`-Zweige unten liegen nicht auf GitHub.
+
 **Nicht in `main`** (Worktrees `../contextra-wt/prod-<name>`; der letzte Commit `WIP …` ist ungeprüft):
 
 | Zweig | Spitze | Stand |
