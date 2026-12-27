@@ -2298,14 +2298,14 @@ impl ErasureKernel for StoreErasureKernel {
             return Vec::new();
         };
         vec![
-            Arc::new(KernelStoreScanner::new(
-                WitnessLayer::LsmMemtable,
-                deps.clone(),
-            )),
-            Arc::new(KernelStoreScanner::new(
-                WitnessLayer::SsTableAllLevels,
-                deps.clone(),
-            )),
+            Arc::new(
+                KernelStoreScanner::new(WitnessLayer::LsmMemtable, deps.clone())
+                    .with_gate(Arc::clone(&self.gate)),
+            ),
+            Arc::new(
+                KernelStoreScanner::new(WitnessLayer::SsTableAllLevels, deps.clone())
+                    .with_gate(Arc::clone(&self.gate)),
+            ),
             Arc::new(KernelStoreScanner::new(
                 WitnessLayer::WalAllSegments,
                 deps.clone(),

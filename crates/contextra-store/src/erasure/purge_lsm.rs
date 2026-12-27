@@ -816,6 +816,8 @@ pub(crate) struct KernelStoreScanner {
     deps: StoreDeps,
     /// Treffer-Prädikat; Scan und Positivkontrolle nutzen dasselbe (KA-01).
     detect: fn(&contextra_ports::erasure::KeyScope, &[u8]) -> bool,
+    /// Liefert die Gate-Grenze des Auftrags; ohne Gate zählt jede Version.
+    gate: Option<Arc<StoreGate>>,
 }
 
 impl KernelStoreScanner {
@@ -824,7 +826,20 @@ impl KernelStoreScanner {
             layer,
             deps,
             detect: scope_contains,
+            gate: None,
         }
+    }
+
+    pub fn with_gate(mut self, gate: Arc<StoreGate>) -> Self {
+        self.gate = Some(gate);
+        self
+    }
+
+    /// Gate-Grenze (`up_to`) des Auftrags `id`.
+    fn gate_bound(&self, id: ErasureId) -> Option<u64> {
+        let snapshot = self.gate.as_ref()?.snapshot();
+        let job = snapshot.jobs.iter().find(|job| job.id == id)?;
+        Some(job.up_to.0)
     }
 
     /// Testhilfe: ersetzt das Treffer-Prädikat, z. B. durch einen blinden Scanner.
@@ -883,7 +898,15 @@ impl LayerScanner for KernelStoreScanner {
         scope: &ResolvedScope,
     ) -> contextra_types::Result<()> {
         let detect = self.detect;
+        // `B-737h`: Ein Tombstone hinter der Gate-Grenze trägt keine Nutzdaten und gehört nicht
+        // zum Auftrag; die Bereinigung behält ihn. Alles andere im Umfang ist ein Rest.
+        let up_to = self.gate_bound(scope.id);
         let residual = |key: &[u8]| !Self::is_canary_key(key) && detect(&scope.keys, key);
+        let residual_version = |key: &[u8], seq: u64| {
+            let late_tombstone =
+                seq & TOMBSTONE_BIT != 0 && up_to.is_some_and(|bound| seq & !TOMBSTONE_BIT > bound);
+            !late_tombstone && residual(key)
+        };
         // Positivkontrolle (KA-01): erster tatsächlich besuchter Schlüssel der Schicht.
         let mut probe: Option<Vec<u8>> = None;
         let mut note = |key: &[u8]| {
@@ -909,7 +932,7 @@ impl LayerScanner for KernelStoreScanner {
                         hasher.update(&seq.to_le_bytes());
                         let hash = *hasher.finalize().as_bytes();
                         note(k.as_ref());
-                        session.record_unit(hash, residual(k.as_ref()));
+                        session.record_unit(hash, residual_version(k.as_ref(), seq));
                     }
                 }
             }
@@ -937,7 +960,7 @@ impl LayerScanner for KernelStoreScanner {
                         hasher.update(key_bytes);
                         hasher.update(&seq_no.to_le_bytes());
                         note(key_bytes);
-                        if residual(key_bytes) {
+                        if residual_version(key_bytes, seq_no) {
                             found = true;
                         }
                         Ok(true)
@@ -1092,5 +1115,99 @@ mod ka01_tests {
         storage.put(TxId(2), b"other2", b"y").await.unwrap();
         storage.commit(TxId(2)).await.unwrap();
         check("befuellt");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod b737h_tests {
+    use crate::lsm::{LsmConfig, LsmStorage};
+    use bytes::Bytes;
+    use contextra_ports::erasure::{
+        EraseRequest, EraseTarget, KeyPattern, KeyScope, ResolvedScope, TargetKind, Verdict,
+    };
+    use contextra_ports::scanner::{ScanTechnique, WitnessLayer};
+    use contextra_ports::{ErasureId, RequestContext, StorageEngine};
+    use contextra_types::{ErasurePolicy, ErasureReason, TenantId, TxId, TOMBSTONE_BIT};
+
+    /// `B-737h`: Nur ein Tombstone hinter der Gate-Grenze ist kein Rest. Ein Wert hinter der
+    /// Grenze und ein Tombstone bis zur Grenze zählen weiter.
+    #[cfg_attr(miri, ignore = "requires OS fsync")]
+    #[tokio::test]
+    async fn spaeter_tombstone_ist_kein_rest_alles_andere_schon() {
+        // (Tombstone, Abstand zur Grenze, erwartete Reste)
+        for (tomb, offset, expected) in [(true, 1u64, 0u64), (false, 1, 1), (true, 0, 1)] {
+            for flush in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let storage = LsmStorage::open(LsmConfig {
+                    path: dir.path().to_path_buf(),
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+                let tenant = TenantId::try_new(1).unwrap();
+                storage.put(TxId(1), b"other", b"x").await.unwrap();
+                storage.commit(TxId(1)).await.unwrap();
+
+                let id = ErasureId([0x37; 16]);
+                let target = EraseTarget::Tenant { tenant };
+                let scope = ResolvedScope::new(
+                    id,
+                    TargetKind::Tenant,
+                    &target,
+                    KeyScope::new(vec![(KeyPattern::Exact(b"victim".to_vec()), Verdict::In)])
+                        .unwrap(),
+                    vec![],
+                    0,
+                );
+                let kernel = storage.erasure_kernel();
+                let request = EraseRequest {
+                    id,
+                    target,
+                    reason: ErasureReason::UserRequest,
+                    policy: ErasurePolicy::default(),
+                };
+                kernel.accept(&request, &scope).await.unwrap();
+                kernel.publish_gate(id).await.unwrap();
+
+                let deps = storage.store_deps_for_test();
+                // Die Annahme setzt die Grenze auf die letzte angewandte Sequenz (hier 1).
+                let seq = 1 + offset;
+                let (value, seq) = if tomb {
+                    (Bytes::new(), seq | TOMBSTONE_BIT)
+                } else {
+                    (Bytes::from_static(b"neu"), seq)
+                };
+                deps.state
+                    .read()
+                    .await
+                    .memtable
+                    .put(Bytes::from_static(b"victim"), value, seq, 2);
+                if flush {
+                    storage.flush().await.unwrap();
+                }
+
+                let layer = if flush {
+                    WitnessLayer::SsTableAllLevels
+                } else {
+                    WitnessLayer::LsmMemtable
+                };
+                let ctx = RequestContext::new(tenant, TxId(0));
+                let clock = contextra_ports::SystemClock::new();
+                let scanner = kernel
+                    .store_scanners()
+                    .into_iter()
+                    .find(|s| s.layer() == layer)
+                    .unwrap();
+                let witness = scanner
+                    .scan(&ctx, &scope, ScanTechnique::Structural, &clock)
+                    .unwrap();
+                assert_eq!(
+                    witness.remaining(),
+                    expected,
+                    "tomb={tomb} offset={offset} flush={flush}"
+                );
+            }
+        }
     }
 }
