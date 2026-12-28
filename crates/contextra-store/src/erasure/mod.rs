@@ -28,14 +28,14 @@
 //! Ausschließlich [`StoreErasureKernel`], [`StoreErasureConfig`], [`BootReport`],
 //! [`LegalHoldRecord`] und [`LegalHoldReleaseOutcome`] sind `pub`.
 
-pub(crate) mod filter;
-pub(crate) mod gate;
+pub(crate) use crate::erase_filter as filter;
+pub(crate) use crate::gate;
 pub mod hold_coord;
 pub mod holds;
 pub(crate) mod inventory;
 pub(crate) mod journal;
-pub(crate) mod pending;
-pub mod pending_signal;
+pub(crate) use crate::pending_delete as pending;
+pub use crate::pending_signal;
 pub(crate) mod purge_lsm;
 pub(crate) mod purge_segments;
 pub(crate) mod quarantine;
@@ -235,7 +235,7 @@ impl Job {
             id: self.id,
             scope: Arc::new(self.plan.keys.clone()),
             docs: self.plan.docs.clone(),
-            up_to: self.gated_seq.unwrap_or(Seq(u64::MAX)),
+            up_to: self.gated_seq.unwrap_or(crate::gate::UNBOUNDED_GATE_SEQ),
             phase: if self.purge_started {
                 GatePhase::Erased
             } else {
@@ -674,7 +674,7 @@ impl StoreErasureKernel {
                         id: gate_id,
                         scope: Arc::new(scope),
                         docs: Vec::new(),
-                        up_to: Seq(u64::MAX),
+                        up_to: crate::gate::UNBOUNDED_GATE_SEQ,
                         phase: GatePhase::Restricted,
                         reinsert_after_sealed: false,
                         sealed: false,
@@ -1339,7 +1339,7 @@ impl ErasureKernel for StoreErasureKernel {
             // Phase 2: Widerruf (`revoke_many` -> `MANIFEST` -> `overwrite_previous`) ohne
             // Kernel-Sperre (`R-5`). Bei Fehler bleibt der Auftrag in `KeysDestroying` mit
             // `keys_destroyed == false` (`D-222` Nr. 11).
-            let new_epoch = crate::lsm::engine::revoke_targets(
+            let new_epoch = crate::key_registry::revoke_targets(
                 &registry,
                 &deps.manifest,
                 base_epoch,

@@ -495,7 +495,10 @@ pub struct IoWriteStats {
     erase_bytes_read: std::sync::atomic::AtomicU64,
     erase_bytes_written: std::sync::atomic::AtomicU64,
     wal_inline_prezero_total: std::sync::atomic::AtomicU64,
+    /// Anzahl `ReplacedSyncOpen`-Fehler (`rename` erfolgt, `sync_dir` fehlgeschlagen; `B-55c`).
     replaced_sync_open_total: std::sync::atomic::AtomicU64,
+    /// Anzahl atomarer Ersetzungen, bei denen das Ziel mehr als einen Hardlink hatte (`B-579`).
+    external_hardlinks_on_replace: std::sync::atomic::AtomicU64,
 }
 
 impl IoWriteStats {
@@ -553,6 +556,19 @@ impl IoWriteStats {
     #[must_use]
     pub fn replaced_sync_open_total(&self) -> u64 {
         self.replaced_sync_open_total
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Zählt eine atomare Ersetzung einer Datei mit externen Hardlinks (`nlink > 1`, `B-579`).
+    pub fn record_external_hardlink_on_replace(&self) {
+        self.external_hardlinks_on_replace
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Anzahl der atomaren Ersetzungen, bei denen das Ziel `nlink > 1` hatte (`B-579`).
+    #[must_use]
+    pub fn external_hardlinks_on_replace(&self) -> u64 {
+        self.external_hardlinks_on_replace
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
@@ -627,6 +643,12 @@ impl StoreIo {
     #[must_use]
     pub fn write_stats(&self) -> &Arc<IoWriteStats> {
         &self.write_stats
+    }
+
+    /// Anzahl der atomaren Ersetzungen, bei denen das Ziel `nlink > 1` hatte (`B-579`).
+    #[must_use]
+    pub fn external_hardlinks_on_replace(&self) -> u64 {
+        self.write_stats.external_hardlinks_on_replace()
     }
 
     /// Bindet ein [`crate::file_ledger::FileLedger`] an dieses `StoreIo` (und alle Klone).
@@ -716,6 +738,28 @@ impl StoreIo {
 
     /// Wie [`Self::write_atomic`] auf dem aufrufenden Thread.
     pub(crate) fn write_atomic_blocking(&self, path: &Path, data: &[u8]) -> Result<()> {
+        // B-579: Vor dem atomaren Ersetzen prüfen, ob `path` externe Hardlinks besitzt.
+        // `rename` ersetzt nur diesen Namen; ohne Zähler blieben andere Namen mit altem
+        // Inhalt unsichtbar. Das Ersetzen selbst wird nicht abgebrochen.
+        match self.vfs.link_count(path) {
+            Ok(Some(links)) if links > 1 => {
+                self.write_stats.record_external_hardlink_on_replace();
+                tracing::warn!(
+                    path = %path.display(),
+                    link_count = links,
+                    "B-579: write_atomic überschreibt Datei mit externen Hardlinks"
+                );
+            }
+            Ok(_) | Err(ContextraError::NotFound(_)) => {}
+            Err(ContextraError::Io(ref err)) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(ref err) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %err,
+                    "B-579: Hardlink-Zählung vor write_atomic fehlgeschlagen"
+                );
+            }
+        }
         let res = self.vfs.write_atomic(path, data);
         if let Err(ref err) = res {
             if is_replaced_sync_open(err) {
@@ -865,5 +909,44 @@ impl StoreIo {
     pub(crate) fn sync_dir_blocking(&self, path: &Path) -> Result<()> {
         self.write_stats.record_sync_dir();
         self.vfs.sync_dir(path)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_atomic_blocking_counts_external_hardlinks() -> Result<()> {
+        let dir = tempfile::tempdir().map_err(ContextraError::Io)?;
+        let target = dir.path().join("target.bin");
+        let extra = dir.path().join("extra.bin");
+        let io = StoreIo::new(Arc::new(RealFs));
+
+        // Neue Datei: kein vorheriges Ziel, Zähler bleibt 0.
+        io.write_atomic_blocking(&target, b"v1")?;
+        assert_eq!(io.external_hardlinks_on_replace(), 0);
+
+        // Bestehendes Ziel ohne externen Hardlink (`nlink == 1`): Zähler bleibt 0.
+        io.write_atomic_blocking(&target, b"v2")?;
+        assert_eq!(io.external_hardlinks_on_replace(), 0);
+
+        // Externer Hardlink (`nlink == 2`): Ersetzen wird gezählt, nicht abgebrochen.
+        std::fs::hard_link(&target, &extra).map_err(ContextraError::Io)?;
+        io.write_atomic_blocking(&target, b"v3")?;
+        assert!(
+            io.external_hardlinks_on_replace() >= 1,
+            "Zähler muss externen Hardlink vor rename melden"
+        );
+        assert_eq!(io.external_hardlinks_on_replace(), 1);
+        assert_eq!(std::fs::read(&target).map_err(ContextraError::Io)?, b"v3");
+        assert_eq!(std::fs::read(&extra).map_err(ContextraError::Io)?, b"v2");
+
+        // Nach Entfernen des externen Links steigt der Zähler nicht weiter.
+        std::fs::remove_file(&extra).map_err(ContextraError::Io)?;
+        io.write_atomic_blocking(&target, b"v4")?;
+        assert_eq!(io.external_hardlinks_on_replace(), 1);
+
+        Ok(())
     }
 }

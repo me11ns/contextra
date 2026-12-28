@@ -267,7 +267,12 @@ impl Eq for CutoverSeqs {}
 /// Zeilen, die sich seit der letzten Flush-Barriere geändert haben, mit der Sequenz der letzten
 /// Änderung. Für den Vergleich zweier Stände ohne Bedeutung.
 #[derive(Debug, Clone, Default)]
-struct ChangedKeys(BTreeMap<CatalogKey, CommitSeq>);
+struct ChangedKeys {
+    rows: BTreeMap<CatalogKey, CommitSeq>,
+    /// Mandanten, deren `CatalogColId`-Hochwassermarke seit dem letzten Flush gestiegen ist
+    /// (`B-566`).
+    next_col_ids: BTreeMap<TenantId, CommitSeq>,
+}
 
 impl PartialEq for ChangedKeys {
     fn eq(&self, _: &Self) -> bool {
@@ -402,7 +407,7 @@ impl CatalogState {
             return;
         };
         self.changed
-            .0
+            .rows
             .remove(&CatalogKey::Source((key.0, key.1), key.2.clone()));
         if let Some(meta) = self.cols.get_mut(&(key.0, key.1)) {
             meta.version_floor = meta.version_floor.max(removed.version);
@@ -481,8 +486,9 @@ impl CatalogState {
             .iter()
             .map(|((tenant, name), col)| ((*tenant, *col), name))
             .collect();
-        let mut rows = Vec::with_capacity(self.changed.0.len());
-        for (key, seq) in &self.changed.0 {
+        let mut rows =
+            Vec::with_capacity(self.changed.rows.len() + self.changed.next_col_ids.len());
+        for (key, seq) in &self.changed.rows {
             let value = match key {
                 CatalogKey::Collection(col) => match (names.get(col), self.cols.get(col)) {
                     (Some(name), Some(meta)) => {
@@ -516,14 +522,37 @@ impl CatalogState {
                 seq: *seq,
             });
         }
-        self.changed.0.clear();
+        // Monotone `CatalogColId`-Hochwassermarke (`0x01 | 0x0002`, `B-566`): nur bei
+        // Neuanlage / Erhöhung emittiert, auf älteren Stores optional.
+        for (&tenant, &seq) in &self.changed.next_col_ids {
+            let Some(&next_id) = self.next_col_ids.get(&tenant) else {
+                continue;
+            };
+            rows.push(ChangedRow {
+                key: super::key::next_col_id_key(tenant),
+                value: Some(super::key::encode_next_col_id(next_id).to_vec()),
+                seq,
+            });
+        }
+        self.changed.rows.clear();
+        self.changed.next_col_ids.clear();
         Ok(rows)
+    }
+
+    /// Übernimmt eine persistierte `CatalogColId`-Hochwassermarke (`0x01 | 0x0002 | tenant`,
+    /// `B-566`). Hebt den Zähler nur an und senkt ihn niemals ab.
+    pub(crate) fn insert_next_col_id(&mut self, tenant: TenantId, next_id: u32) {
+        let next = self.next_col_ids.entry(tenant).or_insert(1);
+        *next = (*next).max(next_id);
     }
 
     /// Nimmt eine Zeile aus den SSTables auf. Collections müssen vor ihren Quellen und Slots
     /// kommen; die Schlüsselreihenfolge stellt das sicher.
     pub(crate) fn insert_row(&mut self, row: CatalogRow) -> Result<()> {
         match row {
+            CatalogRow::NextColId(tenant, next_id) => {
+                self.insert_next_col_id(tenant, next_id);
+            }
             CatalogRow::Collection((tenant, col), row) => {
                 if self.names.insert((tenant, row.name), col).is_some() {
                     return Err(bad_value("catalog"));
@@ -581,7 +610,7 @@ impl CatalogTxn<'_> {
         let state = &mut *self.state;
         for undo in &self.undo {
             let mut mark = |key| {
-                state.changed.0.insert(key, seq);
+                state.changed.rows.insert(key, seq);
             };
             match undo {
                 Undo::Col(col, _) => mark(CatalogKey::Collection(*col)),
@@ -594,7 +623,7 @@ impl CatalogTxn<'_> {
                     // Ausblenden prüft gegen die aktive Generation, die Collection gibt es also.
                     if let Some(meta) = state.cols.get(&col) {
                         let key = CatalogKey::Retired(col, meta.generation, *slot);
-                        state.changed.0.insert(key, seq);
+                        state.changed.rows.insert(key, seq);
                     }
                 }
                 Undo::RetiredRemoved(gen, slots) => {
@@ -605,8 +634,11 @@ impl CatalogTxn<'_> {
                 Undo::Cutover(col, _) => {
                     state.cutover_seqs.0.insert(*col, seq);
                 }
-                // Der Name steht in der Collection-Zeile, die nächste freie Kennung folgt daraus.
-                Undo::Name(..) | Undo::NextColId(..) | Undo::CutoverRemoved(..) => {}
+                Undo::NextColId(tenant, _) => {
+                    state.changed.next_col_ids.insert(*tenant, seq);
+                }
+                // Der Name steht in der Collection-Zeile.
+                Undo::Name(..) | Undo::CutoverRemoved(..) => {}
             }
         }
     }
@@ -1081,6 +1113,7 @@ pub(crate) fn manifest_delete(tenant: TenantId, col: CatalogColId, doc_key: &Doc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::key;
 
     const SEQ: CommitSeq = CommitSeq::from_wire(1);
 
@@ -1089,8 +1122,13 @@ mod tests {
         let mut back = CatalogState::default();
         for row in s.clone().take_changed_rows().unwrap() {
             if let Some(value) = row.value {
-                back.insert_row(CatalogRow::decode(&row.key, &value).unwrap())
-                    .unwrap();
+                if let Some(tenant) = key::decode_next_col_id_key(&row.key) {
+                    let next_id = key::decode_next_col_id(&value).unwrap();
+                    back.insert_next_col_id(tenant, next_id);
+                } else {
+                    back.insert_row(CatalogRow::decode(&row.key, &value).unwrap())
+                        .unwrap();
+                }
             }
         }
         back
@@ -1756,5 +1794,73 @@ mod tests {
             s.apply_batch(SEQ, &[put_manifest(&[1], Some(99))]),
             Err(ContextraError::Conflict(_))
         ));
+    }
+
+    /// `B-566`: Die persistente `0x01 | 0x0002`-Hochwassermarke verhindert die Wiederverwendung
+    /// einer `CatalogColId` auch dann, wenn nach `DropCollection` + Purge keine einzige
+    /// `0x02`/`0x03`/`0x06`-Zeile mehr vorhanden ist.
+    ///
+    /// Rot-Probe: Ohne die `0x01 | 0x0002`-Zeile liefert ein frischer `CatalogState::default()`
+    /// wieder `CatalogColId(1)` (die gelöschte ID).
+    #[test]
+    fn next_col_id_hwm_survives_drop_and_reload_without_col_rows() {
+        let mut s = created();
+        let col = CatalogColId(1);
+        let name = CollectionName::try_new("docs").unwrap();
+        s.apply_batch(
+            CommitSeq::from_wire(2),
+            &[
+                WalOp::DropCollection { tenant: t(), col },
+                WalOp::KvDelete {
+                    key: catalog_key(t(), name.as_str()),
+                },
+            ],
+        )
+        .unwrap();
+
+        let rows = s.take_changed_rows().unwrap();
+        let hwm_key = key::next_col_id_key(t());
+        assert!(key::is_reserved(&hwm_key));
+        assert_eq!(key::catalog_owner(&hwm_key), None);
+        assert_eq!(key::decode_next_col_id_key(&hwm_key), Some(t()));
+        assert!(key::decode_next_col_id(&[1, 2, 3]).is_err());
+
+        let hwm_row = rows
+            .iter()
+            .find(|r| r.key == hwm_key)
+            .expect("0x01|0x0002-Hochwassermarkenzeile muss emittiert werden");
+        let hwm_val = hwm_row.value.as_ref().expect("kein Grabstein für HWM");
+        assert_eq!(key::decode_next_col_id(hwm_val).unwrap(), 2);
+
+        // Rot-Probe: Ohne persistierte HWM und ohne `0x02`/`0x03`/`0x06`-Zeilen würde `col_id = 1`
+        // wiederverwendet werden.
+        let without_hwm = CatalogState::default();
+        assert_eq!(without_hwm.next_col_id(t()).unwrap(), CatalogColId(1));
+
+        // Mit nur der `0x01 | 0x0002`-Zeile (ohne jede `0x02`/`0x03`/`0x06`-Zeile!) bleibt die
+        // nächste ID strikt höher als die gelöschte ID `1`.
+        let mut reloaded_only_hwm = CatalogState::default();
+        let tenant = key::decode_next_col_id_key(&hwm_row.key).unwrap();
+        let next_id = key::decode_next_col_id(hwm_val).unwrap();
+        reloaded_only_hwm.insert_next_col_id(tenant, next_id);
+        assert_eq!(reloaded_only_hwm.next_col_id(t()).unwrap(), CatalogColId(2));
+
+        // Ein niedrigerer Wert darf die Hochwassermarke niemals absenken.
+        reloaded_only_hwm.insert_next_col_id(t(), 1);
+        assert_eq!(reloaded_only_hwm.next_col_id(t()).unwrap(), CatalogColId(2));
+
+        // Abwärtskompatibilität: Älterer Store nur mit `0x02`-Zeile (ohne `0x01 | 0x0002`)
+        // öffnet normal und hebt `next_col_id` auf `max_col + 1`.
+        let mut legacy = CatalogState::default();
+        legacy
+            .insert_row(CatalogRow::Collection(
+                (t(), CatalogColId(5)),
+                CollectionRow {
+                    name,
+                    meta: ColMeta::default(),
+                },
+            ))
+            .unwrap();
+        assert_eq!(legacy.next_col_id(t()).unwrap(), CatalogColId(6));
     }
 }

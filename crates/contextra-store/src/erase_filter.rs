@@ -3,7 +3,7 @@
 //! Invariante: Verworfen wird nur, was eine Verwerfregel des Gates (`DiscardRule::MayDrop`) oder
 //! der Version-Collapse erlaubt.
 
-use crate::erasure::gate::GateSnapshot;
+use crate::gate::GateSnapshot;
 use contextra_ports::gate::DiscardRule;
 use contextra_types::Seq;
 use std::collections::BTreeMap;
@@ -31,6 +31,26 @@ impl EraseFilter {
         Self { jobs, collapse }
     }
 
+    /// Baut einen `EraseFilter` aus dem aktuellen `StoreGate` und `CollapseMap`.
+    ///
+    /// Bei verschachteltem `LockScope` wird ein leerer Filter (`DiscardRule::Keep`, keine
+    /// Collapse-Grenzen) geliefert, damit nichts fälschlich verworfen wird (fail-closed).
+    pub(crate) fn from_gate(gate: &crate::gate::StoreGate, collapse: &Arc<CollapseMap>) -> Self {
+        match gate.snapshot() {
+            Ok(snap) => Self::new(snap, Arc::clone(collapse)),
+            Err(err) => {
+                tracing::error!(
+                    error = %err,
+                    "INV-LOCK-1: EraseFilter::from_gate fail-closed — behalte alle Versionen"
+                );
+                Self::new(
+                    Arc::new(GateSnapshot::default()),
+                    Arc::new(CollapseMap::new()),
+                )
+            }
+        }
+    }
+
     /// Reine, I/O-freie Entscheidungsfunktion (§7.2).
     ///
     /// Reihenfolge: `DropKeys` vor `CollapseVersions`.
@@ -51,8 +71,8 @@ impl EraseFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::erasure::gate::scope_contains;
-    use crate::erasure::gate::{GatePhase, JobGate};
+    use crate::gate::scope_contains;
+    use crate::gate::{GatePhase, JobGate};
     use contextra_ports::erasure::{KeyPattern, KeyScope, Verdict};
     use contextra_types::ErasureId;
 

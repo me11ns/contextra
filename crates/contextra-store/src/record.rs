@@ -1293,6 +1293,58 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// Präfix persistierter Löschabsichtsschlüssel (`erase-intent:{tenant}:{col}:{doc_key}`).
+pub(crate) const ERASE_INTENT_PREFIX: &[u8] = b"erase-intent:";
+
+/// Domäne für den 32-Byte-Dokument-Hash; die ersten 16 Bytes entsprechen exakt
+/// `lsm::doc_keys::document_id` (`CTX-DOC-DEK-V1`).
+const DOC_HASH_DOMAIN: &[u8] = b"CTX-DOC-DEK-V1";
+
+/// Parst `erase-intent:{tenant}:{col}:{doc_key}` ohne Allokations-Panik.
+pub(crate) fn decode_erase_intent_key(key: &[u8]) -> Option<(TenantId, CatalogColId, DocKey)> {
+    let rest = key.strip_prefix(ERASE_INTENT_PREFIX)?;
+    let mut parts = rest.splitn(3, |b| *b == b':');
+    let tenant_bytes = parts.next()?;
+    let col_bytes = parts.next()?;
+    let doc_bytes = parts.next()?;
+    let Ok(tenant_str) = std::str::from_utf8(tenant_bytes) else {
+        return None;
+    };
+    let Ok(col_str) = std::str::from_utf8(col_bytes) else {
+        return None;
+    };
+    let Ok(tenant_raw) = tenant_str.parse::<u64>() else {
+        return None;
+    };
+    let Ok(col_raw) = col_str.parse::<u32>() else {
+        return None;
+    };
+    let Ok(doc_key) = DocKey::try_new(doc_bytes.to_vec()) else {
+        return None;
+    };
+    Some((TenantId(tenant_raw), CatalogColId(col_raw), doc_key))
+}
+
+/// Berechnet den deterministischen 32-Byte-Dokument-Hash ohne I/O.
+///
+/// Die ersten 16 Bytes sind bitgleich zu `lsm::doc_keys::document_id`, sodass
+/// `KeyRevocationTarget::KIND_DOCUMENT` direkt gegen `doc_key_hash[..16]` geprüft werden kann.
+#[cfg_attr(contextra_loom, allow(dead_code))]
+pub(crate) fn document_id_32(
+    store_id: &[u8; 16],
+    tenant: u64,
+    col: u32,
+    doc_key: &[u8],
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(DOC_HASH_DOMAIN);
+    hasher.update(store_id);
+    hasher.update(&tenant.to_le_bytes());
+    hasher.update(&col.to_le_bytes());
+    hasher.update(doc_key);
+    *hasher.finalize().as_bytes()
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {

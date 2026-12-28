@@ -2300,7 +2300,7 @@ impl LsmStorage {
             state: Arc::clone(&state),
             sstables: Arc::clone(&sstables),
             read_view: Arc::clone(&read_view),
-            pipeline: pipeline.clone(),
+            pipeline: pipeline.flush_barrier_handle(),
             snapshot_registry: Arc::clone(&snapshot_registry),
             manifest: manifest.clone(),
             block_cache: Arc::clone(&block_cache),

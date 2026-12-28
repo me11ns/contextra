@@ -18,6 +18,11 @@ use std::sync::OnceLock;
 
 const MAX_PREFIX_LENGTHS: usize = 64;
 
+/// Unbegrenzte Gate-Sequenznummer für fail-closed-Sperren, Holds und noch nicht
+/// festgestellte Löschgrenzen.
+#[cfg_attr(contextra_loom, allow(dead_code))]
+pub(crate) const UNBOUNDED_GATE_SEQ: Seq = Seq(u64::MAX);
+
 /// Phase eines aktiven Gate-Eintrags (§6.1).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum GatePhase {
@@ -444,7 +449,7 @@ impl GateSnapshot {
         #[cfg(not(contextra_loom))]
         if let Some(store_id) = self.store_id.get() {
             if let Some((tenant, col, doc_key)) = crate::record::decode_manifest_key(raw_key) {
-                let hash = crate::erasure::holds::document_id_32(
+                let hash = crate::record::document_id_32(
                     store_id,
                     tenant.as_u64(),
                     col.as_u32(),
@@ -818,7 +823,7 @@ impl ReadGate for StoreGate {
             Ok(s) => s,
             Err(err) => {
                 tracing::error!(error = %err, "ReadGate::gated_seq fail-closed");
-                return Some(Seq(u64::MAX));
+                return Some(UNBOUNDED_GATE_SEQ);
             }
         };
         let matches = snap.key_index.matching_jobs(&snap.jobs, raw_key);

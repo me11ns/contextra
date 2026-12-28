@@ -24,7 +24,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 const DOC_ID_DOMAIN: &[u8] = b"CTX-DOC-DEK-V1";
-const ERASE_INTENT_PREFIX: &[u8] = b"erase-intent:";
+pub(crate) use crate::record::ERASE_INTENT_PREFIX;
 const ORPHAN_FAIL_SAFE_DIRS: [&str; 5] = [
     "quarantine",
     "wal.quarantine",
@@ -604,30 +604,7 @@ pub(super) struct OrphanDekScan<'a> {
     pub(super) replay_memtable: &'a crate::memtable::MemTable,
 }
 
-/// Parst `erase-intent:{tenant}:{col}:{doc_key}` ohne Allokations-Panik.
-pub(crate) fn decode_erase_intent_key(key: &[u8]) -> Option<(TenantId, CatalogColId, DocKey)> {
-    let rest = key.strip_prefix(ERASE_INTENT_PREFIX)?;
-    let mut parts = rest.splitn(3, |b| *b == b':');
-    let tenant_bytes = parts.next()?;
-    let col_bytes = parts.next()?;
-    let doc_bytes = parts.next()?;
-    let Ok(tenant_str) = std::str::from_utf8(tenant_bytes) else {
-        return None;
-    };
-    let Ok(col_str) = std::str::from_utf8(col_bytes) else {
-        return None;
-    };
-    let Ok(tenant_raw) = tenant_str.parse::<u64>() else {
-        return None;
-    };
-    let Ok(col_raw) = col_str.parse::<u32>() else {
-        return None;
-    };
-    let Ok(doc_key) = DocKey::try_new(doc_bytes.to_vec()) else {
-        return None;
-    };
-    Some((TenantId(tenant_raw), CatalogColId(col_raw), doc_key))
-}
+pub(crate) use crate::record::decode_erase_intent_key;
 
 /// Nimmt alle noch referenzierten Dokument-DEK-Kennungen eines KV-Eintrags (auch historischer
 /// Versionen) in `live` auf. Liefert `false` bei jedem Decode- oder Formatfehler (Fail-Safe).

@@ -12,9 +12,9 @@ use crate::erasure::gate::{scope_contains, StoreGate};
 use crate::erasure::journal::JournalRecord;
 use crate::erasure::pending::PendingDelete;
 use crate::io_seam::StoreIo;
-use crate::lsm::guard::LsmState;
 use crate::manifest::v3::DurableFileWitness;
 use crate::manifest::{Manifest, ManifestEdit};
+use crate::read_view::LsmState;
 use crate::sstable::{BlockCache, SstableBuilder, SstableReader};
 use crate::txn::SnapshotRegistry;
 use crate::wal::KeyManager;
@@ -39,11 +39,11 @@ pub(crate) struct StoreDeps {
     pub data_dir: PathBuf,
     pub io: StoreIo,
     pub key_manager: Option<Arc<KeyManager>>,
-    pub key_registry: Option<crate::lsm::engine::KeyRegistry>,
+    pub key_registry: Option<crate::key_registry::KeyRegistry>,
     pub state: Arc<crate::locking::lock_order::OrderedRwLock<LsmState>>,
     pub sstables: Arc<crate::locking::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
-    pub read_view: crate::lsm::ops::read::ReadViewSlot,
-    pub pipeline: crate::lsm::actor::Mfw5PipelineHandle,
+    pub read_view: crate::read_view::ReadViewSlot,
+    pub pipeline: crate::flush_barrier::FlushBarrierHandle,
     pub snapshot_registry: Arc<SnapshotRegistry>,
     pub manifest: Manifest,
     pub block_cache: Arc<BlockCache>,
@@ -57,9 +57,9 @@ pub(crate) struct StoreDeps {
     pub segment_counter: Arc<std::sync::atomic::AtomicU64>,
     pub quarantine_retention: std::time::Duration,
     /// Gestagete SSTs eines laufenden Generationswechsels (WPS-10).
-    pub staged_ssts: Arc<crate::lsm::ops::cutover::StagedSsts>,
+    pub staged_ssts: Arc<crate::read_view::StagedSsts>,
     /// Spawner für abbruchsichere Commit-Abschnitte.
-    pub spawner: crate::lsm::lifetime::StoreSpawner,
+    pub spawner: crate::lifetime::StoreSpawner,
 }
 
 /// Wartet auf einen abbruchsicheren Commit-Abschnitt.
@@ -119,7 +119,7 @@ pub(crate) async fn commit_swap(
                 ssts.remove(pos);
             }
         }
-        crate::lsm::ops::read::publish_read_view_sstables(&deps.read_view, &ssts);
+        crate::read_view::publish_read_view_sstables(&deps.read_view, &ssts);
     }
     deps.block_cache
         .try_evict_file(old.file_id())
@@ -657,7 +657,7 @@ async fn erase_wal_cut_inner(
         // müssen deshalb wie bei einem normalen Flush in Segmente (Delta seit dem letzten
         // Segmentstand); gesperrte Slots ohne Nutzdaten (`D-99`). Ohne das fehlten sie nach einem
         // Absturz vor dem nächsten Flush still (`I-STO-8`).
-        let chain_base = crate::lsm::ops::compaction::ChainBase::from_manifest(&deps.manifest);
+        let chain_base = crate::segments::ChainBase::from_manifest(&deps.manifest);
         let views = chain_base.view_freeze();
         let barrier = match erased {
             Some(erased) => deps.pipeline.flush_barrier_erasing(views, erased).await,
@@ -677,8 +677,14 @@ async fn erase_wal_cut_inner(
         let written =
             write_filtered_memtables_sst(deps, &to_flush, filter, barrier.cut_seq.as_u64()).await?;
 
-        let artifacts = crate::lsm::ops::compaction::write_fused_artifacts(
-            deps,
+        let target = crate::segments::SegmentWriteTarget {
+            io: &deps.io,
+            data_dir: &deps.data_dir,
+            segment_counter: &deps.segment_counter,
+            key_manager: deps.key_manager.as_deref(),
+        };
+        let artifacts = crate::segments::write_fused_artifacts(
+            &target,
             gate,
             pending,
             barrier.cut_seq,
@@ -718,7 +724,7 @@ async fn erase_wal_cut_inner(
                 ssts.push(reader);
                 ssts.sort_by_key(|s| s.metadata().max_seq & !TOMBSTONE_BIT);
             }
-            crate::lsm::ops::read::publish_read_view(
+            crate::read_view::publish_read_view(
                 &deps.read_view,
                 &st.memtable,
                 &st.immutable_memtables,
@@ -737,7 +743,7 @@ async fn erase_wal_cut_inner(
 
         // `B-571`: Ältere abgeleitete Dateien tragen noch gelöschte Daten.
         let keep = deps.manifest.state().latest_artifacts().file_names();
-        crate::lsm::ops::compaction::cleanup_obsolete_artifacts(
+        crate::pending_delete::cleanup_obsolete_artifacts(
             &deps.io,
             &deps.data_dir,
             &keep,
@@ -1131,19 +1137,7 @@ impl LayerScanner for KernelStoreScanner {
 /// Bei verschachteltem `LockScope` wird ein leerer Filter (`DiscardRule::Keep`, keine
 /// Collapse-Grenzen) geliefert, damit nichts fälschlich verworfen wird (fail-closed).
 pub(crate) fn build_filter(gate: &StoreGate, collapse: &Arc<CollapseMap>) -> EraseFilter {
-    match gate.snapshot() {
-        Ok(snap) => EraseFilter::new(snap, Arc::clone(collapse)),
-        Err(err) => {
-            tracing::error!(
-                error = %err,
-                "INV-LOCK-1: build_filter fail-closed — behalte alle Versionen"
-            );
-            EraseFilter::new(
-                Arc::new(crate::erasure::gate::GateSnapshot::default()),
-                Arc::new(CollapseMap::new()),
-            )
-        }
-    }
+    EraseFilter::from_gate(gate, collapse)
 }
 
 /// Hilfsfunktion zur Prüfung auf nicht-relatives `data_dir` für Temp-Dateien.

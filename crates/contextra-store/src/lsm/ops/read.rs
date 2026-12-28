@@ -5,84 +5,16 @@
 use super::super::engine::LsmStorage;
 use super::super::scan::{ScanMode, ScanPage, ScanRequest};
 use super::super::validate_key;
-use crate::memtable::MemTable;
-use crate::sstable::SstableReader;
 use bytes::Bytes;
 use contextra_ports::gate::ReadGate;
 use contextra_ports::{KvPair, StorageEngine};
 use contextra_types::{Result, TOMBSTONE_BIT};
 use std::sync::Arc;
 
-/// Schnappschuss-Sicht des Lesepfads (`E-1`): aktive MemTable, unveränderliche MemTables
-/// und SSTables (jeweils neueste zuerst). Wird bei Rotation, Flush, Compaction, Cutover und
-/// Erasure atomar als neues `Arc<ReadView>` ausgetauscht.
-pub(crate) struct ReadView {
-    pub(crate) active: Arc<MemTable>,
-    /// Neueste zuerst (bereits umgekehrt wie `LsmState::immutable_memtables`).
-    pub(crate) immutables: Vec<Arc<MemTable>>,
-    /// Neueste zuerst (bereits umgekehrt wie `LsmStorage::sstables`).
-    pub(crate) sstables: Vec<Arc<SstableReader>>,
-}
-
-/// Atomarer Swap-Slot für die Lesesicht. Kurze `parking_lot`-Blattsperre, niemals über `.await`.
-pub(crate) type ReadViewSlot = Arc<parking_lot::RwLock<Arc<ReadView>>>;
-
-/// Erzeugt eine neue [`ReadView`] aus den aufsteigend sortierten internen Listen.
-pub(crate) fn build_read_view(
-    active: &Arc<MemTable>,
-    immutables: &[Arc<MemTable>],
-    sstables: &[Arc<SstableReader>],
-) -> Arc<ReadView> {
-    Arc::new(ReadView {
-        active: Arc::clone(active),
-        immutables: immutables.iter().rev().cloned().collect(),
-        sstables: sstables.iter().rev().cloned().collect(),
-    })
-}
-
-/// Tauscht die komplette [`ReadView`] atomar aus (Aufrufer hält `state`- und `sstables`-Write-Lock).
-pub(crate) fn publish_read_view(
-    slot: &parking_lot::RwLock<Arc<ReadView>>,
-    active: &Arc<MemTable>,
-    immutables: &[Arc<MemTable>],
-    sstables: &[Arc<SstableReader>],
-) {
-    let next = build_read_view(active, immutables, sstables);
-    *slot.write() = next;
-}
-
-/// Tauscht aktive und unveränderliche MemTables aus und übernimmt `sstables` aus dem bisherigen Stand.
-///
-/// Einziger Write-Lock auf `slot` verhindert Lost-Updates gegenüber gleichzeitigen SSTable-Tauschen.
-pub(crate) fn publish_read_view_mems(
-    slot: &parking_lot::RwLock<Arc<ReadView>>,
-    active: &Arc<MemTable>,
-    immutables: &[Arc<MemTable>],
-) {
-    let mut guard = slot.write();
-    let next = Arc::new(ReadView {
-        active: Arc::clone(active),
-        immutables: immutables.iter().rev().cloned().collect(),
-        sstables: guard.sstables.clone(),
-    });
-    *guard = next;
-}
-
-/// Tauscht die SSTable-Liste aus und übernimmt `active` sowie `immutables` aus dem bisherigen Stand.
-///
-/// Einziger Write-Lock auf `slot` verhindert Lost-Updates gegenüber gleichzeitigen MemTable-Rotationen.
-pub(crate) fn publish_read_view_sstables(
-    slot: &parking_lot::RwLock<Arc<ReadView>>,
-    sstables: &[Arc<SstableReader>],
-) {
-    let mut guard = slot.write();
-    let next = Arc::new(ReadView {
-        active: Arc::clone(&guard.active),
-        immutables: guard.immutables.clone(),
-        sstables: sstables.iter().rev().cloned().collect(),
-    });
-    *guard = next;
-}
+pub(crate) use crate::read_view::{
+    build_read_view, publish_read_view, publish_read_view_mems, publish_read_view_sstables,
+    ReadViewSlot,
+};
 
 pub(crate) async fn get_tracked(
     storage: &LsmStorage,

@@ -21,6 +21,7 @@ pub mod support;
 #[path = "../support/versiegelt.rs"]
 mod versiegelt;
 
+mod b579_write_atomic_hardlink;
 mod b583_segment_loss;
 mod blocking_util_pool_measurement;
 mod budget_drift;

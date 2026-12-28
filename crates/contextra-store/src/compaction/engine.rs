@@ -20,8 +20,8 @@ use tracing;
 
 /// Erase-Filter der Compaction: G1-Gate plus aktuelle Collapse-Map (`D-34`).
 type EraseFilter = (
-    Arc<crate::erasure::gate::StoreGate>,
-    Arc<parking_lot::RwLock<Arc<crate::erasure::filter::CollapseMap>>>,
+    Arc<crate::gate::StoreGate>,
+    Arc<parking_lot::RwLock<Arc<crate::erase_filter::CollapseMap>>>,
 );
 
 /// Panikfreier Zugriff auf einen Merge-Eingabestrom (`source_idx` stammt aus dem Heap).
@@ -105,13 +105,13 @@ struct CompactionCommit {
     witness: DurableFileWitness,
     output_guard: OutputGuard,
     sstables: Arc<crate::locking::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
-    read_view: Option<crate::lsm::ops::read::ReadViewSlot>,
+    read_view: Option<crate::read_view::ReadViewSlot>,
     new_reader: Arc<SstableReader>,
     input_ssts: Vec<Arc<SstableReader>>,
     old_paths: Vec<PathBuf>,
     insertion_point: usize,
     block_cache: Arc<BlockCache>,
-    pending_delete: Option<Arc<crate::erasure::pending::PendingDelete>>,
+    pending_delete: Option<Arc<crate::pending_delete::PendingDelete>>,
     vfs: Arc<dyn Vfs>,
     /// Hält bis nach dem Entfernen der Eingaben.
     permit: CompactionPermit,
@@ -163,7 +163,7 @@ impl CompactionCommit {
             "SSTable list must be sorted by max_seq in ascending order after compaction swap"
         );
         if let Some(ref read_view) = self.read_view {
-            crate::lsm::ops::read::publish_read_view_sstables(read_view, &ssts);
+            crate::read_view::publish_read_view_sstables(read_view, &ssts);
         }
         drop(ssts);
         drop(self.catalog_guard);
@@ -355,7 +355,7 @@ struct VersionContext<'a> {
     /// `true`, wenn ein `MergeOperator` aktiv und keine Verschlüsselung eingeschaltet ist.
     merge_enabled: bool,
     active_gens: &'a ActiveGenMap,
-    erase_filter: Option<&'a crate::erasure::filter::EraseFilter>,
+    erase_filter: Option<&'a crate::erase_filter::EraseFilter>,
 }
 
 /// Teil 2 der Compaction-Pipeline: Ergebnis der reinen Entscheidungsfunktion je Version.
@@ -389,7 +389,7 @@ fn decide_emit_filters(entry: VersionEntry<'_>, ctx: &VersionContext<'_>) -> Ver
     }
     let skip_erased = ctx.erase_filter.is_some_and(|f| {
         f.decide(entry.key, entry.raw_seq, entry.is_tombstone)
-            == crate::erasure::filter::Decision::Drop
+            == crate::erase_filter::Decision::Drop
     });
     if should_gc_tombstone || skip_erased {
         return VersionDecision::Drop {
@@ -530,18 +530,18 @@ pub struct CompactionEngine {
     deadline_clock: Arc<DeadlineClock>,
     pub(crate) vfs: Arc<dyn Vfs>,
     erase_filter: Option<EraseFilter>,
-    pending_delete: Option<Arc<crate::erasure::pending::PendingDelete>>,
+    pending_delete: Option<Arc<crate::pending_delete::PendingDelete>>,
     /// Gestagete SSTs eines laufenden Generationswechsels (WPS-10); nie Compaction-Eingabe.
-    staged_ssts: Option<Arc<crate::lsm::ops::cutover::StagedSsts>>,
+    staged_ssts: Option<Arc<crate::read_view::StagedSsts>>,
     /// Aktive Generation und letzte `cutover_seq` je Collection (`B-599`). Reine Blattsperre,
     /// wird vor dem Merge einmal geklont und nie über `.await` gehalten.
     active_generations: ActiveGenerations,
     catalog_mutex: Arc<crate::locking::lock_order::OrderedMutex<()>>,
     /// Gesetzt für die Engine eines Stores: trägt den Commit-Abschnitt (WP-T2).
-    spawner: Option<crate::lsm::lifetime::StoreSpawner>,
+    spawner: Option<crate::lifetime::StoreSpawner>,
     rewrite_gate: Arc<crate::locking::lock_order::OrderedRwLock<()>>,
     /// Atomarer Lesepfad-Slot (`E-1`); `None` in isolierten Compaction-Tests.
-    read_view: Option<crate::lsm::ops::read::ReadViewSlot>,
+    read_view: Option<crate::read_view::ReadViewSlot>,
     /// Höchstens eine Verdichtung je Engine: Zwei wählten dieselben Eingaben, und die
     /// Verliererin meldete „nichts zu tun“, bevor die Gewinnerin die Dateien entfernt hat.
     single_flight: Arc<crate::locking::lock_order::OrderedMutex<()>>,
@@ -620,13 +620,13 @@ impl CompactionEngine {
     }
 
     /// Verknüpft den atomaren Lesepfad-Slot (`ReadView`, `E-1`).
-    pub(crate) fn with_read_view(mut self, read_view: crate::lsm::ops::read::ReadViewSlot) -> Self {
+    pub(crate) fn with_read_view(mut self, read_view: crate::read_view::ReadViewSlot) -> Self {
         self.read_view = Some(read_view);
         self
     }
 
     /// Binds the commit section of a compaction to the store's task tracker.
-    pub(crate) fn with_spawner(mut self, spawner: crate::lsm::lifetime::StoreSpawner) -> Self {
+    pub(crate) fn with_spawner(mut self, spawner: crate::lifetime::StoreSpawner) -> Self {
         self.spawner = Some(spawner);
         self
     }
@@ -640,8 +640,8 @@ impl CompactionEngine {
     /// Verknüpft das Erasure-Gate und die Collapse-Map für H-7-Filterung beim Merge.
     pub(crate) fn with_erase_filter(
         mut self,
-        gate: Arc<crate::erasure::gate::StoreGate>,
-        collapse: Arc<parking_lot::RwLock<Arc<crate::erasure::filter::CollapseMap>>>,
+        gate: Arc<crate::gate::StoreGate>,
+        collapse: Arc<parking_lot::RwLock<Arc<crate::erase_filter::CollapseMap>>>,
     ) -> Self {
         self.erase_filter = Some((gate, collapse));
         self
@@ -650,17 +650,14 @@ impl CompactionEngine {
     /// Verknüpft die Pending-Delete-Liste für sichere Datei-Entsorgung (WP-4.1).
     pub(crate) fn with_pending_delete(
         mut self,
-        pending: Arc<crate::erasure::pending::PendingDelete>,
+        pending: Arc<crate::pending_delete::PendingDelete>,
     ) -> Self {
         self.pending_delete = Some(pending);
         self
     }
 
     /// Gestagete SSTs eines Generationswechsels von der Compaction ausnehmen (WPS-10).
-    pub(crate) fn with_staged_ssts(
-        mut self,
-        staged: Arc<crate::lsm::ops::cutover::StagedSsts>,
-    ) -> Self {
+    pub(crate) fn with_staged_ssts(mut self, staged: Arc<crate::read_view::StagedSsts>) -> Self {
         self.staged_ssts = Some(staged);
         self
     }
@@ -1276,10 +1273,10 @@ impl CompactionEngine {
     }
 
     /// Erstellt den aktiven H-7-Löschfilter aus Gate und aktueller Collapse-Map, sofern aktiv.
-    fn build_active_erase_filter(&self) -> Option<crate::erasure::filter::EraseFilter> {
+    fn build_active_erase_filter(&self) -> Option<crate::erase_filter::EraseFilter> {
         self.erase_filter.as_ref().and_then(|(gate, collapse)| {
             if gate.is_active() {
-                Some(crate::erasure::purge_lsm::build_filter(
+                Some(crate::erase_filter::EraseFilter::from_gate(
                     gate,
                     &Arc::clone(&collapse.read()),
                 ))

@@ -95,6 +95,31 @@ impl RealFs {
             let _ = std::fs::remove_file(&tmp_path);
             return Err(ContextraError::Io(e));
         }
+        // B-579: Vor dem atomaren `rename` prüfen, ob das Ziel weitere Hardlinks besitzt.
+        // `rename` trennt nur diesen Verzeichniseintrag; externe Namen behalten sonst
+        // unbemerkt den alten Inode-Inhalt. Das Ersetzen wird nicht abgebrochen.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            match std::fs::metadata(path) {
+                Ok(meta) if meta.nlink() > 1 => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        link_count = meta.nlink(),
+                        "B-579: atomares Ersetzen überschreibt Datei mit externen Hardlinks"
+                    );
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    tracing::warn!(
+                        path = %path.display(),
+                        error = %e,
+                        "B-579: Hardlink-Zählung vor rename fehlgeschlagen"
+                    );
+                }
+            }
+        }
         if let Err(e) = std::fs::rename(&tmp_path, path) {
             #[expect(
                 clippy::let_underscore_must_use,

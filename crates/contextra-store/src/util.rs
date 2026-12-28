@@ -192,3 +192,92 @@ pub(crate) fn saturating_f64_to_u64(x: f64) -> u64 {
 pub(crate) fn saturating_f64_to_usize(x: f64) -> usize {
     usize::try_from(saturating_f64_to_u64(x)).unwrap_or(usize::MAX)
 }
+
+/// Sequenzieller Little-Endian-Lesecursor über persistierten Byte-Puffern (Journal,
+/// Pending-Delete-Liste, Holds). Panikfrei über geprüfte Bereichszugriffe (`R-1`).
+#[cfg(not(contextra_loom))]
+pub(crate) struct ByteReader<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+#[cfg(not(contextra_loom))]
+impl<'a> ByteReader<'a> {
+    pub(crate) fn new(buf: &'a [u8]) -> Self {
+        Self { buf, pos: 0 }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pos >= self.buf.len()
+    }
+
+    pub(crate) fn read_bytes(
+        &mut self,
+        len: usize,
+    ) -> std::result::Result<&'a [u8], contextra_types::ErasureError> {
+        let end = self
+            .pos
+            .checked_add(len)
+            .ok_or_else(|| contextra_types::ErasureError::Io("offset overflow".into()))?;
+        let slice = self.buf.get(self.pos..end).ok_or_else(|| {
+            contextra_types::ErasureError::Io("unexpected EOF in binary layout".into())
+        })?;
+        self.pos = end;
+        Ok(slice)
+    }
+
+    pub(crate) fn read_u8(&mut self) -> std::result::Result<u8, contextra_types::ErasureError> {
+        let b = self.read_bytes(1)?;
+        b.first()
+            .copied()
+            .ok_or_else(|| contextra_types::ErasureError::Io("unexpected EOF".into()))
+    }
+
+    pub(crate) fn read_u16(&mut self) -> std::result::Result<u16, contextra_types::ErasureError> {
+        let b = self.read_bytes(2)?;
+        let arr: [u8; 2] = b
+            .try_into()
+            .map_err(|_| contextra_types::ErasureError::Io("unexpected EOF".into()))?;
+        Ok(u16::from_le_bytes(arr))
+    }
+
+    pub(crate) fn read_u32(&mut self) -> std::result::Result<u32, contextra_types::ErasureError> {
+        let b = self.read_bytes(4)?;
+        let arr: [u8; 4] = b
+            .try_into()
+            .map_err(|_| contextra_types::ErasureError::Io("unexpected EOF".into()))?;
+        Ok(u32::from_le_bytes(arr))
+    }
+
+    pub(crate) fn read_u64(&mut self) -> std::result::Result<u64, contextra_types::ErasureError> {
+        let b = self.read_bytes(8)?;
+        let arr: [u8; 8] = b
+            .try_into()
+            .map_err(|_| contextra_types::ErasureError::Io("unexpected EOF".into()))?;
+        Ok(u64::from_le_bytes(arr))
+    }
+
+    pub(crate) fn read_i64(&mut self) -> std::result::Result<i64, contextra_types::ErasureError> {
+        let b = self.read_bytes(8)?;
+        let arr: [u8; 8] = b
+            .try_into()
+            .map_err(|_| contextra_types::ErasureError::Io("unexpected EOF".into()))?;
+        Ok(i64::from_le_bytes(arr))
+    }
+
+    pub(crate) fn read_arr32_or_16(
+        &mut self,
+    ) -> std::result::Result<[u8; 16], contextra_types::ErasureError> {
+        let b = self.read_bytes(16)?;
+        b.try_into()
+            .map_err(|_| contextra_types::ErasureError::Io("unexpected EOF".into()))
+    }
+
+    pub(crate) fn read_arr32(
+        &mut self,
+    ) -> std::result::Result<[u8; 32], contextra_types::ErasureError> {
+        let b = self.read_bytes(32)?;
+        b.try_into()
+            .map_err(|_| contextra_types::ErasureError::Io("unexpected EOF".into()))
+    }
+}

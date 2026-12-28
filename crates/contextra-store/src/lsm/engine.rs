@@ -7,7 +7,7 @@ use super::actor::Mfw5PipelineHandle;
 use super::catalog_state::SourceRecord;
 use super::config::LsmConfig;
 use super::guard::LsmState;
-pub(crate) use super::keys::{revoke_targets, KeyRegistry};
+// `KeyRegistry` und `revoke_targets` liegen auf Crate-Wurzelebene in `crate::key_registry`.
 use super::ops::read;
 use crate::budget::BudgetLedger;
 use crate::compaction::{CompactionEngine, MergeOperator};

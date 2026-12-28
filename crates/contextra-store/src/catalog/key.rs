@@ -6,6 +6,7 @@
 //! | Präfix | Schlüssel danach | Wert |
 //! | --- | --- | --- |
 //! | `0x01` | `1 u16`, erste Sequenz `u64` | Block des Zeitindex |
+//! | `0x01` | `2 u16`, Mandant `u64` | Nächste freie `CatalogColId` (`u32` BE, `B-566`) |
 //! | `0x02` | Mandant `u64`, Collection `u32` | Stand der Collection |
 //! | `0x03` | Mandant, Collection, Dokumentschlüssel | Zustand der Quelle |
 //! | `0x06` | Mandant, Collection, Generation `u64`, Slot `u32` | Sequenz der Ausblendung |
@@ -26,6 +27,61 @@ const PREFIX_SOURCE: u8 = 0x03;
 const PREFIX_RETIRED: u8 = 0x06;
 
 const SYSTEM_TIME_INDEX: u16 = 1;
+const SYSTEM_NEXT_COL_ID: u16 = 2;
+
+/// Systemschlüssel der monotonen `CatalogColId`-Hochwassermarke eines Mandanten (`B-566`).
+///
+/// Aufbau: `0x01 | 0x0002 (u16 BE) | tenant (u64 BE)`.
+/// Nicht als [`CatalogKey`]-Variante angelegt, damit `CatalogRow::decode` in `catalog/kv.rs`
+/// separat verdrahtet werden kann.
+pub(crate) fn next_col_id_key(tenant: TenantId) -> Vec<u8> {
+    let mut out = Vec::with_capacity(1 + 2 + 8);
+    out.push(PREFIX_SYSTEM);
+    out.extend_from_slice(&SYSTEM_NEXT_COL_ID.to_be_bytes());
+    out.extend_from_slice(&tenant.as_u64().to_be_bytes());
+    out
+}
+
+/// Dekodiert einen [`next_col_id_key`]; `None` für jeden anderen Schlüssel.
+pub(crate) fn decode_next_col_id_key(key: &[u8]) -> Option<TenantId> {
+    let mut r = Reader(key);
+    let Ok(prefix) = r.u8() else {
+        return None;
+    };
+    if prefix != PREFIX_SYSTEM {
+        return None;
+    }
+    let Ok(kind_bytes) = r.array::<2>() else {
+        return None;
+    };
+    if u16::from_be_bytes(kind_bytes) != SYSTEM_NEXT_COL_ID {
+        return None;
+    }
+    let Ok(tenant_bytes) = r.array::<8>() else {
+        return None;
+    };
+    if r.finish().is_err() {
+        return None;
+    }
+    Some(TenantId(u64::from_be_bytes(tenant_bytes)))
+}
+
+/// Kodiert die nächste freie `CatalogColId` eines Mandanten (4 Byte Big-Endian).
+pub(crate) fn encode_next_col_id(next_id: u32) -> [u8; 4] {
+    next_id.to_be_bytes()
+}
+
+/// Dekodiert den Wert einer [`next_col_id_key`]-Zeile (exakt 4 Byte Big-Endian `u32`).
+///
+/// # Errors
+/// `Serialization` bei falscher Länge.
+pub(crate) fn decode_next_col_id(value: &[u8]) -> Result<u32> {
+    let mut r = Reader(value);
+    let bytes = r.array::<4>()?;
+    r.finish()?;
+    Ok(u32::from_be_bytes(bytes))
+}
+
 pub(crate) fn malformed(what: &str) -> ContextraError {
     ContextraError::Serialization(format!("Katalogzeile: {what}").into())
 }

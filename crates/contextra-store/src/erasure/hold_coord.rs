@@ -17,7 +17,7 @@ use crate::gate_model::{GatePhase, JobGate, StoreGate};
 use crate::locking::ranked_mutex::{LockScope, RankedMutex, RANK_HOLD_COORD};
 use crate::sync::Condvar;
 use contextra_ports::erasure::KeyScope;
-use contextra_types::{ErasureId, Seq};
+use contextra_types::ErasureId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
@@ -755,7 +755,7 @@ fn install_doc_gate<const HELD: u8>(
             id: erasure_id,
             scope: Arc::clone(&scope_arc),
             docs: Vec::new(),
-            up_to: Seq(u64::MAX),
+            up_to: crate::gate::UNBOUNDED_GATE_SEQ,
             phase,
             reinsert_after_sealed: false,
             sealed: false,
@@ -769,6 +769,7 @@ mod tests {
     use super::*;
     use contextra_ports::erasure::{KeyPattern, Verdict};
     use contextra_ports::gate::{DiscardRule, GateDecision, ReadGate};
+    use contextra_types::Seq;
 
     fn scope_for(key: &[u8]) -> KeyScope {
         KeyScope::new(vec![(KeyPattern::Exact(key.to_vec()), Verdict::In)]).unwrap()

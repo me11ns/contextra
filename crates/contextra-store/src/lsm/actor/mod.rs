@@ -27,18 +27,15 @@ use crate::lsm::catalog_state::{ActiveGenerations, CatalogState, DocState, Gener
 use crate::lsm::guard::LsmState;
 use crate::lsm::lock_order::OrderedRwLock;
 use crate::manifest::ConfirmedWal;
-use crate::memtable::MemTable;
 use crate::time_index::TimeIndex;
 use crate::txn::SnapshotRegistry;
 use crate::wal::mfw5::{derive_wal_key, WalCheckpoint};
 use contextra_crypto::KeyManager;
 use contextra_ports::erasure::KeyScope;
-use contextra_ports::{
-    Clock, CommitApplier, CommitOutcome, CommitRequest, DurableBatch, FrozenViews, StagedOp,
-};
+use contextra_ports::{Clock, CommitApplier, CommitOutcome, CommitRequest, DurableBatch, StagedOp};
 use contextra_types::{
-    CatalogColId, ChunkSlot, CommitSeq, ContextraError, DocKey, DurabilityMode, GenerationId,
-    PoisonCauseKind, Result, TenantId,
+    CatalogColId, ChunkSlot, CommitSeq, ContextraError, DocKey, DurabilityMode, PoisonCauseKind,
+    Result, TenantId,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -71,20 +68,7 @@ pub(super) fn shrink_write_buf(buf: &mut Vec<u8>) {
     }
 }
 
-/// Ergebnis einer `FlushBarrier` durch die Pipeline (`D-80`, `V4`).
-#[derive(Debug)]
-pub struct FlushBarrierSnapshot {
-    /// Bis einschließlich dieser Sequenz sind alle Commits eingefroren.
-    pub cut_seq: CommitSeq,
-    /// Eingefrorene MemTable (sofern Mutationen vorlagen).
-    pub memtable: Option<Arc<MemTable>>,
-    /// Eingefrorene Engine-Sichten über [`CommitApplier::freeze_at`].
-    pub frozen_views: FrozenViews,
-    /// Neuer WAL-Checkpoint auf das frisch rotierte Segment (`I-12`).
-    pub wal_checkpoint: WalCheckpoint,
-    /// Rotierte, versiegelte Vorgänger-WAL-Dateien `(seg_id, path)` zur späteren Bereinigung.
-    pub sealed_wal_path: Option<PathBuf>,
-}
+pub use crate::flush_barrier::FlushBarrierSnapshot;
 
 /// Auslöser für den automatischen Flush (ST-18).
 ///
@@ -148,14 +132,7 @@ pub struct ActorInit {
     pub faults: crate::wal::WalFaults,
 }
 
-/// Welche Sichten die `FlushBarrier` einfriert (WPS-04).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ViewFreeze {
-    /// Vollstand über [`CommitApplier::freeze_at`] (erster Flush oder neue Kette).
-    Full,
-    /// Nur Änderungen in `(since, cut_seq]` über [`CommitApplier::freeze_delta`].
-    DeltaSince(CommitSeq),
-}
+pub use crate::segments::ViewFreeze;
 
 pub(super) enum WriterCmd {
     Commit {
@@ -206,16 +183,7 @@ pub(super) enum WriterCmd {
 }
 
 /// Stand einer Collection im Aktor zum Zeitpunkt der Anfrage (WPS-10).
-#[derive(Debug, Clone)]
-pub(crate) struct StageInfo {
-    /// Letzte zugelassene Mutation der Collection; nach einem Neustart höchstens die
-    /// Start-Seq des Aktors.
-    pub last_mutation: CommitSeq,
-    /// Aktive Generation.
-    pub generation: GenerationId,
-    /// Vorhandene Dokumente mit ihrer Version.
-    pub docs: Vec<(DocKey, u64)>,
-}
+pub(crate) use crate::flush_barrier::StageInfo;
 
 pub(super) enum ApplierMsg {
     Batch {
@@ -561,15 +529,45 @@ impl Mfw5PipelineHandle {
         self.send_flush_barrier(views, None).await
     }
 
-    /// [`Self::flush_barrier`] für den WAL-Schnitt eines Löschlaufs: Der eingefrorene Katalog
-    /// enthält die ausgeblendeten Quellen aus `erased` nicht mehr. Snapshot und WAL-Checkpoint
-    /// wechseln danach im selben `MANIFEST`-Satz.
-    pub(crate) async fn flush_barrier_erasing(
-        &self,
-        views: ViewFreeze,
-        erased: KeyScope,
-    ) -> Result<FlushBarrierSnapshot> {
-        self.send_flush_barrier(views, Some(erased)).await
+    /// Zyklenfreies Handle für `StoreDeps` (`erasure/` ohne Kante nach `lsm::actor`).
+    pub(crate) fn flush_barrier_handle(&self) -> crate::flush_barrier::FlushBarrierHandle {
+        let h_barrier = self.clone();
+        let h_source = self.clone();
+        let h_stage = self.clone();
+        let h_submit = self.clone();
+        let h_degraded = self.clone();
+        crate::flush_barrier::FlushBarrierHandle::new(
+            Arc::clone(&self.visible_seq),
+            Arc::clone(&self.poisoned_code),
+            Arc::clone(&self.read_only_degraded),
+            Arc::clone(&self.budget),
+            Arc::clone(&self.snapshots),
+            crate::flush_barrier::FlushBarrierCallbacks {
+                send_barrier: Arc::new(move |views, erased| {
+                    let h = h_barrier.clone();
+                    Box::pin(async move { h.send_flush_barrier(views, erased).await })
+                }),
+                source_info: Arc::new(move |tenant, col, doc_key| {
+                    let h = h_source.clone();
+                    Box::pin(async move { h.source_info(tenant, col, doc_key).await })
+                }),
+                stage_info: Arc::new(move |tenant, col| {
+                    let h = h_stage.clone();
+                    Box::pin(async move { h.stage_info(tenant, col).await })
+                }),
+                submit: Arc::new(move |req| {
+                    let h = h_submit.clone();
+                    Box::pin(async move { h.submit(req).await })
+                }),
+                set_read_only_degraded: Arc::new(move |val| {
+                    let h = h_degraded.clone();
+                    Box::pin(async move { h.set_read_only_degraded(val).await })
+                }),
+                decode_poison: |code| ContextraError::Poisoned {
+                    cause: decode_poison_code(code),
+                },
+            },
+        )
     }
 
     async fn send_flush_barrier(
@@ -1022,8 +1020,12 @@ pub(super) fn estimate_request_bytes(req: &CommitRequest) -> u64 {
 mod tests {
     use super::segment::prezero_sync_and_advise;
     use super::*;
+    use crate::memtable::MemTable;
     use bytes::Bytes;
-    use contextra_ports::{ApplyInvariantViolation, NoopCommitApplier, SystemClock, WalOp};
+    use contextra_ports::{
+        ApplyInvariantViolation, FrozenViews, NoopCommitApplier, SystemClock, WalOp,
+    };
+    use contextra_types::GenerationId;
     use std::sync::atomic::AtomicUsize;
 
     fn test_init(

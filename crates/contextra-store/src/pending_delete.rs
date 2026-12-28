@@ -7,8 +7,8 @@
 //! `sync_dir` (oder wenn das Manifest die Datei noch referenziert). Solange sie nicht leer ist,
 //! gibt es kein Siegel.
 
-use crate::erasure::journal::ByteReader;
 use crate::io_seam::StoreIo;
+use crate::util::ByteReader;
 use contextra_types::{ContextraError, ErasureError, ErasureIoStage, PendingListDefect};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -17,9 +17,9 @@ use std::sync::{Arc, OnceLock};
 
 const PDL_MAGIC: &[u8; 8] = b"CTXPDL01";
 const PDL_MAGIC_V2: &[u8; 8] = b"CTXPDL02";
-use crate::erasure::pending_signal::PendingSignal;
 use crate::file_lease::{FileLeaseRegistry, LeaseCheck};
 use crate::locking::ranked_mutex::{LockScope, RankedMutex, RANK_PENDING_DEL, RANK_PENDING_IO};
+use crate::pending_signal::PendingSignal;
 
 const PDL_FILE_NAME: &str = "pending-delete.list";
 
@@ -642,6 +642,65 @@ impl PendingDelete {
 
         Ok(removed_count)
     }
+}
+
+/// Dateiklasse „abgeleitet“ (§3.1): vom Store aus Sichten erzeugt und jederzeit aus Manifest
+/// plus WAL ersetzbar. Nur solche Dateien darf die Mengendifferenz löschen.
+pub(crate) fn is_derived_file(name: &str) -> bool {
+    let hnsw = name.starts_with("hnsw-") && name.ends_with(".bin");
+    let segment = name.ends_with(".csg");
+    // Altformat (`store_format` 6): kommt nur als Rest eines Abbruchs vor.
+    let legacy_segment = name.ends_with(".vseg") || name.ends_with(".tseg");
+    hnsw || segment || legacy_segment
+}
+
+/// Segment-Id aus `wal_<id>.wal`, sonst `None`.
+fn wal_segment_id(name: &str) -> Option<u32> {
+    let digits = name.strip_prefix("wal_")?.strip_suffix(".wal")?;
+    // Fremde Namen sind keine Fehler, nur keine WAL-Segmente.
+    match digits.parse::<u32>() {
+        Ok(id) if digits.bytes().all(|b| b.is_ascii_digit()) => Some(id),
+        Ok(_) | Err(_) => None,
+    }
+}
+
+/// Entscheidet, ob ein Verzeichniseintrag nach dem aktuellen Commit überholt ist.
+fn is_obsolete_artifact(name: &str, keep: &BTreeSet<String>, min_replay_seg_id: u32) -> bool {
+    // WPS-05: Mengendifferenz „abgeleitete Dateien − Manifest-Referenzen“.
+    let stale_artifact = is_derived_file(name) && !keep.contains(name);
+    let stale_wal = wal_segment_id(name).is_some_and(|id| id < min_replay_seg_id);
+    stale_artifact || stale_wal
+}
+
+/// Entfernt überholte abgeleitete Dateien (ST-14) und WAL-Segmente unter dem neuen
+/// Checkpoint (ST-17, auch Reste früherer Läufe). Nur nach durablem Manifest aufrufen.
+///
+/// Arbeitet per Verzeichnis-Scan statt über eine Merkliste: Bleibt eine Datei nach einem
+/// Fehler liegen (oder stammt sie aus einem Lauf vor einem Absturz), räumt der nächste
+/// Flush sie mit ab. Gelöscht wird über `PendingDelete` (Liste, `remove`, `sync_dir`).
+pub(crate) async fn cleanup_obsolete_artifacts(
+    io: &StoreIo,
+    data_dir: &Path,
+    keep: &BTreeSet<String>,
+    min_replay_seg_id: u32,
+    pending_delete: &PendingDelete,
+) -> contextra_types::Result<()> {
+    let obsolete: Vec<PathBuf> = io
+        .read_dir(data_dir)
+        .await?
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| is_obsolete_artifact(name, keep, min_replay_seg_id))
+        })
+        .map(|path| data_dir.join(path.file_name().unwrap_or_default()))
+        .collect();
+    pending_delete
+        .remove_after_commit(&obsolete)
+        .await
+        .map_err(|e| ContextraError::Storage(format!("artifact cleanup: {e}").into()))?;
+    Ok(())
 }
 
 #[cfg(test)]

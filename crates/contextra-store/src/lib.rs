@@ -70,16 +70,26 @@ pub(crate) mod config;
 /// Segmentcontainer `CSG2` (`WPS-02`): Schreiber und reiner Dekoder.
 pub mod csg2;
 #[cfg(not(contextra_loom))]
+pub(crate) mod erase_filter;
+#[cfg(not(contextra_loom))]
 pub mod erasure;
 #[cfg(not(contextra_loom))]
 pub(crate) mod file_lease;
 #[cfg(all(not(contextra_loom), any(test, feature = "test-hooks")))]
 pub(crate) mod file_ledger;
 #[cfg(not(contextra_loom))]
+pub(crate) mod flush_barrier;
+#[cfg(not(contextra_loom))]
+pub(crate) mod gate;
+#[cfg(not(contextra_loom))]
 pub(crate) mod health;
 #[cfg(not(contextra_loom))]
 pub(crate) mod io_budget;
+#[cfg(not(contextra_loom))]
+pub(crate) mod key_registry;
 pub mod key_source;
+#[cfg(not(contextra_loom))]
+pub(crate) mod lifetime;
 
 mod limits;
 #[cfg(not(contextra_loom))]
@@ -92,6 +102,11 @@ pub mod lsm;
 pub mod manifest;
 #[cfg(not(contextra_loom))]
 pub mod memtable;
+#[cfg(not(contextra_loom))]
+pub(crate) mod pending_delete;
+pub mod pending_signal;
+#[cfg(not(contextra_loom))]
+pub(crate) mod read_view;
 pub mod record;
 pub(crate) mod sealed_blob;
 pub mod segments;
@@ -114,20 +129,17 @@ pub mod lsm {
     pub use crate::locking::{lock_order, ranked_mutex};
 }
 
-/// Loom-Modell des Stoppsignals: bindet nur `erasure/pending_signal.rs` ein.
-#[cfg(contextra_loom)]
-#[path = "erasure/pending_signal.rs"]
-pub mod pending_signal;
-
 /// Loom-Modell des Hold-Koordinators: bindet nur `erasure/hold_coord.rs` ein.
 #[cfg(contextra_loom)]
 #[path = "erasure/hold_coord.rs"]
 pub mod hold_coord;
 
-/// Loom-Modell des Erasure-Gates: bindet nur `erasure/gate.rs` ein (ohne Kernel, der tokio braucht).
+/// Loom-Modell des Erasure-Gates: bindet nur `gate.rs` ein (ohne Kernel, der tokio braucht).
 #[cfg(contextra_loom)]
-#[path = "erasure/gate.rs"]
+#[path = "gate.rs"]
 mod gate_model;
+#[cfg(contextra_loom)]
+pub(crate) use gate_model as gate;
 
 /// Oberfläche für die Loom-Tests in `tests/loom_*.rs` (nur `cfg(contextra_loom)`, INV-V1).
 #[cfg(contextra_loom)]

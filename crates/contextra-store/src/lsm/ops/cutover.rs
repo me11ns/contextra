@@ -34,7 +34,7 @@ use contextra_types::{
     CatalogColId, ChunkSlot, CommitSeq, ContextraError, DocKey, GenerationId, Result, TenantId,
     TOMBSTONE_BIT,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -47,8 +47,7 @@ const STAGE_SEQ: u64 = 0;
 /// Zuordnung von alten `(Generation, Slot)`-Paaren auf dicht nummerierte neue Slots.
 type SlotMoves = BTreeMap<(GenerationId, ChunkSlot), ChunkSlot>;
 
-/// Pfade gestageter SSTs, über deren Cutover noch nicht entschieden ist.
-pub(crate) type StagedSsts = parking_lot::Mutex<BTreeSet<PathBuf>>;
+pub(crate) use crate::read_view::StagedSsts;
 
 /// Ergebnis von [`LsmStorage::compact_collection`].
 #[derive(Debug, Clone, PartialEq, Eq)]

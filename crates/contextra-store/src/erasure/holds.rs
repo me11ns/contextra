@@ -14,8 +14,8 @@
 //! - **Atomarität:** Jede Änderung wird über [`StoreIo::write_atomic`] (`temp -> sync_all ->
 //!   rename -> sync_dir`) geschrieben; bei Schreibfehlern bleibt der In-Memory-Stand unverändert.
 
-use crate::erasure::journal::ByteReader;
 use crate::io_seam::StoreIo;
+use crate::util::ByteReader;
 use contextra_crypto::KeyManager;
 use contextra_ports::erasure::{DocScope, KeyPattern, KeyRevocationTarget, ResolvedScope, Verdict};
 use contextra_types::{ErasureError, ErasureId, ErasureIoStage};
@@ -36,9 +36,7 @@ const HOLDS_NONCE_LEN: usize = 12;
 const HOLDS_TAG_LEN: usize = 16;
 const HOLDS_FILE_KEY_INFO: &[u8] = b"erasure/holds.bin";
 
-/// Domäne für den 32-Byte-Dokument-Hash; die ersten 16 Bytes entsprechen exakt
-/// `lsm::doc_keys::document_id` (`CTX-DOC-DEK-V1`).
-const DOC_HASH_DOMAIN: &[u8] = b"CTX-DOC-DEK-V1";
+pub(crate) use crate::record::document_id_32;
 /// Domäne für den deterministisch abgeleiteten 16-Byte-Bezeichner eines `KeyKind::Hold`-DEK.
 const HOLD_DEK_ID_DOMAIN: &[u8] = b"CTX-HOLD-DEK-V1";
 /// Domäne für synthetische Gate-IDs von `Restricted`-Holds ohne explizite `ErasureId`.
@@ -47,25 +45,6 @@ const HOLD_GATE_ID_DOMAIN: &[u8] = b"CTX-HOLD-GATE-V1";
 const MAX_DOCS: usize = 1_000_000;
 const MAX_HOLDS_PER_DOC: usize = 65_536;
 const MAX_RESTRICTED_KEYS: usize = 1_000_000;
-
-/// Berechnet den deterministischen 32-Byte-Dokument-Hash ohne I/O.
-///
-/// Die ersten 16 Bytes sind bitgleich zu `lsm::doc_keys::document_id`, sodass
-/// `KeyRevocationTarget::KIND_DOCUMENT` direkt gegen `doc_key_hash[..16]` geprüft werden kann.
-pub(crate) fn document_id_32(
-    store_id: &[u8; 16],
-    tenant: u64,
-    col: u32,
-    doc_key: &[u8],
-) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(DOC_HASH_DOMAIN);
-    hasher.update(store_id);
-    hasher.update(&tenant.to_le_bytes());
-    hasher.update(&col.to_le_bytes());
-    hasher.update(doc_key);
-    *hasher.finalize().as_bytes()
-}
 
 /// Leitet die 16-Byte-Kennung des zugehörigen `KeyKind::Hold`-DEK stabil und PII-frei ab.
 pub(crate) fn hold_dek_id(
@@ -522,7 +501,7 @@ impl HoldStore {
                     if let Some(sid) = store_id {
                         if let Some((tenant, col, doc_key)) =
                             crate::record::decode_manifest_key(raw)
-                                .or_else(|| crate::lsm::doc_keys::decode_erase_intent_key(raw))
+                                .or_else(|| crate::record::decode_erase_intent_key(raw))
                         {
                             let hash = document_id_32(
                                 &sid,

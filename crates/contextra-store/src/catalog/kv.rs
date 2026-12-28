@@ -16,10 +16,13 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use contextra_types::{
-    ChunkSlot, CollectionName, CommitSeq, DocKey, GenerationId, Result, TOMBSTONE_BIT,
+    ChunkSlot, CollectionName, CommitSeq, DocKey, GenerationId, Result, TenantId, TOMBSTONE_BIT,
 };
 
-use super::key::{is_reserved, malformed, CatalogKey, ColRef, Reader, BEYOND_ROWS, PREFIX_SYSTEM};
+use super::key::{
+    decode_next_col_id, decode_next_col_id_key, is_reserved, malformed, CatalogKey, ColRef, Reader,
+    BEYOND_ROWS, PREFIX_SYSTEM,
+};
 use super::state::{ColMeta, DocState, SourceState};
 use crate::sstable::{SstableCursor, SstableReader};
 
@@ -201,6 +204,7 @@ fn decode_time_block(first: CommitSeq, value: &[u8]) -> Result<Vec<(u64, CommitS
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CatalogRow {
     TimeIndex(Vec<(u64, CommitSeq)>),
+    NextColId(TenantId, u32),
     Collection(ColRef, CollectionRow),
     Source(ColRef, DocKey, DocState),
     /// Zurückgezogener Slot mit der Sequenz seines Retire-Commits.
@@ -211,6 +215,9 @@ impl CatalogRow {
     /// # Errors
     /// `Serialization`, wenn Schlüssel oder Wert nicht genau dem Aufbau folgen.
     pub(crate) fn decode(key: &[u8], value: &[u8]) -> Result<Self> {
+        if let Some(tenant) = decode_next_col_id_key(key) {
+            return Ok(Self::NextColId(tenant, decode_next_col_id(value)?));
+        }
         Ok(match CatalogKey::decode(key)? {
             CatalogKey::TimeIndex(first) => Self::TimeIndex(decode_time_block(first, value)?),
             CatalogKey::Collection(col) => Self::Collection(col, CollectionRow::decode(value)?),

@@ -19,7 +19,7 @@ use contextra_types::{ErasureException, ErasureId, ErasurePolicy, ErasureReason,
 
 pub(crate) use codec::{
     decode_resolved_scope, encode_resolved_scope, is_valid_key_revocation_kind, layer_sort_key,
-    ByteReader, MAX_KEY_REVOCATION_TARGETS,
+    MAX_KEY_REVOCATION_TARGETS,
 };
 pub(crate) use store::{is_legacy_v1_on_disk, Journal};
 
