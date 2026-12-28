@@ -1,0 +1,13 @@
+{
+  "pid": 586467,
+  "updated_at": "2026-12-27T22:37:44+00:00",
+  "epoch": 1798411064.202,
+  "step_idx": 67,
+  "step_name": "final",
+  "status": "FINISHED",
+  "final": true,
+  "stop_reason": "Abbruch wegen Swap-Thrashing (Swap-Thrashing (317243 Seiten, MemAvailable=1506.2 MiB))",
+  "mem_available_mb": 1564.2,
+  "swap_used_mb": 9073.0,
+  "psi_memory": null
+}

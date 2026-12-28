@@ -1,0 +1,6 @@
+schritt,status,qualitaet,temp_vor_c,temp_peak_c,temp_nach_c,swap_io_seiten,major_faults,governor,rss_mb,mem_avail_min_mb,swap_belegt_mb,psi_mem_some_avg10,psi_mem_full_avg10,gruende
+system_deps,PASS,N/A,64.9,64.9,64.9,0,0,performance,0.0,2664.5,9962.7,,,
+rust_toolchain,PASS,N/A,65.0,65.1,65.1,0,0,performance,0.0,2664.6,9962.7,,,
+workspace_metadata,PASS,N/A,65.2,65.4,65.4,1,1,performance,0.0,2663.9,9962.7,,,
+cargo_fetch,PASS,N/A,65.5,66.6,66.6,1,48,performance,0.0,2618.6,9962.7,,,
+messumgebung,INFO,N/A,66.6,66.6,64.4,3,3,performance,0.0,2618.7,9962.7,,,
