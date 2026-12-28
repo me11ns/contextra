@@ -519,6 +519,7 @@ Nach `R1–R9` (`414c1b037`, `96ee88a61`) liegt `contextra-store/src` bei **41.4
 | `W4` | `W4-A/B` | Migration `lock_order.rs` (118 Refs) → Compile-Time-`RankedMutex` (`B-533`) | offen |
 | `W5` | `W5-A..E` | `0 tokio` in Ring 1 (`B-541`): synchrone `io_seam`/`sstable`, `CommitActor` (`std::thread`) + `CommitTicket`, `MaintActor` | offen |
 | `W6` | `W6-A` | 6 ungenutzte `pub mod` in `lib.rs` auf `pub(crate)` verengt; `store_budget.py` `#[cfg(all(test, ...))]`-Fix (42.782 nichtleere / 37.548 Prod-Codezeilen, ≥150 Z.: 5) | erledigt |
-| `W6` | `W6-B/C` | `io_budget`/`locking` auf `pub(crate)` (inkl. Totcode-Prüfung in `io_budget.rs`), Endabnahme `B-539` | offen |
+| `W6` | `W6-B` | `io_budget` & `locking` auf `pub(crate)` verengt; toter `StoreIoBudget`-Block (`-245 Z.`, 0 Aufrufer) entfernt; komplette `contextra-store --lib` **442/442** grün | erledigt |
+| `W6` | `W6-C` | Endabnahme `B-539` (inkl. reale Benchmarks & Release-E2E nach Abschluss `W4`/`W5`) | offen |
 
 **Hinweis AP8-E2E (`task-191`, 2026-12-28):** `acceptance_t01_t12` **7/7**, `e2e.rs` **7/7**, `b1003_cli_encrypted_erase_survives_sigkill` **ok**, `b1003_cli_erase_leaves_no_canary` **ok**. `b1003_cli_erase_survives_sigkill` hing > 40 min und wurde abgebrochen (Ursache separat untersuchen!).

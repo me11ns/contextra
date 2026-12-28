@@ -78,11 +78,11 @@ pub(crate) mod file_ledger;
 #[cfg(not(contextra_loom))]
 pub(crate) mod health;
 #[cfg(not(contextra_loom))]
-pub mod io_budget;
+pub(crate) mod io_budget;
 pub mod key_source;
 
 mod limits;
-pub mod locking;
+pub(crate) mod locking;
 #[cfg(not(contextra_loom))]
 pub mod lsm;
 #[cfg(not(contextra_loom))]
