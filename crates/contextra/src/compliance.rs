@@ -59,11 +59,24 @@ impl ComplianceHandle<'_> {
         hold_id: &str,
         reason: &str,
     ) -> Result<()> {
-        let (handle, keys) = self.targets(collection, source, false).await?;
+        // Auch Ausgeblendetes halten, sonst entfernt `purge` es trotz Erfolgsmeldung (`B-781`).
+        let (handle, keys) = self.targets(collection, source, true).await?;
+        let mut held_any = false;
+        let mut first_not_found: Option<ContextraError> = None;
         for key in &keys {
-            handle.set_hold(key, hold_id, reason).await?;
+            match handle.set_hold(key, hold_id, reason).await {
+                Ok(()) => held_any = true,
+                // Kandidat ohne Datensätze, etwa nur noch ein Beleg.
+                Err(err @ ContextraError::NotFound(_)) => {
+                    first_not_found.get_or_insert(err);
+                }
+                Err(err) => return Err(err),
+            }
         }
-        Ok(())
+        match first_not_found {
+            Some(err) if !held_any => Err(err),
+            _ => Ok(()),
+        }
     }
 
     /// Hebt den Hold `hold_id` für die Quelle `source` in `collection` auf.
