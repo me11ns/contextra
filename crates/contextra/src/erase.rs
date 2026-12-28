@@ -39,6 +39,8 @@ use contextra_types::{
     ErasureReason,
 };
 
+use crate::source_keys::{candidates, keys_by_uri, resolve};
+
 /// Blockgröße für den speicherbegrenzten Plattenscan (1 MiB).
 const SCAN_BLOCK_BYTES: usize = 1 << 20;
 /// Dateiname des Verschlüsselungskopfes im Store-Datenverzeichnis (`contextra_crypto::keys_file::KEYS_FILE`).
@@ -924,107 +926,6 @@ async fn receipt_unproven(col: &CollectionHandle, key: &DocKey) -> Result<bool, 
         col.erasure_evidence(key).await?,
         ErasureEvidence::Pending | ErasureEvidence::Unscanned
     ))
-}
-
-/// Schlüssel, die sich aus `source` ergeben: aus Pfad und Quelle abgeleitet sowie beide selbst
-/// als gewählter Schlüssel (`upsert` mit eigenem `DocKey`, `B-763`, `B-1011`). Der aus dem Pfad
-/// abgeleitete steht vorn. Löschen und Prüfen verwenden dieselbe Liste.
-fn key_candidates(
-    col: &CollectionHandle,
-    source: &str,
-    path: &str,
-) -> Result<Vec<DocKey>, ContextraError> {
-    let mut keys = vec![crate::ingest::doc_key_for(col, path)?];
-    for key in [
-        crate::ingest::doc_key_for(col, source)?,
-        crate::ingest::doc_key(path)?,
-        crate::ingest::doc_key(source)?,
-    ] {
-        if !keys.contains(&key) {
-            keys.push(key);
-        }
-    }
-    Ok(keys)
-}
-
-/// Alle Schlüssel, unter denen `source` liegen kann: [`key_candidates`] und jedes lebende
-/// Dokument mit dieser URI.
-async fn candidates(col: &CollectionHandle, source: &str) -> Result<Vec<DocKey>, ContextraError> {
-    let path = absolute_path(source).await?;
-    let mut keys: BTreeSet<DocKey> = key_candidates(col, source, &path)?.into_iter().collect();
-    let principal = Principal::for_tenant(col.tenant());
-    keys.extend(
-        col.sources(&principal)?
-            .into_iter()
-            .filter(|(_, s)| s.uri == source || s.uri == path)
-            .map(|(key, _)| key),
-    );
-    Ok(keys.into_iter().collect())
-}
-
-/// Aufgelöster Pfad zu `source`, ersatzweise nur absolut.
-async fn absolute_path(source: &str) -> Result<String, ContextraError> {
-    let owned = source.to_string();
-    let path = crate::ingest::blocking(move || {
-        std::fs::canonicalize(&owned).or_else(|_| std::path::absolute(&owned))
-    })
-    .await??;
-    Ok(path.to_str().unwrap_or(source).to_string())
-}
-
-/// Lebende Dokumente je Quellen-URI. Einmal je Auftrag gelesen, nicht je Quelle.
-pub(crate) fn keys_by_uri(
-    col: &CollectionHandle,
-) -> Result<BTreeMap<String, Vec<DocKey>>, ContextraError> {
-    let principal = Principal::for_tenant(col.tenant());
-    let mut by_uri: BTreeMap<String, Vec<DocKey>> = BTreeMap::new();
-    for (key, source) in col.sources(&principal)? {
-        by_uri.entry(source.uri).or_default().push(key);
-    }
-    Ok(by_uri)
-}
-
-/// Schlüssel **aller** Dokumente einer Quelle (`B-778`). Mit `hidden` (physisches Löschen und
-/// Vorschau) zählen auch ausgeblendete, gesperrte und unbelegt gelöschte Kandidaten (`B-1011`);
-/// ohne nur, wenn nichts Lebendes da ist. Nie leer: Eine unbekannte Quelle ergibt den
-/// abgeleiteten Schlüssel und damit `NotFound`.
-pub(crate) async fn resolve(
-    col: &CollectionHandle,
-    by_uri: &BTreeMap<String, Vec<DocKey>>,
-    source: &str,
-    hidden: bool,
-) -> Result<Vec<DocKey>, ContextraError> {
-    let path = absolute_path(source).await?;
-    let candidates = key_candidates(col, source, &path)?;
-    let (mut keys, mut stored, mut receipted) = (Vec::new(), Vec::new(), Vec::new());
-    // Die Löschauskunft des Kerns statt `get`: Sie sieht auch Dokumente mit ACL-Label und
-    // ganz als verdächtig markierte (`B-773`).
-    for key in &candidates {
-        match col.erasure_evidence(key).await? {
-            ErasureEvidence::Active => keys.push(key.clone()),
-            ErasureEvidence::Unknown => {}
-            ErasureEvidence::Purged { .. } => receipted.push(key.clone()),
-            _ => stored.push(key.clone()),
-        }
-    }
-    for uri in [source, path.as_str()] {
-        for key in by_uri.get(uri).into_iter().flatten() {
-            if !keys.contains(key) {
-                keys.push(key.clone());
-            }
-        }
-    }
-    if hidden || keys.is_empty() {
-        stored.retain(|key| !keys.contains(key));
-        keys.append(&mut stored);
-    }
-    if keys.is_empty() {
-        keys = receipted;
-    }
-    if keys.is_empty() {
-        keys.extend(candidates.into_iter().next());
-    }
-    Ok(keys)
 }
 
 /// Zweite, unabhängige Prüfung nach dem Purge: Stehen Marken der gelöschten Texte noch auf der

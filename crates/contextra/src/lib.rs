@@ -36,6 +36,7 @@ mod health;
 mod ingest;
 pub mod provider;
 mod purge_schedule;
+mod source_keys;
 mod wal;
 
 use std::collections::BTreeSet;

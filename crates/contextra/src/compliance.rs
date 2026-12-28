@@ -16,7 +16,7 @@ use contextra_engine::CollectionHandle;
 use contextra_store::HoldState;
 use contextra_types::{CollectionName, ContextraError, DocKey, Result};
 
-use crate::{erase, Contextra};
+use crate::{source_keys, Contextra};
 
 /// Geborgtes Sub-Handle für Legal-Hold-Operationen auf einer [`Contextra`]-Instanz.
 pub struct ComplianceHandle<'a> {
@@ -30,7 +30,7 @@ pub fn compliance(db: &Contextra) -> ComplianceHandle<'_> {
 }
 
 impl ComplianceHandle<'_> {
-    /// Collection und Schlüssel der Quelle; `hidden` wie bei [`erase::resolve`].
+    /// Collection und Schlüssel der Quelle; `hidden` wie bei [`source_keys::resolve`].
     async fn targets(
         &self,
         collection: &str,
@@ -39,8 +39,8 @@ impl ComplianceHandle<'_> {
     ) -> Result<(CollectionHandle, Vec<DocKey>)> {
         let name = CollectionName::try_new(collection.to_string())?;
         let handle = self.db.collection(&name).await?;
-        let by_uri = erase::keys_by_uri(&handle)?;
-        let keys = erase::resolve(&handle, &by_uri, source, hidden).await?;
+        let by_uri = source_keys::keys_by_uri(&handle)?;
+        let keys = source_keys::resolve(&handle, &by_uri, source, hidden).await?;
         Ok((handle, keys))
     }
 
