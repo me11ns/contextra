@@ -18,6 +18,11 @@ cd "$(dirname "$0")/../.."
 # Volle Debug-Daten machen das Linken der vielen Test-Binaries langsam und target/ groß;
 # Zeilentabellen reichen für Backtraces. Für einen Debugger auf 2 setzen.
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-line-tables-only}"
+# GNU ld bestimmt die Linkzeit der Test-Binaries. Nur hier statt in .cargo/config.toml, damit CI,
+# Release-Container und Rechner ohne lld unberührt bleiben. Ein gesetztes RUSTFLAGS geht vor.
+if command -v ld.lld >/dev/null 2>&1; then
+    export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:--C link-arg=-fuse-ld=lld}"
+fi
 
 MEM="${ISO_MEM:-4G}"
 CPUS="${ISO_CPUS:-4}"

@@ -5,15 +5,23 @@
 # und die beiden Wanduhr-Tests (H-E) laufen nie parallel zu anderen schweren Tests.
 
 [profile.default]
+# Die Store-Tests warten überwiegend auf fsync; mehr Tests als Kerne (CPUQuota 200 %) nutzen die
+# Wartezeit. Tests mit Zeitschranken laufen unten allein (`num-test-threads`).
+test-threads = 4
 # Nach `period` gilt ein Test als langsam; nach `terminate-after` Perioden
 # wird er beendet und als fehlgeschlagen gemeldet (nie still uebersprungen).
 slow-timeout = { period = "60s", terminate-after = 3 }
 fail-fast = false
 
 [profile.ci]
+# Die Store-Tests warten überwiegend auf fsync; mehr Tests als Kerne (CPUQuota 200 %) nutzen die
+# Wartezeit. Tests mit Zeitschranken laufen unten allein (`num-test-threads`).
+test-threads = 4
 slow-timeout = { period = "60s", terminate-after = 3 }
 fail-fast = false
 
+# `threads-required = "num-test-threads"` macht einen Test exklusiv, auch gegen Tests ausserhalb
+# seiner Gruppe.
 # Gruppe `heavy`: hoechstens ein Test zur Zeit. Die Tests haengen von Wanduhr
 # und globalen Ressourcen ab (512 spawn_blocking bzw. 600 Tasks).
 [test-groups]
@@ -32,14 +40,14 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 # Wanduhr-Durchsatz- und Latenzmessungen (BX-04..08, BX-20): laufen exklusiv in `heavy`,
 # damit parallele Tests keine fsync-/CPU-Last beimessen.
 [[profile.default.overrides]]
-filter = 'test(test_group_commit_latency_benchmark_zero_wait) | test(test_observer_fail_open_timeout_deregistration) | test(test_observer_fail_open_timeout_and_latency_unaffected) | test(test_shutdown_drop_does_not_block) | test(test_campaign_observer_blocking_fail_open_stress) | test(test_wal_recovery_linear_throughput_no_runtime_stall) | test(proof_concurrent_flush_and_truncate_no_panic) | test(t_replay_rss_1_streaming_replay_bounded) | test(test_concurrent_get_and_flush_latency)'
+filter = 'test(test_group_commit_latency_benchmark_zero_wait) | test(test_observer_fail_open_timeout_deregistration) | test(test_observer_fail_open_timeout_and_latency_unaffected) | test(test_shutdown_drop_does_not_block) | test(test_campaign_observer_blocking_fail_open_stress) | test(test_wal_recovery_linear_throughput_no_runtime_stall) | test(proof_concurrent_flush_and_truncate_no_panic) | test(t_replay_rss_1_streaming_replay_bounded) | test(test_concurrent_get_and_flush_latency) | test(test_put_if_absent_no_commit_mutex_hold) | test(crash_open_10k_frames_unter_500ms) | test(test_token_bucket_rate_limits_io_throughput) | test(single_writer_commit_does_not_wait_for_flusher_window) | test(lone_commit_does_not_wait_for_group_window) | test(concurrent_commits_group_without_exhausting_window_and_are_durable) | test(test_detect_recursive_precomputed_patterns_performance) | test(docx_viele_attribute_bleiben_linear) | test(tex_viele_labels_bleiben_linear) | test(antwortgroesse_und_zeit_sind_begrenzt)'
 test-group = 'heavy'
-threads-required = "num-cpus"
+threads-required = "num-test-threads"
 
 [[profile.ci.overrides]]
-filter = 'test(test_group_commit_latency_benchmark_zero_wait) | test(test_observer_fail_open_timeout_deregistration) | test(test_observer_fail_open_timeout_and_latency_unaffected) | test(test_shutdown_drop_does_not_block) | test(test_campaign_observer_blocking_fail_open_stress) | test(test_wal_recovery_linear_throughput_no_runtime_stall) | test(proof_concurrent_flush_and_truncate_no_panic) | test(t_replay_rss_1_streaming_replay_bounded) | test(test_concurrent_get_and_flush_latency)'
+filter = 'test(test_group_commit_latency_benchmark_zero_wait) | test(test_observer_fail_open_timeout_deregistration) | test(test_observer_fail_open_timeout_and_latency_unaffected) | test(test_shutdown_drop_does_not_block) | test(test_campaign_observer_blocking_fail_open_stress) | test(test_wal_recovery_linear_throughput_no_runtime_stall) | test(proof_concurrent_flush_and_truncate_no_panic) | test(t_replay_rss_1_streaming_replay_bounded) | test(test_concurrent_get_and_flush_latency) | test(test_put_if_absent_no_commit_mutex_hold) | test(crash_open_10k_frames_unter_500ms) | test(test_token_bucket_rate_limits_io_throughput) | test(single_writer_commit_does_not_wait_for_flusher_window) | test(lone_commit_does_not_wait_for_group_window) | test(concurrent_commits_group_without_exhausting_window_and_are_durable) | test(test_detect_recursive_precomputed_patterns_performance) | test(docx_viele_attribute_bleiben_linear) | test(tex_viele_labels_bleiben_linear) | test(antwortgroesse_und_zeit_sind_begrenzt)'
 test-group = 'heavy'
-threads-required = "num-cpus"
+threads-required = "num-test-threads"
 
 # Schwere Proptest-/Compaction-/Truncation-Laeufe (BX-08): 480s Timeout statt 180s.
 [[profile.default.overrides]]

@@ -145,6 +145,21 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
+# Prüfsummen, Hashes, Fallerzeugung und das Absturz-Dateisystem der Tests laufen in Schleifen über
+# jedes Byte bzw. jeden Absturzpunkt; unoptimiert bestimmen sie die Testlaufzeit.
+[profile.dev.package.crc32fast]
+opt-level = 3
+[profile.dev.package.blake3]
+opt-level = 3
+[profile.dev.package.twox-hash]
+opt-level = 3
+[profile.dev.package.proptest]
+opt-level = 3
+[profile.dev.package.rand_chacha]
+opt-level = 3
+[profile.dev.package.contextra-testkit]
+opt-level = 2
+
 [profile.release]
 panic = "unwind"
 opt-level = 3
