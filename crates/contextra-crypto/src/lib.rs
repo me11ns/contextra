@@ -33,25 +33,29 @@ pub mod crypto;
 mod error;
 pub mod install;
 mod kdb;
+mod kdf;
 pub mod keys_file;
 mod keys_v2;
 mod leaves;
 mod provider;
 mod record_crypto;
+mod secret;
 mod subject_keys;
 mod zufall;
 
 pub use aead::Domain;
 pub use contextra_sys::vault::VaultLockStatus;
-pub use crypto::{KdfParams, KeyManager, SecretString};
+pub use crypto::KeyManager;
 pub use error::{CryptoError, Result};
 pub use install::InstallKey;
+pub use kdf::KdfParams;
 pub use keys_v2::RecoverySecret;
 pub use provider::{
     CallbackKeyProvider, CredentialFileProvider, KeyProvider, KeyResolveContext,
     PassphraseProvider, SameDevicePolicy,
 };
 pub use record_crypto::{RecordCipher, RecordContext, RecordHeader};
+pub use secret::SecretString;
 pub use subject_keys::{
     inspect_keys_header, Anchored, KeyContext, KeyKind, KeysHeaderKind, NoAnchoredEpoch, Recovery,
     Rotation, SubjectKeyStore, KEYS_DIR, SUBJECTS_FILE,

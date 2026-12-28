@@ -31,8 +31,8 @@ use zeroize::{Zeroize, Zeroizing};
 use contextra_types::codec::{open_crc, seal_crc};
 use contextra_types::ContextraError;
 
-use crate::crypto::KdfParams;
 use crate::error::{CryptoError, Result};
+use crate::kdf::KdfParams;
 use crate::keys_file::{corrupt, unlock_failed};
 
 /// Feste Länge von `keys.hdr` v2.

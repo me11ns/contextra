@@ -8,7 +8,7 @@ use contextra_types::ContextraError;
 #[cfg(unix)]
 use zeroize::Zeroizing;
 
-use crate::crypto::SecretString;
+use crate::secret::SecretString;
 
 /// Maximale Größe einer Credential-Datei (4 KiB).
 #[cfg(unix)]

@@ -15,8 +15,10 @@ use contextra_ports::Vfs;
 use contextra_types::codec::{open_crc, seal_crc, CodecFault};
 use contextra_types::ContextraError;
 
-use crate::crypto::{derive_argon2id_key, KdfParams, KeyManager, SecretString};
+use crate::crypto::KeyManager;
 use crate::error::{CryptoError, Result};
+use crate::kdf::{derive_argon2id_key, KdfParams};
+use crate::secret::SecretString;
 
 /// Dateiname im Store-Verzeichnis.
 pub const KEYS_FILE: &str = "keys.hdr";

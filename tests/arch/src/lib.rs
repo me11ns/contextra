@@ -1270,7 +1270,7 @@ pub fn check_osrng_allowlist(root: &Path, crates: &[Krate], allowlist: &[&str]) 
 /// Typen mit Schlüsselmaterial (SPEC R-2, `contextra-crypto` PLAN Schritt 2): Datei und Typname.
 pub const SCHLUESSELTYPEN: &[(&str, &str)] = &[
     ("crates/contextra-crypto/src/crypto.rs", "KeyManager"),
-    ("crates/contextra-crypto/src/crypto.rs", "SecretString"),
+    ("crates/contextra-crypto/src/secret.rs", "SecretString"),
     ("crates/contextra-crypto/src/install.rs", "InstallKey"),
     ("crates/contextra-sys/src/vault.rs", "LockedRegion"),
 ];
