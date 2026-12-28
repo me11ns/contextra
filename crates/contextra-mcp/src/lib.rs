@@ -12,6 +12,7 @@ pub mod io;
 pub mod key_source;
 pub mod prompt_injection;
 pub mod protocol;
+pub mod runtime_helpers;
 pub mod sandbox;
 pub mod server;
 pub mod server_dispatch;

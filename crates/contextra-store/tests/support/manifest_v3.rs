@@ -14,14 +14,14 @@ const SST_ENTRY_LEN: usize = 56;
 const TRAILER_LEN: usize = 64;
 const HASH_LEN: usize = 32;
 
-pub struct ManifestFile(Vec<u8>);
+pub(crate) struct ManifestFile(Vec<u8>);
 
 impl ManifestFile {
-    pub fn read(dir: &Path) -> Self {
+    pub(crate) fn read(dir: &Path) -> Self {
         Self::parse(std::fs::read(dir.join("MANIFEST")).unwrap())
     }
 
-    pub fn parse(bytes: Vec<u8>) -> Self {
+    pub(crate) fn parse(bytes: Vec<u8>) -> Self {
         assert_eq!(&bytes[..8], b"CMAN0003");
         let (content, hash) = bytes.split_at(bytes.len() - HASH_LEN);
         assert_eq!(blake3::hash(content).as_bytes(), hash);
@@ -42,24 +42,24 @@ impl ManifestFile {
         u32::from_le_bytes(self.0[SST_COUNT..SST_COUNT + 4].try_into().unwrap()) as usize
     }
 
-    pub fn sst_names(&self) -> BTreeSet<String> {
+    pub(crate) fn sst_names(&self) -> BTreeSet<String> {
         (0..self.sst_count())
             .map(|i| sst_name(self.u64(SST_TABLE + i * SST_ENTRY_LEN)))
             .collect()
     }
 
     /// So weit decken die SSTables alles ab.
-    pub fn retired_hwm_seq(&self) -> u64 {
+    pub(crate) fn retired_hwm_seq(&self) -> u64 {
         self.u64(RETIRED_HWM_SEQ)
     }
 
     /// Kennung für die nächste SSTable.
-    pub fn next_sst_id(&self) -> u64 {
+    pub(crate) fn next_sst_id(&self) -> u64 {
         self.u64(NEXT_SST_ID)
     }
 
     /// Trägt eine SSTable mit dem Inhalt `sst` und der nächsten Kennung ein.
-    pub fn add_sst(&mut self, sst: &[u8]) {
+    pub(crate) fn add_sst(&mut self, sst: &[u8]) {
         let (id, count) = (self.next_sst_id(), self.sst_count());
         let mut entry = Vec::with_capacity(SST_ENTRY_LEN);
         entry.extend_from_slice(&id.to_le_bytes());
@@ -73,7 +73,7 @@ impl ManifestFile {
     }
 
     /// Schreibt die Datei mit passender Länge und passendem Digest zurück.
-    pub fn write(mut self, dir: &Path) {
+    pub(crate) fn write(mut self, dir: &Path) {
         self.set(LENGTH, self.0.len() as u64);
         let content = self.0.len() - HASH_LEN;
         assert!(self.0[content - (TRAILER_LEN - HASH_LEN)..content]
@@ -85,6 +85,6 @@ impl ManifestFile {
     }
 }
 
-pub fn sst_name(id: u64) -> String {
+pub(crate) fn sst_name(id: u64) -> String {
     format!("sst-{id:016x}.sst")
 }

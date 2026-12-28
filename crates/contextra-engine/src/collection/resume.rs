@@ -26,7 +26,7 @@ use contextra_types::{
 };
 
 use super::purge::{DocRecords, ErasureMarks, ScanCoverage, MAX_ERASE_BATCH_DOCS};
-use super::{hex_key, CollectionHandle};
+use super::CollectionHandle;
 use crate::erasure::driver::{
     decode_exceptions, decode_intent, decode_intent_key, encode_exceptions, intent_key, kept_key,
     slots_key, split_key, union_exceptions, Receipt, ResumeCheck, INTENT_PREFIX,
@@ -127,7 +127,7 @@ impl CollectionHandle {
                     .retired_uris
                     .lock()
                     .remove(&(tenant, col, doc_key.clone()));
-                let hex = hex_key(&doc_key);
+                let hex = encode_hex(doc_key.as_bytes());
                 let kept = kept_key(&self.install_key, tenant, col, &hex)?;
                 let derived_kept = match self.storage.get_tracked(TxId::new(0), &kept).await? {
                     Some(raw) => {
@@ -328,7 +328,12 @@ impl CollectionHandle {
     /// und hängt am dauerhaften Installationsschlüssel. Das Journal kann ihn später nicht
     /// bestätigen: Der Plan wird nach dem Beleg verworfen.
     pub(super) async fn receipt(&self, doc_key: &DocKey) -> Result<Option<Receipt>> {
-        let key = Receipt::key(&self.install_key, self.tenant, self.col, &hex_key(doc_key))?;
+        let key = Receipt::key(
+            &self.install_key,
+            self.tenant,
+            self.col,
+            &encode_hex(doc_key.as_bytes()),
+        )?;
         let Some(raw) = self.storage.get_tracked(TxId::new(0), &key).await? else {
             return Ok(None);
         };
@@ -463,7 +468,12 @@ impl CollectionHandle {
             };
             change(&mut receipt);
             ops.push(StagedOp::KvPut {
-                key: Receipt::key(&self.install_key, self.tenant, self.col, &hex_key(doc_key))?,
+                key: Receipt::key(
+                    &self.install_key,
+                    self.tenant,
+                    self.col,
+                    &encode_hex(doc_key.as_bytes()),
+                )?,
                 value: receipt.encode()?,
             });
         }
@@ -1357,7 +1367,7 @@ mod tests {
                 target: PortEraseTarget::Document {
                     tenant: col.tenant,
                     collection: name.as_str().to_string(),
-                    key: hex_key(&doc_a),
+                    key: encode_hex(doc_a.as_bytes()),
                 },
                 patterns,
                 options: &opts,

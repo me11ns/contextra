@@ -45,3 +45,9 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 - **Verifiziert** (`cargo test -p contextra-mcp --locked`, je Befund Rot-Probe durch Zurücknehmen der Änderung): `B-815` bis `B-822` wie in der Prüfwelle übernommen.
 - **`B-826` (neu, behoben):** `contextra_erase` meldete `ok: true` für Collection und Mandant bei jeder Stufe (auch `purging`), und je Dokument trotz Rest. Jetzt gilt `ok` nur mit erreichter `await`-Stufe, ohne Sperre, Rest oder Hardlink (`level_reached`, `held_stage` in `tools_erase.rs`); `contextra_drop_collection` und `contextra_purge` ebenso. Unter `LegalHold` melden alle Antworten samt `contextra_erase_status` `restricted`, nie `purged`.
 - **Hold-Werkzeuge** (setzen, aufheben, auflisten) fehlen; die Engine-API entsteht parallel.
+
+## Stand 2026-12-28 (Tranche 1C, `contextra-mcp` ↔ `contextra-cli`)
+
+- **Verifiziert** (`clippy -p contextra-mcp -p contextra-cli --all-targets --locked -- -D warnings`, `cargo test -p contextra-mcp --locked` 157/157 + 6 + 1 + 66, `cargo test -p contextra-cli --locked` 43/43 + 12 + 1 + 11 + 7 + 1):
+  - `src/runtime_helpers.rs` (237 L, re-exportiert in `src/lib.rs`): bündelt `APP_DIR`/`LEGACY_DIR`/`DATA_DIR_VAR`/`Platform`/`DataDirError`/`default_data_dir`/`resolve_data_dir`, `shutdown_signal`, `EXIT_FINDING`/`close_conflict_message` sowie Lösch-Label-Helfer (`disk_check_label`, `stage_label`, `has_legal_hold`, `held_stage`, `shown_stage`, `exception_labels`, `report_exceptions`).
+  - `src/validation.rs::validate_collection_name`: delegiert nach expliziter Prüfung von `\0`, `:`, `/` an `contextra_types::CollectionName::try_new` (1..=64 ASCII, kein führendes `_`/`__`; Test `validate_collection_name_delegates_to_collection_name_rules`).

@@ -12,6 +12,7 @@ use aes_gcm_siv::{Aes256GcmSiv, Nonce};
 use zeroize::Zeroizing;
 
 use contextra_ports::Vfs;
+use contextra_types::codec::{open_crc, seal_crc, CodecFault};
 use contextra_types::ContextraError;
 
 use crate::crypto::{derive_argon2id_key, KdfParams, KeyManager, SecretString};
@@ -79,20 +80,19 @@ fn encode(
     out.extend_from_slice(salt);
     out.extend_from_slice(nonce);
     out.extend_from_slice(wrapped);
-    let crc = crc32fast::hash(&out);
-    out.extend_from_slice(&crc.to_le_bytes());
-    out
+    seal_crc(&out)
 }
 
 fn parse(bytes: &[u8]) -> Result<Parsed> {
     if bytes.len() != FILE_LEN {
         return Err(corrupt("Länge"));
     }
-    let (body, crc) = bytes.split_at(BODY_LEN);
-    let crc: [u8; 4] = crc.try_into().map_err(|_| corrupt("Länge"))?;
-    if crc32fast::hash(body) != u32::from_le_bytes(crc) {
-        return Err(corrupt("Prüfsumme"));
-    }
+    let body = open_crc(bytes).map_err(|e| match e {
+        CodecFault::Truncated { .. } => corrupt("Länge"),
+        CodecFault::CrcMismatch | CodecFault::Overflow | CodecFault::InvalidUtf8 => {
+            corrupt("Prüfsumme")
+        }
+    })?;
     let (magic, rest) = body.split_at(4);
     if magic != MAGIC {
         return Err(corrupt("Magic"));

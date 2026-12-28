@@ -2,7 +2,7 @@
 
 > **Verbindlicher Rang:** Technische Implementierungsspezifikation zu [`D-211`](entscheidungen/D-211-single-truth-8r-architekturentscheid.md) (Rang unter [`docs/SPEC.md`](SPEC.md), maßgeblich für alle Implementierungen der Phasen 0 bis 4). Format 9S ([`docs/Contextra-Store_Format_9S.md`](Contextra-Store_Format_9S.md)) bleibt ausschließlich bedingter Fallback (`O2`) gemäß `D-207 §1.5` / `D-211`.
 
-**Bezugsstand:** Commit `82611d4e0743ccb58741e2160a0a9ab73f7eea4f` (`2026-12-21`); Rust `1.89.0` stabil (`--locked`); verbindlicher Architekturentscheid **`O7 — Single-Truth-8R`** (`D-211`).
+**Bezugsstand:** Commit `82611d4e0743ccb58741e2160a0a9ab73f7eea4f` (`2026-12-21`); Rust `1.89.0` stabil (`--locked`); verbindlicher Architekturentscheid **`O7 — Single-Truth-8R`** (`D-211`). **Nachtrag Ist-Stand (`2026-12-28`, `b226079ef`):** Siehe Korrekturkasten in §1.1 (tatsächliche LoC-Bilanz, `ACT7`/`catalog_state.rs`, `use_mmap`/`ahash`).
 
 **Evidenz-Legende:** `[V]` Verifiziert am Code / in `evidence/` · `[Q]` Primärquelle / Norm · `[D]` Verbindliche Designfestlegung · `[S]` Aufwands-/Budgetschätzung · `[H]` Hypothese (experimentell zu prüfen).
 
@@ -13,6 +13,13 @@
 ### 1.1 Modulbaum von `contextra-store/src` (Ist vs. Ziel & LoC-Bilanz)
 
 Der Arbeitsbaum zählt in `crates/contextra-store/src` exakt **49.389 LoC** (**35.950 Prod-LoC + 13.439 Inline-Test-LoC** in 97 Dateien; im gesamten Crate inkl. Integrationstests 76.177 LoC in 279 Dateien mit 226 `pub`-Items und 25 API-Lecks, davon 9 `csg2`-Funktionen) `[V]`. Das verbindliche Code-Budget für `crates/contextra-store/src` beträgt **`<= 30.000 Prod-LoC`** und **`<= 41.000 Gesamt-LoC`**; `txn/pins.rs` (`SnapshotRegistry`, 1.947 LoC) verbleibt als MVCC-Snapshot-Pinning im Kern, während Legacy-`txn/buffer.rs` (`TxBuffer`/SSI, 1.465 LoC) mit `B-153` entfällt `[D]`.
+
+> [!NOTE]
+> **Bestands-Nachtrag `2026-12-28` (`HEAD` `b226079ef` + Tranche 1) `[V]`:**
+> - **Tatsächlicher Umfang `contextra-store/src`:** **61.725 Gesamt-LoC** in 111 Dateien, davon **43.557 Prod-LoC** (Klammer-getrackt ohne `tests/`, `*_tests.rs`, `tests.rs` und `#[cfg(test)]`). Damit liegt `contextra-store/src` rund **13.557 Prod-LoC** über dem Ziel `<= 30.000`.
+> - **Bereits erledigt:** `use_mmap`/`memmap2` (0 Code-Treffer), Persistenzformat `ACT7`/`ACT8` (0 Treffer), `ahash` (komplett aus `contextra-store` und `Cargo.lock` entfernt), leerer Stub `src/engine/mod.rs` (gelöscht).
+> - **Wichtige Korrektur zur Tabelle unten:** `src/lsm/catalog_state.rs` (1.034 Prod-LoC) ist **kein** `ACT7`-Rest mehr, sondern die aktive In-Memory-Zustandsmaschine (`CatalogState`/`CatalogTxn`) auf `catalog_kv.rs` — sie darf nicht blind gelöscht werden.
+> - **Realistisches Budget-Gap:** Selbst nach Entfernung von `csg2.rs` (1.104), `txn/buffer.rs` (877), `purge_segments.rs` (449), `segment_merge.rs` (418), `segment_restore.rs` (313) und `lock_order.rs` (427) (~3.588 Prod-LoC) verbleiben **`~39.970` Prod-LoC**. Das Ziel `<= 30.000 Prod-LoC` ist nur durch gleichzeitige Entschlackung von `erasure/{mod,journal}.rs` (4.882 Prod-LoC), `lsm/actor.rs` (2.912), `io_seam.rs` (924) und `wal/mfw5.rs` (2.133) im Zuge von `B-535`/`B-541` erreichbar.
 
 | Modul / Dateigruppe (`crates/contextra-store/src/`) | Status in `8R` | Prod-Delta (LoC) | Inline-Test-Delta (LoC) | Verantwortung im Zielbild |
 | --- | --- | ---: | ---: | --- |

@@ -143,7 +143,7 @@ impl McpServer {
             "residue_hits": report.occurrences,
             "chunks": report.chunks,
             "derived_kept": report.derived_kept,
-            "exceptions": report_exceptions(&report),
+            "exceptions": report_exceptions(&report, "unknown"),
             "exceptions_unknown": report.exceptions_unknown,
             "disk_check": report.disk_check.map(disk_check_label),
         }))

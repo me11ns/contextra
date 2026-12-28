@@ -58,22 +58,21 @@ pub(crate) fn write_allowed_from_source(env: &dyn EnvSource) -> bool {
         .unwrap_or(false)
 }
 
-/// MCP-Server mit stdio-Transport (JSON-RPC 2.0).
+/// Validiert einen Collection-Namen für MCP-Werkzeuge.
 ///
-/// stdout ist dem Protokoll vorbehalten — Logs gehen ausschließlich nach stderr.
+/// Behält die explizite Prüfung auf verbotene Pfad-/Trennzeichen (`\0`, `:`, `/`)
+/// für stabile Fehlermeldungen und delegiert alle übrigen Invarianten (Länge `1..=64`,
+/// ASCII `[a-zA-Z0-9_-]`, kein reserviertes `_`- bzw. `__`-Präfix) an
+/// [`contextra_types::CollectionName::try_new`].
 pub fn validate_collection_name(name: &str) -> Result<(), McpError> {
-    if name.trim().is_empty() || name.len() > 256 {
-        return Err(McpError::invalid_params(format!(
-            "Invalid collection name length: {}",
-            name.len()
-        )));
-    }
     if name.contains('\0') || name.contains(':') || name.contains('/') {
         return Err(McpError::invalid_params(format!(
             "Collection name '{name}' contains forbidden characters"
         )));
     }
-    Ok(())
+    contextra_types::CollectionName::try_new(name)
+        .map(|_| ())
+        .map_err(|e| McpError::invalid_params(e.to_string()))
 }
 
 #[cfg(test)]
@@ -104,5 +103,39 @@ mod write_env_tests {
     fn write_env_invalid_value_fails_closed() {
         assert!(!write_allowed_from_source(&env_of(Some("maybe"))));
         assert!(!write_allowed_from_source(&env_of(Some("0"))));
+    }
+
+    #[test]
+    fn validate_collection_name_delegates_to_collection_name_rules() {
+        use super::validate_collection_name;
+        use contextra_types::CollectionName;
+
+        assert!(validate_collection_name("default").is_ok());
+        assert!(validate_collection_name("my_docs-1").is_ok());
+
+        let max_valid = "a".repeat(CollectionName::MAX_LEN);
+        assert!(validate_collection_name(&max_valid).is_ok());
+
+        let too_long_65 = "a".repeat(CollectionName::MAX_LEN + 1);
+        assert!(validate_collection_name(&too_long_65).is_err());
+        let too_long_256 = "a".repeat(256);
+        assert!(validate_collection_name(&too_long_256).is_err());
+
+        assert!(validate_collection_name("__system").is_err());
+        assert!(validate_collection_name("_reserved").is_err());
+        assert!(validate_collection_name("").is_err());
+        assert!(validate_collection_name("   ").is_err());
+
+        for bad in ["a:b", "a/b", "a\0b"] {
+            let result = validate_collection_name(bad);
+            assert!(result.is_err(), "forbidden char must fail: {bad:?}");
+            if let Err(err) = result {
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("forbidden characters"),
+                    "unexpected error for {bad:?}: {msg}"
+                );
+            }
+        }
     }
 }

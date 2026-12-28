@@ -9,12 +9,15 @@
 //! `contextra_delete`, der Zustand je Dokument `contextra_erase_status`, die Vorschau
 //! `contextra_erase_dry_run`.
 
+pub(crate) use crate::runtime_helpers::{
+    disk_check_label, held_stage, report_exceptions, stage_label,
+};
 use crate::store_access::{collection_name, doc_key, key_to_string};
 use crate::validation::{optional_str, validate_collection_name};
 use crate::{protocol::McpError, server::McpServer};
 use contextra::{
-    CollectionHandle, Contextra, DerivedPolicy, DiskCheck, EraseOptions, EraseReport, EraseStage,
-    ErasureEvidence, ErasureException, ErasureReason, NotCheckable, PurgeBasis, SourceEraseOptions,
+    CollectionHandle, Contextra, DerivedPolicy, EraseOptions, EraseReport, EraseStage,
+    ErasureEvidence, ErasureException, ErasureReason, PurgeBasis, SourceEraseOptions,
 };
 use contextra_types::AwaitLevel;
 use serde_json::{json, Value};
@@ -105,33 +108,6 @@ fn target(args: &Value) -> Result<EraseScopeTarget<'_>, McpError> {
     }
 }
 
-pub(crate) fn stage_label(stage: EraseStage) -> &'static str {
-    match stage {
-        EraseStage::Retired => "retired",
-        EraseStage::Gated => "gated",
-        EraseStage::CryptoErased => "crypto_erased",
-        EraseStage::Purging => "purging",
-        EraseStage::Purged => "purged",
-        EraseStage::Restricted => "restricted",
-    }
-}
-
-/// Eine Sperre in den Ausnahmen ist nie `purged` (`L-8`, `D-230`), auch wenn die Stufe es
-/// behauptet.
-pub(crate) fn held_stage(
-    stage: Option<EraseStage>,
-    exceptions: &[ErasureException],
-) -> Option<EraseStage> {
-    if exceptions
-        .iter()
-        .any(|e| matches!(e, ErasureException::LegalHold { .. }))
-    {
-        Some(EraseStage::Restricted)
-    } else {
-        stage
-    }
-}
-
 /// `true` nur, wenn die verlangte Stufe belegt erreicht ist (wie CLI `erase_exit`): keine
 /// Sperre, kein Rest und keine Kopie unter einem zweiten Dateinamen (`D-222` Nr. 6).
 pub(crate) fn level_reached(
@@ -172,19 +148,6 @@ fn status_state<'a>(state: &'a str, exceptions: Option<&[ErasureException]>) -> 
         "restricted"
     } else {
         state
-    }
-}
-
-/// Ergebnis des Plattenscans. Er sucht nur Stichproben der gelöschten Texte, deshalb nie
-/// ein bloßes `clean`.
-pub(crate) fn disk_check_label(check: DiskCheck) -> &'static str {
-    match check {
-        DiskCheck::NotPossible(NotCheckable::Encrypted) => "not_possible:encrypted",
-        DiskCheck::NotPossible(NotCheckable::TextTooShort) => "not_possible:text_too_short",
-        DiskCheck::NotPossible(NotCheckable::NotConfirmed) => "not_possible:not_confirmed",
-        DiskCheck::NotPossible(NotCheckable::SharedText) => "not_possible:shared_text",
-        DiskCheck::Clean { .. } => "sample_clean",
-        DiskCheck::Residue { .. } => "residue",
     }
 }
 
@@ -235,17 +198,6 @@ pub(crate) fn confirm_keep_derived(args: &Value) -> Result<bool, McpError> {
     }
 }
 
-/// Ausnahmen eines Löschberichts (wie CLI `output.rs`): Ein Beleg ohne Liste macht die
-/// Aufzählung unvollständig, sodass `"unknown"` enthalten ist statt einer leeren Liste (`B-742`,
-/// `B-813`).
-pub(crate) fn report_exceptions(report: &EraseReport) -> Vec<String> {
-    let mut labels: Vec<String> = report.exceptions.iter().map(|e| format!("{e:?}")).collect();
-    if report.exceptions_unknown {
-        labels.push("unknown".to_string());
-    }
-    labels
-}
-
 /// Formatiert den [`EraseReport`] eines Löschauftrags als JSON-Antwort.
 pub(crate) fn format_erase_response(
     report: &EraseReport,
@@ -277,7 +229,7 @@ pub(crate) fn format_erase_response(
         "derived_kept": report.derived_kept,
         "residue_hits": report.occurrences,
         "disk_check": report.disk_check.map(disk_check_label),
-        "exceptions": report_exceptions(report),
+        "exceptions": report_exceptions(report, "unknown"),
         "exceptions_unknown": report.exceptions_unknown
     });
     if let (Some(results), Some(map)) = (results, response.as_object_mut()) {
@@ -414,7 +366,7 @@ impl McpServer {
             "derived_erased": report.derived_erased,
             "derived_kept": report.derived_kept,
             "residue_hits": report.occurrences,
-            "exceptions": report_exceptions(&report),
+            "exceptions": report_exceptions(&report, "unknown"),
             "exceptions_unknown": report.exceptions_unknown,
             "disk_check": report.disk_check.map(disk_check_label),
         }))

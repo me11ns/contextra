@@ -66,7 +66,6 @@ pub(crate) mod catalog_key;
 pub mod compaction;
 /// Segmentcontainer `CSG2` (`WPS-02`): Schreiber und reiner Dekoder.
 pub mod csg2;
-pub mod engine;
 #[cfg(not(contextra_loom))]
 pub mod erasure;
 #[cfg(not(contextra_loom))]

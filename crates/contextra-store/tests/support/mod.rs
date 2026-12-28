@@ -8,7 +8,7 @@ use std::path::Path;
 
 /// Returns current process open file descriptor count.
 #[allow(dead_code)]
-pub fn get_open_fd_count() -> usize {
+pub(crate) fn get_open_fd_count() -> usize {
     if let Ok(entries) = fs::read_dir("/proc/self/fd") {
         entries.filter_map(|e| e.ok()).count()
     } else {
@@ -18,7 +18,7 @@ pub fn get_open_fd_count() -> usize {
 
 /// Returns current process Resident Set Size (RSS) in bytes.
 #[allow(dead_code)]
-pub fn get_rss_bytes() -> usize {
+pub(crate) fn get_rss_bytes() -> usize {
     if let Ok(statm) = fs::read_to_string("/proc/self/statm") {
         let parts: Vec<&str> = statm.split_whitespace().collect();
         if parts.len() >= 2 {
@@ -32,7 +32,7 @@ pub fn get_rss_bytes() -> usize {
 
 /// Recursively copies directory contents from `src` to `dst`.
 #[allow(dead_code)]
-pub fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
@@ -49,7 +49,7 @@ pub fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
 
 /// Truncates the specified WAL file at `offset` bytes.
 #[allow(dead_code)]
-pub fn truncate_wal_file(wal_path: &Path, offset: usize) -> std::io::Result<()> {
+pub(crate) fn truncate_wal_file(wal_path: &Path, offset: usize) -> std::io::Result<()> {
     if !wal_path.exists() {
         return Ok(());
     }
@@ -61,7 +61,7 @@ pub fn truncate_wal_file(wal_path: &Path, offset: usize) -> std::io::Result<()> 
 
 /// Verifies that all entries in `reference_model` up to `confirmed_seq` are present and equal in `storage`.
 #[allow(dead_code)]
-pub async fn verify_storage_against_reference_model(
+pub(crate) async fn verify_storage_against_reference_model(
     storage: &contextra_store::lsm::LsmStorage,
     model: &ReferenceModel,
     confirmed_seq: u64,
@@ -93,7 +93,7 @@ pub async fn verify_storage_against_reference_model(
 /// lastangepasster Test-Schwellen (BX-03, BX-04..08).
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
-pub struct FsyncProbe {
+pub(crate) struct FsyncProbe {
     pub median: std::time::Duration,
     pub p95: std::time::Duration,
     pub p99: std::time::Duration,
@@ -107,7 +107,7 @@ pub struct FsyncProbe {
     clippy::disallowed_methods,
     reason = "Test-Probe misst reale Dateisystem-fsync-Latenz auf dem Zielmedium"
 )]
-pub fn probe_fsync_latency(dir: &Path, samples: usize) -> std::io::Result<FsyncProbe> {
+pub(crate) fn probe_fsync_latency(dir: &Path, samples: usize) -> std::io::Result<FsyncProbe> {
     use std::io::Write;
     use std::time::{Duration, Instant};
 

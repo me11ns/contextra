@@ -5,6 +5,9 @@
 // HOTSPOTS:    main()
 // SIEHE AUCH:  ADR-010, crates/contextra-mcp/src/lib.rs
 
+use contextra_mcp::runtime_helpers::{
+    self, DataDirError, Platform, DATA_DIR_VAR, EXIT_FINDING, LEGACY_DIR,
+};
 use contextra_mcp::{key_source, EmbeddingConfig, McpServer, NoEmbedder};
 use contextra_types::ContextraError;
 use std::collections::BTreeMap;
@@ -15,20 +18,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// Exit-Code bei nicht belegter Löschung bzw. verbliebenen Resten (`SPEC §9.3`).
-const EXIT_FINDING: u8 = 7;
-
 /// Zeitlimit für den geordneten Abbau der periodischen Bereinigungsaufgabe (`B-806`).
 const PURGE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// Name des Datenverzeichnisses im Standardpfad (wie `contextra` CLI, `B-811`).
-const APP_DIR: &str = "contextra";
-
-/// Veraltetes Vorgabeverzeichnis früherer Versionen im Arbeitsverzeichnis (`B-811`).
-const LEGACY_DIR: &str = "contextra_data";
-
-/// Umgebungsvariable für das Datenverzeichnis (wie `contextra` CLI, `B-811`).
-const DATA_DIR_VAR: &str = "CONTEXTRA_DATA_DIR";
 
 #[derive(Debug)]
 struct ServerExit {
@@ -162,56 +153,25 @@ fn path_env_from(
     Ok(found)
 }
 
-fn default_data_dir(env: &BTreeMap<String, String>) -> Result<PathBuf, ServerExit> {
-    let non_empty = |key: &str| env.get(key).filter(|v| !v.is_empty());
-    let missing = |var: &str| {
-        ServerExit::failure(format!(
-            "Standard-Datenverzeichnis nicht bestimmbar: `{var}` fehlt \
-             (--data-dir <PFAD> angeben oder {DATA_DIR_VAR} setzen)"
-        ))
-    };
-    #[cfg(target_os = "windows")]
-    let base = PathBuf::from(non_empty("LOCALAPPDATA").ok_or_else(|| missing("LOCALAPPDATA"))?);
-    #[cfg(target_os = "macos")]
-    let base = PathBuf::from(non_empty("HOME").ok_or_else(|| missing("HOME"))?)
-        .join("Library/Application Support");
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let base = match non_empty("XDG_DATA_HOME").filter(|v| v.starts_with('/')) {
-        Some(xdg) => PathBuf::from(xdg),
-        None => {
-            PathBuf::from(non_empty("HOME").ok_or_else(|| missing("HOME"))?).join(".local/share")
-        }
-    };
-    Ok(base.join(APP_DIR))
-}
-
-/// Löst das Datenverzeichnis wie die CLI auf: `--data-dir`/`--db-path` vor
-/// `CONTEXTRA_DATA_DIR` vor Plattform-Standardpfad (`B-811`).
+/// Löst das Datenverzeichnis über die gemeinsame Hilfsfunktion auf (`B-811`).
 fn resolve_data_dir(
     arg: Option<PathBuf>,
     env: &BTreeMap<String, String>,
     cwd: &Path,
 ) -> Result<PathBuf, ServerExit> {
-    let path = match arg {
-        Some(path) => path,
-        None => match env.get(DATA_DIR_VAR).filter(|v| !v.is_empty()) {
-            Some(value) => PathBuf::from(value),
-            None => {
-                if cwd.join(LEGACY_DIR).exists() {
-                    return Err(ServerExit::failure(format!(
-                        "altes Datenverzeichnis `{LEGACY_DIR}` im Arbeitsverzeichnis gefunden; \
-                         mit --data-dir {LEGACY_DIR} weiter verwenden oder verschieben"
-                    )));
-                }
-                default_data_dir(env)?
-            }
-        },
-    };
-    std::path::absolute(&path).map_err(|e| {
-        ServerExit::failure(format!(
-            "Datenverzeichnis `{}` nicht auflösbar: {e}",
+    runtime_helpers::resolve_data_dir(arg, env, Platform::current(), cwd).map_err(|err| match err {
+        DataDirError::LegacyDirFound => ServerExit::failure(format!(
+            "altes Datenverzeichnis `{LEGACY_DIR}` im Arbeitsverzeichnis gefunden; \
+             mit --data-dir {LEGACY_DIR} weiter verwenden oder verschieben"
+        )),
+        DataDirError::MissingEnvVar(var) => ServerExit::failure(format!(
+            "Standard-Datenverzeichnis nicht bestimmbar: `{var}` fehlt \
+             (--data-dir <PFAD> angeben oder {DATA_DIR_VAR} setzen)"
+        )),
+        DataDirError::AbsoluteFailed { path, reason } => ServerExit::failure(format!(
+            "Datenverzeichnis `{}` nicht auflösbar: {reason}",
             path.display()
-        ))
+        )),
     })
 }
 
@@ -228,12 +188,10 @@ impl ServerExit {
     }
 
     fn close_failure(error: &ContextraError) -> Self {
-        if matches!(error, ContextraError::Conflict(_)) {
+        if let Some(message) = runtime_helpers::close_conflict_message(error) {
             Self {
                 code: EXIT_FINDING,
-                message: format!(
-                    "Geschriebenes ist dauerhaft, aber gelöschte Daten liegen noch auf der Platte: {error}"
-                ),
+                message,
             }
         } else {
             Self::failure(format!("Abschluss fehlgeschlagen: {error}"))
@@ -250,32 +208,9 @@ fn write_stderr_line(message: &str) {
 
 /// `SIGTERM` und `SIGINT` beenden den Server wie EOF: mit `close()`. Die Handler werden
 /// sofort registriert, damit ein Fehlschlag den Start abbricht.
-#[cfg(unix)]
 fn shutdown_signal() -> Result<impl std::future::Future<Output = ()>, ServerExit> {
-    use tokio::signal::unix::{signal, SignalKind};
-    let register = |kind| {
-        signal(kind)
-            .map_err(|e| ServerExit::failure(format!("Signalbehandlung nicht einrichtbar: {e}")))
-    };
-    let mut terminate = register(SignalKind::terminate())?;
-    let mut interrupt = register(SignalKind::interrupt())?;
-    Ok(async move {
-        tokio::select! {
-            _ = terminate.recv() => {}
-            _ = interrupt.recv() => {}
-        }
-        tracing::info!("Abbruchsignal erhalten, Server schließt");
-    })
-}
-
-#[cfg(not(unix))]
-fn shutdown_signal() -> Result<impl std::future::Future<Output = ()>, ServerExit> {
-    Ok(async {
-        if let Err(e) = tokio::signal::ctrl_c().await {
-            tracing::error!(error = %e, "Signalbehandlung ausgefallen");
-            std::future::pending::<()>().await;
-        }
-    })
+    runtime_helpers::shutdown_signal()
+        .map_err(|e| ServerExit::failure(format!("Signalbehandlung nicht einrichtbar: {e}")))
 }
 
 // Runtime explizit statt `#[tokio::main]`: das Makro erzeugt `allow(clippy::expect_used)`,
@@ -549,7 +484,10 @@ mod tests {
 
         let empty_env = env_map(&[("CONTEXTRA_DATA_DIR", ""), ("HOME", "/home/alice")]);
         let from_default = resolve_data_dir(None, &empty_env, tmp.path()).expect("default");
-        assert!(from_default.ends_with(APP_DIR), "{from_default:?}");
+        assert!(
+            from_default.ends_with(runtime_helpers::APP_DIR),
+            "{from_default:?}"
+        );
     }
 
     #[test]

@@ -1,11 +1,13 @@
 //! Ausgabeformatierung (JSON und Text) für `ingest`, `search` und `delete`.
 
 use contextra::{
-    BatchEraseReport, ByteScanReport, DiskCheck, ErasePreview, EraseReport, EraseStage,
-    ErasureBacklog, ErasureEvidence, ErasureException, IngestReport, NotCheckable, PurgeBasis,
-    SearchResponse, VerifyReport,
+    BatchEraseReport, ByteScanReport, ErasePreview, EraseReport, EraseStage, ErasureBacklog,
+    ErasureEvidence, IngestReport, PurgeBasis, SearchResponse, VerifyReport,
 };
 use contextra::{DoctorReport, WalSegment};
+use contextra_mcp::runtime_helpers::{
+    disk_check_label, exception_labels, report_exceptions, shown_stage, stage_label,
+};
 use serde::Serialize;
 
 use crate::error::CliError;
@@ -90,62 +92,9 @@ fn printable(text: &str) -> String {
         .collect()
 }
 
-fn disk_check_label(check: DiskCheck) -> &'static str {
-    match check {
-        DiskCheck::NotPossible(NotCheckable::Encrypted) => "not_possible:encrypted",
-        DiskCheck::NotPossible(NotCheckable::TextTooShort) => "not_possible:text_too_short",
-        DiskCheck::NotPossible(NotCheckable::NotConfirmed) => "not_possible:not_confirmed",
-        DiskCheck::NotPossible(NotCheckable::SharedText) => "not_possible:shared_text",
-        // Der Scan sucht nur Stichproben der gelöschten Texte.
-        DiskCheck::Clean { .. } => "sample_clean",
-        DiskCheck::Residue { .. } => "residue",
-    }
-}
-
-fn stage_label(stage: EraseStage) -> &'static str {
-    match stage {
-        EraseStage::Retired => "retired",
-        EraseStage::Gated => "gated",
-        EraseStage::CryptoErased => "crypto_erased",
-        EraseStage::Purging => "purging",
-        EraseStage::Purged => "purged",
-        EraseStage::Restricted => "restricted",
-    }
-}
-
 /// Gesamtstufe; `none`, wenn mindestens eine Quelle gescheitert ist.
 fn stage_or_none(stage: Option<EraseStage>) -> &'static str {
     stage.map_or("none", stage_label)
-}
-
-/// Unter einer Sperre ist die Stufe nie `purged` (`L-8`, `B-872`), auch wenn der Beleg es sagt.
-fn shown_stage(
-    stage: Option<EraseStage>,
-    exceptions: Option<&[ErasureException]>,
-) -> Option<EraseStage> {
-    let held = exceptions
-        .unwrap_or_default()
-        .iter()
-        .any(|e| matches!(e, ErasureException::LegalHold { .. }));
-    if held {
-        Some(EraseStage::Restricted)
-    } else {
-        stage
-    }
-}
-
-fn exception_labels(exceptions: &[ErasureException]) -> Vec<String> {
-    exceptions.iter().map(|e| format!("{e:?}")).collect()
-}
-
-/// Ausnahmen eines Löschberichts. Ein Beleg ohne Liste macht sie unvollständig: Dann steht
-/// `unknown` darin, nie nur eine leere Liste (`B-742`).
-fn report_exceptions(report: &EraseReport, unknown: &str) -> Vec<String> {
-    let mut labels = exception_labels(&report.exceptions);
-    if report.exceptions_unknown {
-        labels.push(unknown.to_string());
-    }
-    labels
 }
 
 fn to_json<T: Serialize>(value: &T) -> Result<String, CliError> {
@@ -522,16 +471,6 @@ pub fn format_verify_erased(report: &VerifyReport, json: bool) -> Result<String,
     Ok(out)
 }
 
-fn encode_hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
-    for &b in bytes {
-        for nibble in [b >> 4, b & 0x0f] {
-            out.push(char::from_digit(u32::from(nibble), 16).unwrap_or('0'));
-        }
-    }
-    out
-}
-
 /// Formatiert die Bytesuche von `verify-erased --bytes`. Nennt bewusst keine Löschstufe.
 ///
 /// # Errors
@@ -739,7 +678,7 @@ pub fn format_doctor_checked(
             "retired_records": report.retired_records,
             "oldest_retired_at_ms": report.oldest_retired_at_ms,
             "retired_age_unknown": report.retired_age_unknown,
-            "store_id": encode_hex(&report.store_id),
+            "store_id": contextra::encode_hex(&report.store_id),
             "storage_fs_class": report.storage_fs_class,
             "storage_env_hints": report.storage_env_hints,
         });
@@ -770,7 +709,10 @@ pub fn format_doctor_checked(
             report.retired_age_unknown
         ),
     ];
-    lines.push(format!("store_id={}", encode_hex(&report.store_id)));
+    lines.push(format!(
+        "store_id={}",
+        contextra::encode_hex(&report.store_id)
+    ));
     if report.lost_vector_segments > 0 {
         lines.push(format!(
             "lost_vector_segments={} documents_without_vector={} (Quellen neu einlesen)",
@@ -785,7 +727,7 @@ pub fn format_doctor_checked(
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
-    use contextra::{FileWarning, SkippedFile};
+    use contextra::{ErasureException, FileWarning, SkippedFile};
     use serde_json::Value;
 
     fn sample_hit(page: Option<u32>) -> SearchHitJson<'static> {

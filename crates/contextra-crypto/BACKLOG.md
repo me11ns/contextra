@@ -16,7 +16,7 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 | `B-304` | P1 | Befunde der Angreiferprüfung außerhalb dieses Crates umsetzen (Liste unten unter „Befunde für `store`, `engine` und Doku“); SSTable-AAD erledigt. | — | `SPEC §9.1` | Statisch geprüft |
 | `B-308` | P3 | Rest: Ingest-Zeit vorher und nachher messen. `ensure_keys` steht (Sync-Werte unten); Aufrufer ist `LsmStorage::ensure_document_keys`, die noch kein Schreibpfad nutzt. | `D-229` Teilschritt 5 | `D-221`, `D-229` | Soll |
 | `B-319` | P3 | Bekannte Grenze: HMAC- und HKDF-Zwischenzustände (`sha2 0.10`, `hkdf 0.12`) werden beim Freigeben nicht genullt. | neue Version der Abhängigkeiten | `SPEC §4 R-2` | Statisch geprüft |
-| `B-321` | P3 | Audit 2026-12-28: `rustix` steht in `Cargo.toml` nur für 2 Stellen in `src/provider.rs:175,300` (`geteuid`, `open` mit `O_NOFOLLOW`). Bei Gelegenheit nach `contextra-sys` (OS-/Syscall-Insel) verlagern, um direkte OS-Abhängigkeit in `contextra-crypto` abzubauen. | — | Audit 2026-12-28 | Statisch geprüft |
+| `B-321` | P3 | Audit 2026-12-28: `rustix` steht in `Cargo.toml` nur für 2 Stellen in `src/provider.rs:175,300` (`geteuid`, `open` mit `O_NOFOLLOW`). Bei Gelegenheit nach `contextra-sys` (OS-/Syscall-Insel) verlagern, um direkte OS-Abhängigkeit in `contextra-crypto` abzubauen. *(Erledigt in Tranche 1B: `keys_file.rs` & `keys_v2.rs` nutzen `contextra_types::codec::{seal_crc, open_crc}`, `crc32fast` nach `[dev-dependencies]` verschoben; `clippy --all-targets -D warnings` & `crypto --lib` 63/63 grün.)* | — | Audit 2026-12-28 | Verifiziert |
 
 ## Lücken der Registratur (statisch geprüft)
 

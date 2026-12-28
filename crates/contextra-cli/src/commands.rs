@@ -14,6 +14,10 @@ use contextra::{
     SourceEraseOptions,
 };
 use contextra_mcp::key_source;
+pub use contextra_mcp::runtime_helpers::EXIT_FINDING;
+use contextra_mcp::runtime_helpers::{
+    close_conflict_message, has_legal_hold as legal_hold, held_stage,
+};
 
 use crate::config;
 use crate::error::{exit_code, exit_code_for, CliError, EXIT_POLICY};
@@ -217,18 +221,16 @@ fn settle(
 /// dauerhaft, aber gelöschte Daten liegen noch auf der Platte (`L-4`). Das ist eine nicht
 /// belegte Löschung (Exit 7, `SPEC §9.3`), kein fremder Prozess.
 pub(crate) fn close_failure(error: &ContextraError) -> CliError {
-    if !matches!(error, ContextraError::Conflict(_)) {
-        return CliError::from_contextra(error);
-    }
-    CliError::finding(
-        EXIT_FINDING,
-        format!(
-            "Geschriebenes ist dauerhaft, aber gelöschte Daten liegen noch auf der Platte: {error}"
+    match close_conflict_message(error) {
+        Some(message) => CliError::finding(
+            EXIT_FINDING,
+            message,
+            "Dateirechte und laufende Sicherungen prüfen, der nächste Befehl holt das Entfernen nach; \
+             Stand mit doctor oder verify-erased prüfen"
+                .into(),
         ),
-        "Dateirechte und laufende Sicherungen prüfen, der nächste Befehl holt das Entfernen nach; \
-         Stand mit doctor oder verify-erased prüfen"
-            .into(),
-    )
+        None => CliError::from_contextra(error),
+    }
 }
 
 fn collection_name(name: &str) -> Result<CollectionName, CliError> {
@@ -426,21 +428,6 @@ pub async fn erase(
         None => Ok(()),
     };
     settle(out, code, close_err, written)
-}
-
-fn legal_hold(exceptions: &[ErasureException]) -> bool {
-    exceptions
-        .iter()
-        .any(|e| matches!(e, ErasureException::LegalHold { .. }))
-}
-
-/// Eine Sperre in den Ausnahmen ist nie `Purged` (`L-8`), auch wenn die Stufe es behauptet.
-fn held_stage(stage: Option<EraseStage>, exceptions: &[ErasureException]) -> Option<EraseStage> {
-    if legal_hold(exceptions) {
-        Some(EraseStage::Restricted)
-    } else {
-        stage
-    }
 }
 
 /// Führt `contextra drop-collection` aus: entfernt eine gesamte Collection (außer `"default"`)
@@ -663,8 +650,6 @@ fn verify_erased_exit(
 
 /// Exit-Code bei degradiertem Embedder (`ErrorClass::Degraded`).
 pub const EXIT_DEGRADED: u8 = 6;
-/// Exit-Code bei Befund an WAL oder Löschung (`ErrorClass::Integrity`).
-pub const EXIT_FINDING: u8 = 7;
 
 /// Führt `contextra doctor` aus (`B-32`): öffnet den Store (prüft damit Format und
 /// Schlüsselkopf), danach rein lesende Diagnose. Liefert Text und Exit-Code

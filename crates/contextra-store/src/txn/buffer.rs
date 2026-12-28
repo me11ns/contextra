@@ -42,7 +42,7 @@ use bytes::Bytes;
 use contextra_ports::Clock;
 use contextra_types::error::{ContextraError, Result};
 use contextra_types::types::{DocId, TxId};
-use contextra_types::DetMap;
+use contextra_types::{DetBuildHasher, DetMap};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -362,11 +362,10 @@ impl<T: Clone> TxBuffer<T> {
             0
         } else {
             // Nur prozessintern zur Shard-Wahl (nie persistiert, ohne Einfluss auf
-            // Ergebnisse); ein prozessübergreifend stabiler Hash ist nicht nötig.
-            use std::hash::Hasher;
-            let mut hasher = ahash::AHasher::default();
-            hasher.write(key);
-            usize::try_from(hasher.finish() % num_shards as u64).unwrap_or(0)
+            // Ergebnisse); deterministischer Workspace-Hasher statt `ahash`.
+            use std::hash::BuildHasher;
+            let hash = DetBuildHasher.hash_one(key);
+            usize::try_from(hash % num_shards as u64).unwrap_or(0)
         }
     }
 
@@ -1407,7 +1406,7 @@ mod tests {
                 let _ = buffer.stage(tx, IndexOp::Insert { doc_id: DocId::from(id), data: id });
             }
 
-            let mut to_discard = ahash::AHashSet::default();
+            let mut to_discard = contextra_types::DetSet::default();
             for seed in discard_indices {
                 let idx = seed % unique_txs.len();
                 if let Some(&tx_id) = unique_txs.get(idx) {

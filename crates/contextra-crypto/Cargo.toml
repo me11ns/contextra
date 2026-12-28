@@ -21,7 +21,6 @@ ignored = ["aes", "polyval"]
 thiserror = { workspace = true }
 sha2 = "0.10"
 hmac = "0.12"
-crc32fast = { workspace = true }
 aes-gcm-siv = "0.11"
 # Direkt gelistet, damit `zeroize` für die Rundenschlüssel von `aes-gcm-siv` aktiv ist (SPEC R-2).
 aes = { version = "0.8", features = ["zeroize"] }
@@ -54,6 +53,7 @@ rustix = { version = "1", default-features = false, features = ["std", "fs", "pr
 # Selbstreferenz: aktiviert `test-utils` nur für Tests, Benches und Beispiele dieser Crate.
 contextra-crypto = { path = ".", features = ["test-utils"] }
 contextra-testkit = { workspace = true }
+crc32fast = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }
 criterion = { workspace = true }

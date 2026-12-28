@@ -1906,19 +1906,6 @@ fn ensure_generation(wanted: GenerationId, current: GenerationId) -> Result<()> 
     ))
 }
 
-/// Hex-Darstellung des Dokumentschlüssels für das Journal-Ziel: verlustfrei auch für
-/// Schlüssel, die kein UTF-8 sind.
-fn hex_key(doc_key: &DocKey) -> String {
-    let mut out = String::with_capacity(doc_key.as_bytes().len() * 2);
-    for b in doc_key.as_bytes() {
-        for nibble in [b >> 4, b & 0x0f] {
-            // `nibble < 16`, daher liefert `from_digit` immer ein Zeichen.
-            out.push(char::from_digit(u32::from(nibble), 16).unwrap_or('0'));
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]

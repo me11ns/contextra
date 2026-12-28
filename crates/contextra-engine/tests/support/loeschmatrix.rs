@@ -34,12 +34,12 @@ use contextra_types::{AwaitLevel, DeploymentProfile, TenantId};
 
 use super::support::{key, name};
 
-pub const DIM: u32 = 8;
+pub(crate) const DIM: u32 = 8;
 const PASSPHRASE: &str = "streng-geheim-passphrase-der-loeschmatrix";
 
-pub const QUELLE: &str = "zzkschluesselquelle";
-pub const ABLEITUNG: &str = "zzkschluesselableitung";
-pub const NACHBAR: &str = "nachbar-bleibt";
+pub(crate) const QUELLE: &str = "zzkschluesselquelle";
+pub(crate) const ABLEITUNG: &str = "zzkschluesselableitung";
+pub(crate) const NACHBAR: &str = "nachbar-bleibt";
 
 const TEXT: &str = "zzktextkanarie";
 const TERM: &str = "zzkwortqvhxr";
@@ -54,7 +54,7 @@ const VEKTOR: [f32; DIM as usize] = [
 ];
 
 /// Eine Kanarie je Schicht: Name der Schicht und gesuchte Bytes (klein geschrieben).
-pub fn kanarien() -> Vec<(&'static str, Vec<u8>)> {
+pub(crate) fn kanarien() -> Vec<(&'static str, Vec<u8>)> {
     let hex = |b: &[u8]| {
         b.iter()
             .map(|x| format!("{x:02x}"))
@@ -90,7 +90,7 @@ const OHNE_POSITIVKONTROLLE: [&str; 3] = ["hash", "hash-hex", "schluessel-hex"];
 
 /// Wo ein Lauf stattfindet: echtes Dateisystem oder `CrashVfs`, Klartext oder verschlüsselt.
 #[derive(Clone)]
-pub struct Umgebung {
+pub(crate) struct Umgebung {
     pub dir: PathBuf,
     pub vfs: Option<CrashVfs>,
     pub verschluesselt: bool,
@@ -104,7 +104,7 @@ impl Umgebung {
         }
     }
 
-    pub fn config(&self) -> EngineConfig {
+    pub(crate) fn config(&self) -> EngineConfig {
         EngineConfig::new(LsmConfig {
             path: self.dir.clone(),
             env: match &self.vfs {
@@ -120,7 +120,7 @@ impl Umgebung {
         })
     }
 
-    pub async fn anlegen(&self) -> (Engine, CollectionHandle) {
+    pub(crate) async fn anlegen(&self) -> (Engine, CollectionHandle) {
         let engine = Engine::open(self.config()).await.unwrap();
         let col = engine
             .create_collection(TenantId::SYSTEM, name(), DIM, b"fp-v1")
@@ -129,7 +129,7 @@ impl Umgebung {
         (engine, col)
     }
 
-    pub async fn oeffnen(&self, ctx: &str) -> (Engine, CollectionHandle) {
+    pub(crate) async fn oeffnen(&self, ctx: &str) -> (Engine, CollectionHandle) {
         let engine = Engine::open(self.config())
             .await
             .unwrap_or_else(|e| panic!("{ctx}: Öffnen fehlgeschlagen: {e}"));
@@ -173,7 +173,7 @@ fn dokument(doc: &str, uri: &str, chunk: IngestChunk) -> DocumentWrite {
 }
 
 /// Quelle (in SSTable und WAL), Ableitung und Nachbar.
-pub async fn befuellen(engine: &Engine, col: &CollectionHandle) {
+pub(crate) async fn befuellen(engine: &Engine, col: &CollectionHandle) {
     let quelle = |fassung: &str| {
         dokument(
             QUELLE,
@@ -222,7 +222,7 @@ pub async fn befuellen(engine: &Engine, col: &CollectionHandle) {
 }
 
 /// Löscht die Quelle samt Ableitung bis `Purged`.
-pub async fn loeschen(col: &CollectionHandle) -> contextra_types::Result<()> {
+pub(crate) async fn loeschen(col: &CollectionHandle) -> contextra_types::Result<()> {
     let options = EraseOptions {
         derived: DerivedPolicy::Cascade,
         ..EraseOptions::default()
@@ -239,7 +239,7 @@ pub async fn loeschen(col: &CollectionHandle) -> contextra_types::Result<()> {
 
 /// Befund des Scanners.
 #[derive(Debug, Default)]
-pub struct Befund {
+pub(crate) struct Befund {
     /// `(Kanarie, Schicht, Datei)`.
     pub treffer: BTreeSet<(&'static str, &'static str, String)>,
     /// Dateien, die der entschlüsselnde Scanner nicht lesen konnte.
@@ -248,7 +248,7 @@ pub struct Befund {
 }
 
 impl Befund {
-    pub fn schichten(&self, kanarie: &str) -> BTreeSet<&'static str> {
+    pub(crate) fn schichten(&self, kanarie: &str) -> BTreeSet<&'static str> {
         self.treffer
             .iter()
             .filter(|t| t.0 == kanarie)
@@ -368,7 +368,7 @@ fn oeffnen_versiegelt(registratur: &SubjectKeyStore, wert: &[u8]) -> Option<Vec<
 
 /// Durchsucht den Stand auf der Platte. Verschlüsselt zählt nur entschlüsselter Inhalt; die
 /// rohen Bytes werden trotzdem durchsucht, ein Treffer darin wäre Klartext am Schlüssel vorbei.
-pub async fn scannen(env: &Umgebung) -> Befund {
+pub(crate) async fn scannen(env: &Umgebung) -> Befund {
     let io = env.io();
     let vfs = Arc::clone(io.vfs());
     let deks = env.verschluesselt.then(|| registratur(&vfs, &env.dir));
@@ -480,7 +480,7 @@ pub async fn scannen(env: &Umgebung) -> Befund {
 
 /// Entschlüsselte logische Sicht: alle Schlüssel und Werte des geöffneten Stores, darunter
 /// Katalog, Löschbelege und Absichten.
-pub async fn logische_sicht(engine: &Engine, env: &Umgebung) -> Befund {
+pub(crate) async fn logische_sicht(engine: &Engine, env: &Umgebung) -> Befund {
     let deks = env
         .verschluesselt
         .then(|| registratur(env.io().vfs(), &env.dir));
@@ -510,7 +510,7 @@ pub async fn logische_sicht(engine: &Engine, env: &Umgebung) -> Befund {
 }
 
 /// Positivkontrolle: Jede Kanarie ist vor dem Löschen auffindbar, und zwar entschlüsselt.
-pub fn pruefe_positivkontrolle(befund: &Befund, env: &Umgebung) {
+pub(crate) fn pruefe_positivkontrolle(befund: &Befund, env: &Umgebung) {
     assert!(befund.ungelesen.is_empty(), "{:?}", befund.ungelesen);
     for (label, _) in kanarien() {
         let schichten = befund.schichten(label);
@@ -550,7 +550,7 @@ pub fn pruefe_positivkontrolle(befund: &Befund, env: &Umgebung) {
 }
 
 /// Kein Rest auf der Platte und keine ungelesene Datei.
-pub async fn pruefe_sauber(env: &Umgebung, ctx: &str) {
+pub(crate) async fn pruefe_sauber(env: &Umgebung, ctx: &str) {
     let befund = scannen(env).await;
     assert!(befund.dateien > 0, "{ctx}: nichts gescannt");
     assert!(
@@ -566,7 +566,12 @@ pub async fn pruefe_sauber(env: &Umgebung, ctx: &str) {
 }
 
 /// Metadaten und Bestand nach der Löschung: nichts sichtbar, kein Katalogeintrag, Nachbar da.
-pub async fn pruefe_bestand(env: &Umgebung, engine: &Engine, col: &CollectionHandle, ctx: &str) {
+pub(crate) async fn pruefe_bestand(
+    env: &Umgebung,
+    engine: &Engine,
+    col: &CollectionHandle,
+    ctx: &str,
+) {
     for doc in [QUELLE, ABLEITUNG] {
         assert!(!sichtbar(col, doc).await, "{ctx}: {doc} sichtbar");
         let quelle = engine
@@ -593,12 +598,12 @@ pub async fn pruefe_bestand(env: &Umgebung, engine: &Engine, col: &CollectionHan
     );
 }
 
-pub async fn sichtbar(col: &CollectionHandle, doc: &str) -> bool {
+pub(crate) async fn sichtbar(col: &CollectionHandle, doc: &str) -> bool {
     super::support::texts(col, doc).await.is_some()
 }
 
 /// Wartet ohne eigenen Löschaufruf, bis kein Auftrag und keine Absicht mehr offen ist.
-pub async fn warte_auf_abschluss(engine: &Engine, ctx: &str) {
+pub(crate) async fn warte_auf_abschluss(engine: &Engine, ctx: &str) {
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let offen = engine.erasure_backlog().await.unwrap();

@@ -15,22 +15,22 @@ use contextra_store::{LsmConfig, StoreEnv, StoreIo};
 use contextra_testkit::crash_vfs::{CrashSeed, CrashVfs};
 use contextra_types::{CollectionName, ContextraError, DocKey, TenantId};
 
-pub const DIM: u32 = 2;
+pub(crate) const DIM: u32 = 2;
 
-pub fn name() -> CollectionName {
+pub(crate) fn name() -> CollectionName {
     CollectionName::try_new("default".to_string()).unwrap()
 }
 
-pub fn key(s: &str) -> DocKey {
+pub(crate) fn key(s: &str) -> DocKey {
     DocKey::try_new(s.as_bytes().to_vec()).unwrap()
 }
 
-pub fn principal() -> Principal {
+pub(crate) fn principal() -> Principal {
     Principal::for_tenant(TenantId::SYSTEM)
 }
 
 /// Dokument `doc` mit `n` Chunks `"{tag} {i}"`, jeder mit Vektor `[1, 0]`.
-pub fn write(doc: &str, tag: &str, n: u32, expected: ExpectedVersion) -> DocumentWrite {
+pub(crate) fn write(doc: &str, tag: &str, n: u32, expected: ExpectedVersion) -> DocumentWrite {
     DocumentWrite {
         collection: name(),
         doc_key: key(doc),
@@ -57,7 +57,7 @@ pub fn write(doc: &str, tag: &str, n: u32, expected: ExpectedVersion) -> Documen
 }
 
 /// Konfiguration auf dem echten Dateisystem.
-pub fn disk_cfg(dir: &Path) -> EngineConfig {
+pub(crate) fn disk_cfg(dir: &Path) -> EngineConfig {
     EngineConfig::new(LsmConfig {
         path: dir.to_path_buf(),
         ..LsmConfig::default()
@@ -66,7 +66,7 @@ pub fn disk_cfg(dir: &Path) -> EngineConfig {
 
 /// Konfiguration, deren Store-I/O vollständig über die `CrashVfs` läuft. Die
 /// Verzeichnissperre bleibt auf dem echten Temp-Verzeichnis.
-pub fn crash_cfg(vfs: &CrashVfs, dir: &Path) -> EngineConfig {
+pub(crate) fn crash_cfg(vfs: &CrashVfs, dir: &Path) -> EngineConfig {
     EngineConfig::new(LsmConfig {
         path: dir.to_path_buf(),
         env: StoreEnv::with_io(StoreIo::new(Arc::new(vfs.clone()))),
@@ -75,7 +75,7 @@ pub fn crash_cfg(vfs: &CrashVfs, dir: &Path) -> EngineConfig {
 }
 
 /// Frische `CrashVfs` mit dauerhaft angelegtem Datenverzeichnis.
-pub fn fresh_vfs(seed: u64) -> (CrashVfs, tempfile::TempDir) {
+pub(crate) fn fresh_vfs(seed: u64) -> (CrashVfs, tempfile::TempDir) {
     let real = tempfile::tempdir().unwrap();
     let vfs = CrashVfs::new(CrashSeed(seed));
     vfs.create_dir_all(real.path()).unwrap();
@@ -83,7 +83,7 @@ pub fn fresh_vfs(seed: u64) -> (CrashVfs, tempfile::TempDir) {
     (vfs, real)
 }
 
-pub async fn open_with(cfg: EngineConfig) -> (Engine, CollectionHandle) {
+pub(crate) async fn open_with(cfg: EngineConfig) -> (Engine, CollectionHandle) {
     let engine = Engine::open(cfg).await.unwrap();
     let col = engine
         .create_collection(TenantId::SYSTEM, name(), DIM, b"fp-v1")
@@ -93,14 +93,14 @@ pub async fn open_with(cfg: EngineConfig) -> (Engine, CollectionHandle) {
 }
 
 /// Öffnet einen bestehenden Store erneut und liefert die Test-Collection.
-pub async fn reopen(cfg: EngineConfig) -> (Engine, CollectionHandle) {
+pub(crate) async fn reopen(cfg: EngineConfig) -> (Engine, CollectionHandle) {
     let engine = Engine::open(cfg).await.unwrap();
     let col = engine.collection(TenantId::SYSTEM, &name()).await.unwrap();
     (engine, col)
 }
 
 /// Chunk-Texte eines Dokuments; `None`, wenn es nicht sichtbar ist.
-pub async fn texts(col: &CollectionHandle, doc: &str) -> Option<Vec<String>> {
+pub(crate) async fn texts(col: &CollectionHandle, doc: &str) -> Option<Vec<String>> {
     match col.get(&key(doc), &principal(), ScopeOpts::default()).await {
         Ok(d) => Some(d.chunks.into_iter().map(|c| c.text).collect()),
         Err(ContextraError::NotFound(_)) => None,
@@ -109,13 +109,13 @@ pub async fn texts(col: &CollectionHandle, doc: &str) -> Option<Vec<String>> {
 }
 
 /// Dokumente der Treffer einer reinen Text- bzw. Vektorsuche.
-pub async fn text_hits(col: &CollectionHandle, text: &str) -> Vec<DocKey> {
+pub(crate) async fn text_hits(col: &CollectionHandle, text: &str) -> Vec<DocKey> {
     let mut q = SearchQuery::new(TenantId::SYSTEM, 10);
     q.text = Some(text.to_string());
     hits(col, q).await
 }
 
-pub async fn vector_hits(col: &CollectionHandle) -> Vec<DocKey> {
+pub(crate) async fn vector_hits(col: &CollectionHandle) -> Vec<DocKey> {
     let mut q = SearchQuery::new(TenantId::SYSTEM, 10);
     q.vector = Some(vec![1.0, 0.0]);
     hits(col, q).await

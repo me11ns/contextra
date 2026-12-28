@@ -65,8 +65,8 @@ pub use contextra_ingest::sections::Section;
 pub use contextra_ports::clock::Clock;
 pub use contextra_store::{OpenReport, WalTailLossReport, WalTailPolicy};
 pub use contextra_types::{
-    AwaitLevel, CollectionName, ContextraError, DocKey, ErasureException, ErasurePolicy,
-    ErasureReason, ErrorClass, TenantId,
+    encode_hex, AwaitLevel, CollectionName, ContextraError, DocKey, ErasureException,
+    ErasurePolicy, ErasureReason, ErrorClass, TenantId,
 };
 pub use erase::{
     drop_collection, erase_preview, erase_tenant, hardlinked_files, scan_bytes, store_id,

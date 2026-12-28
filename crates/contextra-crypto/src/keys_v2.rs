@@ -28,6 +28,7 @@ use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
+use contextra_types::codec::{open_crc, seal_crc};
 use contextra_types::ContextraError;
 
 use crate::crypto::KdfParams;
@@ -245,9 +246,7 @@ impl HeaderV2 {
         let wrapped = wrap(kek_pass, &nonce, &pass_aad(&file)?, epoch_kek)?;
         put(&mut file, 80, &wrapped)?;
 
-        let crc = crc32fast::hash(slice(&file, 0, 252)?);
-        put(&mut file, 252, &crc.to_le_bytes())?;
-        Ok(file)
+        Ok(seal_crc(slice(&file, 0, 252)?))
     }
 }
 
@@ -260,10 +259,7 @@ impl ParsedV2 {
     /// Prüfreihenfolge nach `D-215`: Länge, CRC, Magic, Flags, KDF-Grenzen; AEAD erst beim Öffnen.
     pub(crate) fn parse(file: &[u8]) -> Result<Self> {
         let bytes: [u8; KEYS_V2_LEN] = file.try_into().map_err(|_| corrupt("Länge"))?;
-        let crc = u32::from_le_bytes(take(&bytes, 252)?);
-        if crc32fast::hash(slice(&bytes, 0, 252)?) != crc {
-            return Err(corrupt("Prüfsumme"));
-        }
+        open_crc(&bytes).map_err(|_| corrupt("Prüfsumme"))?;
         if take::<4>(&bytes, 0)? != MAGIC {
             return Err(corrupt("Magic"));
         }

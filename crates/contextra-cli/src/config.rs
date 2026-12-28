@@ -11,32 +11,8 @@ use crate::EmbedderArgs;
 
 use contextra::builder::DeploymentProfile;
 use contextra::provider::{ProviderConfig, ProviderKind};
-
-/// Name des Datenverzeichnisses im Standardpfad.
-const APP_DIR: &str = "contextra";
-/// Name des Verzeichnisses aus früheren Versionen (relativ zum Arbeitsverzeichnis).
-pub const LEGACY_DIR: &str = "contextra_data";
-
-/// Zielplattform für den Standardpfad.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Platform {
-    Linux,
-    MacOs,
-    Windows,
-}
-
-impl Platform {
-    /// Plattform des laufenden Binaries.
-    pub fn current() -> Self {
-        if cfg!(target_os = "windows") {
-            Self::Windows
-        } else if cfg!(target_os = "macos") {
-            Self::MacOs
-        } else {
-            Self::Linux
-        }
-    }
-}
+use contextra_mcp::runtime_helpers::{self, DataDirError};
+pub use contextra_mcp::runtime_helpers::{Platform, LEGACY_DIR};
 
 /// Löst das Datenverzeichnis auf: Argument vor `CONTEXTRA_DATA_DIR` vor Standardpfad.
 ///
@@ -52,54 +28,23 @@ pub fn resolve_data_dir(
     platform: Platform,
     cwd: &Path,
 ) -> Result<PathBuf, CliError> {
-    let path = match arg {
-        Some(path) => path,
-        None => match env.get("CONTEXTRA_DATA_DIR").filter(|v| !v.is_empty()) {
-            Some(value) => PathBuf::from(value),
-            None => {
-                if cwd.join(LEGACY_DIR).exists() {
-                    return Err(CliError::input(
-                        format!("altes Datenverzeichnis `{LEGACY_DIR}` im Arbeitsverzeichnis gefunden"),
-                        format!("mit --data-dir {LEGACY_DIR} weiter verwenden oder umbenennen/verschieben"),
-                    ));
-                }
-                default_data_dir(env, platform)?
-            }
-        },
-    };
-    std::path::absolute(&path).map_err(|e| {
-        CliError::input(
-            format!("Datenverzeichnis `{}` nicht auflösbar: {e}", path.display()),
-            "einen vorhandenen absoluten oder relativen Pfad angeben".to_string(),
-        )
-    })
-}
-
-/// Standardpfad je Plattform (PLAN §4).
-fn default_data_dir(
-    env: &BTreeMap<String, String>,
-    platform: Platform,
-) -> Result<PathBuf, CliError> {
-    let non_empty = |key: &str| env.get(key).filter(|v| !v.is_empty());
-    let missing = |var: &str| {
-        CliError::input(
+    runtime_helpers::resolve_data_dir(arg, env, platform, cwd).map_err(|err| match err {
+        DataDirError::LegacyDirFound => CliError::input(
+            format!("altes Datenverzeichnis `{LEGACY_DIR}` im Arbeitsverzeichnis gefunden"),
+            format!("mit --data-dir {LEGACY_DIR} weiter verwenden oder umbenennen/verschieben"),
+        ),
+        DataDirError::MissingEnvVar(var) => CliError::input(
             format!("Standard-Datenverzeichnis nicht bestimmbar: `{var}` fehlt"),
             format!("--data-dir <PFAD> angeben oder {var} setzen"),
-        )
-    };
-    let base = match platform {
-        Platform::Linux => match non_empty("XDG_DATA_HOME").filter(|v| v.starts_with('/')) {
-            Some(xdg) => PathBuf::from(xdg),
-            None => PathBuf::from(non_empty("HOME").ok_or_else(|| missing("HOME"))?)
-                .join(".local/share"),
-        },
-        Platform::MacOs => PathBuf::from(non_empty("HOME").ok_or_else(|| missing("HOME"))?)
-            .join("Library/Application Support"),
-        Platform::Windows => {
-            PathBuf::from(non_empty("LOCALAPPDATA").ok_or_else(|| missing("LOCALAPPDATA"))?)
-        }
-    };
-    Ok(base.join(APP_DIR))
+        ),
+        DataDirError::AbsoluteFailed { path, reason } => CliError::input(
+            format!(
+                "Datenverzeichnis `{}` nicht auflösbar: {reason}",
+                path.display()
+            ),
+            "einen vorhandenen absoluten oder relativen Pfad angeben".to_string(),
+        ),
+    })
 }
 
 /// Löst die Embedding-Provider-Konfiguration auf: Argument vor `CONTEXTRA_EMBEDDER`
@@ -194,6 +139,29 @@ mod tests {
         assert_eq!(got, std::path::absolute("/arg/dir").unwrap());
         let got = resolve_data_dir(None, &e, Platform::Linux, Path::new("/")).unwrap();
         assert_eq!(got, std::path::absolute("/env/dir").unwrap());
+    }
+
+    fn default_data_dir(
+        env: &BTreeMap<String, String>,
+        platform: Platform,
+    ) -> Result<PathBuf, CliError> {
+        runtime_helpers::default_data_dir(env, platform).map_err(|err| match err {
+            DataDirError::MissingEnvVar(var) => CliError::input(
+                format!("Standard-Datenverzeichnis nicht bestimmbar: `{var}` fehlt"),
+                format!("--data-dir <PFAD> angeben oder {var} setzen"),
+            ),
+            DataDirError::LegacyDirFound => CliError::input(
+                format!("altes Datenverzeichnis `{LEGACY_DIR}` im Arbeitsverzeichnis gefunden"),
+                format!("mit --data-dir {LEGACY_DIR} weiter verwenden oder umbenennen/verschieben"),
+            ),
+            DataDirError::AbsoluteFailed { path, reason } => CliError::input(
+                format!(
+                    "Datenverzeichnis `{}` nicht auflösbar: {reason}",
+                    path.display()
+                ),
+                "einen vorhandenen absoluten oder relativen Pfad angeben".to_string(),
+            ),
+        })
     }
 
     #[test]

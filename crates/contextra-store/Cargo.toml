@@ -26,7 +26,6 @@ loom = "0.7"
 contextra-types = { workspace = true }
 contextra-ports = { workspace = true }
 contextra-sys = { workspace = true }
-ahash = { workspace = true }
 contextra-crypto = { workspace = true }
 bytes = { workspace = true }
 blake3 = { workspace = true }

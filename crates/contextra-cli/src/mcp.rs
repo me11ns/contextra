@@ -12,41 +12,18 @@ use crate::error::CliError;
 use crate::McpArgs;
 
 use contextra::{ContextraError, ProviderStatus, PurgeDeadline};
-use contextra_mcp::{key_source, McpServer, NoEmbedder};
+use contextra_mcp::{key_source, runtime_helpers, McpServer, NoEmbedder};
 
 /// Zeitlimit für den geordneten Abbau der periodischen Bereinigungsaufgabe (`B-806`).
 const PURGE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// `SIGTERM` und `SIGINT` beenden den Server wie EOF: mit `close()`.
-#[cfg(unix)]
 fn shutdown_signal() -> Result<impl std::future::Future<Output = ()>, CliError> {
-    use tokio::signal::unix::{signal, SignalKind};
-    let register = |kind| {
-        signal(kind).map_err(|e| {
-            CliError::internal(
-                format!("Signalbehandlung nicht einrichtbar: {e}"),
-                "Ressourcen prüfen".into(),
-            )
-        })
-    };
-    let mut terminate = register(SignalKind::terminate())?;
-    let mut interrupt = register(SignalKind::interrupt())?;
-    Ok(async move {
-        tokio::select! {
-            _ = terminate.recv() => {}
-            _ = interrupt.recv() => {}
-        }
-        tracing::info!("Abbruchsignal erhalten, Server schließt");
-    })
-}
-
-#[cfg(not(unix))]
-fn shutdown_signal() -> Result<impl std::future::Future<Output = ()>, CliError> {
-    Ok(async {
-        if let Err(e) = tokio::signal::ctrl_c().await {
-            tracing::error!(error = %e, "Signalbehandlung ausgefallen");
-            std::future::pending::<()>().await;
-        }
+    runtime_helpers::shutdown_signal().map_err(|e| {
+        CliError::internal(
+            format!("Signalbehandlung nicht einrichtbar: {e}"),
+            "Ressourcen prüfen".into(),
+        )
     })
 }
 

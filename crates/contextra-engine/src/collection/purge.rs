@@ -26,11 +26,11 @@ use contextra_store::record::{
     ChunkRecord, DocumentManifest, MetadataScalar,
 };
 use contextra_types::{
-    AwaitLevel, ChunkSlot, ContextraError, DocKey, EraseTarget as PortEraseTarget,
+    encode_hex, AwaitLevel, ChunkSlot, ContextraError, DocKey, EraseTarget as PortEraseTarget,
     ErasureException, ErasureReason, GenerationId, Result, TxId,
 };
 
-use super::{hex_key, CollectionHandle};
+use super::CollectionHandle;
 use crate::commit::prepare::prepare_delete;
 use crate::erasure::driver::{
     decode_slots, encode_exceptions, encode_intent, encode_slots, intent_key, kept_key, slots_key,
@@ -886,7 +886,12 @@ impl CollectionHandle {
         let mut ops = Vec::new();
         for (doc_key, &count) in kept.iter().filter(|(_, &count)| count > 0) {
             ops.push(StagedOp::KvPut {
-                key: kept_key(&self.install_key, self.tenant, self.col, &hex_key(doc_key))?,
+                key: kept_key(
+                    &self.install_key,
+                    self.tenant,
+                    self.col,
+                    &encode_hex(doc_key.as_bytes()),
+                )?,
                 value: Bytes::copy_from_slice(&(count as u64).to_le_bytes()),
             });
         }
@@ -1450,7 +1455,7 @@ impl CollectionHandle {
             if let Some(value) = intent {
                 let source = self.source_slots(doc_key).await?;
                 if let Some((gen, slots)) = source.as_ref().filter(|(_, s)| !s.is_empty()) {
-                    let hex = hex_key(doc_key);
+                    let hex = encode_hex(doc_key.as_bytes());
                     doc_ops.push(StagedOp::KvPut {
                         key: slots_key(&self.install_key, self.tenant, self.col, &hex)?,
                         value: encode_slots(*gen, slots),
@@ -1499,7 +1504,12 @@ impl CollectionHandle {
             .source_record(self.tenant, self.col, doc_key)
             .await?
             .map(|s| (s.gen, s.slots));
-        let key = slots_key(&self.install_key, self.tenant, self.col, &hex_key(doc_key))?;
+        let key = slots_key(
+            &self.install_key,
+            self.tenant,
+            self.col,
+            &encode_hex(doc_key.as_bytes()),
+        )?;
         let marked = match self.storage.get_tracked(TxId::new(0), &key).await? {
             Some(raw) => Some(decode_slots(&raw)?),
             None => None,
@@ -1572,7 +1582,7 @@ impl CollectionHandle {
         resumed: bool,
     ) -> Result<(Vec<ErasureException>, bool)> {
         let target_key = match docs.as_slice() {
-            [(only, _)] => hex_key(only),
+            [(only, _)] => encode_hex(only.as_bytes()),
             many => format!("batch:{}", many.len()),
         };
         let mut record_keys = BTreeSet::new();
@@ -2225,7 +2235,12 @@ impl CollectionHandle {
             let mut ops = Vec::with_capacity(documents.len());
             for doc_key in &documents {
                 ops.push(StagedOp::KvPut {
-                    key: split_key(&self.install_key, self.tenant, self.col, &hex_key(doc_key))?,
+                    key: split_key(
+                        &self.install_key,
+                        self.tenant,
+                        self.col,
+                        &encode_hex(doc_key.as_bytes()),
+                    )?,
                     value: empty.clone(),
                 });
             }
@@ -2327,7 +2342,12 @@ impl CollectionHandle {
             let mut ops = Vec::with_capacity(documents.len());
             for doc_key in &documents {
                 ops.push(StagedOp::KvDelete {
-                    key: split_key(&self.install_key, self.tenant, self.col, &hex_key(doc_key))?,
+                    key: split_key(
+                        &self.install_key,
+                        self.tenant,
+                        self.col,
+                        &encode_hex(doc_key.as_bytes()),
+                    )?,
                 });
             }
             self.commit_kv(ops).await?;

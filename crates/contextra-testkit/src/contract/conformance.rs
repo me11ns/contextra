@@ -9,26 +9,15 @@
 /// and semantically valid in generic contexts.
 pub mod check {
     use crate::index_api::VectorIndexUnderTest;
-    use contextra_ports::checkpoint::Checkpoint;
     use contextra_ports::embedding::{
         ContextSegment, EmbeddingProvider, LlmTextGenerator, LlmTextGeneratorStreaming,
         TextEmbeddingEngine,
     };
     use contextra_ports::storage::StorageEngine;
     use contextra_ports::text_index::{SegmentSynthesizer, SyncTextIndex};
-    use contextra_ports::{
-        BoxFuture, BoxStream, DocId, RequestContext, Result, TenantId, TxId, WorkflowState,
-    };
+    use contextra_ports::{BoxStream, DocId, RequestContext, Result, TenantId, TxId};
     use std::mem::drop;
     use std::ops::Bound;
-
-    /// Verifies that [`Checkpoint`] methods can be invoked in generic contexts.
-    pub fn assert_checkpoint_contract<T: Checkpoint>(t: &T, tx: TxId, state: &WorkflowState) {
-        let fut: BoxFuture<'_, Result<WorkflowState>> = t.take_snapshot(tx);
-        drop(fut);
-        let fut: BoxFuture<'_, Result<()>> = t.restore(state);
-        drop(fut);
-    }
 
     /// Verifies that [`VectorIndexUnderTest`] methods can be invoked.
     pub fn assert_vector_index_contract<T: VectorIndexUnderTest>(t: &T, doc: DocId) {

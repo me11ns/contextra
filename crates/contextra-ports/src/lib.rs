@@ -38,8 +38,6 @@ pub type BoxStream<'a, T> = Pin<Box<dyn futures_util::stream::Stream<Item = T> +
 
 /// Backup-Port für konsistente Dateimengen eines Stores.
 pub mod backup;
-/// Checkpoint and snapshot traits.
-pub mod checkpoint;
 /// Clock port trait and system time implementation.
 pub mod clock;
 /// Synchroner Kernel-Port `CommitApplier` und `MFW5`-Vertragstypen (`V3`).
@@ -83,7 +81,6 @@ pub mod inference;
 pub mod policy;
 
 pub use backup::{BackupFile, BackupLease, BackupSet, BackupSource};
-pub use checkpoint::*;
 pub use clock::*;
 pub use commit_applier::*;
 pub use commit_sink::{CommitHandle, CommitSink, CommitStatus};
