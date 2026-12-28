@@ -15,7 +15,7 @@ use crate::domain::DomainVocabulary;
 #[cfg(feature = "domain-vocabs")]
 use crate::domain::{LegalDomainVocabulary, MedicalDomainVocabulary};
 use crate::error::{Result, TextError};
-use crate::morphology::{normalize_umlauts, GermanCompoundSplitter};
+use crate::morphology::{falten, normalize_umlauts, GermanCompoundSplitter};
 
 /// Version der Termbildung. Jede Änderung, die andere Terme erzeugt, hebt sie an.
 pub const ANALYZER_VERSION: u16 = 5;
@@ -332,7 +332,7 @@ pub fn analyzer_fingerprint(cfg: &AnalyzerConfig) -> [u8; 16] {
 
 fn push_word(word: &str, cfg: &AnalyzerConfig, out: &mut Analysis) -> Result<()> {
     let lower = word.to_lowercase();
-    let folded = normalize_umlauts(&lower);
+    let folded = falten(&lower);
     let lexicon = lexicon(cfg.domains);
     if stopwords(cfg.lang).contains(&folded) && !lexicon.protected.contains(&folded) {
         return Ok(());

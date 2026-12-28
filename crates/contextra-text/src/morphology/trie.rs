@@ -49,48 +49,6 @@ impl FlatTrie {
         Self::compile_builder(&builder)
     }
 
-    /// Erzeugt einen erweiterten [`FlatTrie`], der alle bisherigen Wörter plus `extra_words` enthält.
-    pub fn extended_with<I, S>(&self, extra_words: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<str>,
-    {
-        let mut builder = vec![BuilderNode::default()];
-        // Bestehende Wörter per iterativem DFS zurück in den Builder kopieren.
-        let mut stack: Vec<(u32, usize)> = vec![(0, 0)];
-        let mut buf: Vec<u8> = Vec::with_capacity(64);
-        while let Some((node_idx, edge_offset)) = stack.last_mut() {
-            let Some(node) = self.nodes.get(*node_idx as usize).copied() else {
-                stack.pop();
-                buf.pop();
-                continue;
-            };
-            if *edge_offset == 0 && node.is_terminal && !buf.is_empty() {
-                Self::insert_builder(&mut builder, &buf);
-            }
-            let edge = if *edge_offset < usize::from(node.edges_len) {
-                (node.edges_start as usize)
-                    .checked_add(*edge_offset)
-                    .and_then(|idx| self.edges.get(idx))
-                    .copied()
-            } else {
-                None
-            };
-            if let Some((byte, child_idx)) = edge {
-                *edge_offset += 1;
-                buf.push(byte);
-                stack.push((child_idx, 0));
-            } else {
-                stack.pop();
-                buf.pop();
-            }
-        }
-        for word in extra_words {
-            Self::insert_builder(&mut builder, word.as_ref().as_bytes());
-        }
-        Self::compile_builder(&builder)
-    }
-
     fn insert_builder(builder: &mut Vec<BuilderNode>, bytes: &[u8]) {
         let mut curr = 0usize;
         for &b in bytes {

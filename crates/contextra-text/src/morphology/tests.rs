@@ -694,3 +694,19 @@ fn test_fuzz_german_compound_splitter_utf8_panic_free_10k() {
         );
     }
 }
+
+proptest::proptest! {
+    /// Die Faltung in einem Durchgang gleicht der Kette aus `to_lowercase` und vier `replace`.
+    #[test]
+    fn faltung_gleicht_der_ersetzungskette(s in "[a-zA-ZäöüÄÖÜßẞΣİé .-]{0,40}|\\PC{0,20}") {
+        let kette = s
+            .to_lowercase()
+            .replace('ä', "ae")
+            .replace('ö', "oe")
+            .replace('ü', "ue")
+            .replace('ß', "ss");
+        proptest::prop_assert_eq!(normalize_umlauts(&s), kette.as_str());
+        // `push_word` faltet bereits Kleingeschriebenes ohne zweites `to_lowercase`.
+        proptest::prop_assert_eq!(super::stopwords::falten(&s.to_lowercase()), kette);
+    }
+}

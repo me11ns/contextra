@@ -16,18 +16,22 @@ const DEFAULT_GERMAN_WORDS: &str = include_str!("../data/german_words.txt");
 /// Macht `GermanCompoundSplitter::new()` / `with_min_length()` zu O(1).
 static DEFAULT_FLAT_TRIE: OnceLock<Arc<FlatTrie>> = OnceLock::new();
 
+/// Bringt Wörter in die Form des Tries; kürzere als zwei Byte trennen nichts.
+fn triewoerter<'a>(words: impl Iterator<Item = &'a str>) -> impl Iterator<Item = String> {
+    words.map(normalize_umlauts).filter(|w| w.len() >= 2)
+}
+
+fn basiswoerter() -> impl Iterator<Item = String> {
+    triewoerter(
+        DEFAULT_GERMAN_WORDS
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with('#')),
+    )
+}
+
 fn default_flat_trie() -> Arc<FlatTrie> {
-    Arc::clone(DEFAULT_FLAT_TRIE.get_or_init(|| {
-        let words = DEFAULT_GERMAN_WORDS.lines().filter_map(|line| {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                return None;
-            }
-            let norm = normalize_umlauts(trimmed);
-            (norm.len() >= 2).then_some(norm)
-        });
-        Arc::new(FlatTrie::from_words(words))
-    }))
+    Arc::clone(DEFAULT_FLAT_TRIE.get_or_init(|| Arc::new(FlatTrie::from_words(basiswoerter()))))
 }
 
 /// Fugenelemente zwischen Kompositum-Komponenten (Längste zuerst).
@@ -75,26 +79,17 @@ impl GermanCompoundSplitter {
     // ANCHOR[contextra-text:MORPH-022]
     /// Erzeugt einen Zerleger erweitert um spezifische Fachvokabulare (z. B. Recht, Medizin).
     pub fn with_domains(min_len: usize, domains: &[&dyn DomainVocabulary]) -> Self {
-        let mut extra = Vec::new();
-        for domain in domains {
-            for stem in domain.compound_stems() {
-                let norm = normalize_umlauts(stem);
-                if norm.len() >= 2 {
-                    extra.push(norm);
-                }
-            }
-            for term in domain.protected_terms() {
-                let norm = normalize_umlauts(term);
-                if norm.len() >= 2 {
-                    extra.push(norm);
-                }
-            }
-        }
-        let base = default_flat_trie();
-        let trie = if extra.is_empty() {
-            base
+        let mut extra = triewoerter(domains.iter().flat_map(|d| {
+            d.compound_stems()
+                .iter()
+                .chain(d.protected_terms())
+                .copied()
+        }))
+        .peekable();
+        let trie = if extra.peek().is_none() {
+            default_flat_trie()
         } else {
-            Arc::new(base.extended_with(extra))
+            Arc::new(FlatTrie::from_words(basiswoerter().chain(extra)))
         };
         Self {
             min_component_len: min_len,
@@ -146,116 +141,27 @@ impl GermanCompoundSplitter {
             });
         }
 
-        let mut hit_depth_limit = false;
-
-        if is_ascii {
-            // Fast-Path: reines ASCII-Kleinbuchstaben-Token -> 0 Kopien, orig_offset == norm_offset,
-            // char_count == byte_len.
-            let bytes = token.as_bytes();
-            for i in 0..n {
-                let Some(current_node) = dp.get(i).copied().flatten() else {
-                    continue;
-                };
-                if current_node.segment_count >= MAX_DEPTH {
-                    hit_depth_limit = true;
-                    continue;
-                }
-
-                let mut trie_node = self.trie.root();
-                for (offset, &b) in bytes.get(i..).unwrap_or_default().iter().enumerate() {
-                    trie_node = match self.trie.step(trie_node, b) {
-                        Some(next) => next,
-                        None => break,
-                    };
-                    let seg_len = offset + 1;
-                    if seg_len >= 2 && self.trie.is_terminal(trie_node) {
-                        let end = i + seg_len;
-                        // Direkter Treffer (gültig als mittlere oder letzte Komponente).
-                        try_update_dp(&mut dp, i, end, current_node, seg_len);
-
-                        // Fugenelemente nur zwischen Komponenten (also j < n).
-                        if end < n {
-                            let rem = bytes.get(end..).unwrap_or_default();
-                            for &fuge in INTERFIXES {
-                                let flen = fuge.len();
-                                let j = end + flen;
-                                if j < n && rem.starts_with(fuge) {
-                                    try_update_dp(&mut dp, i, j, current_node, seg_len + flen);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        let hit_depth_limit = if is_ascii {
+            // ASCII braucht weder Puffer noch Offset-Abbildung: Original = normalisiert.
+            self.fill_dp(&mut dp, n, token.as_bytes(), Some, Some, |i, j| j - i)
         } else {
-            // Non-ASCII-Pfad (Umlaute ä/ö/ü/ß): einmalige Normalisierung auf den Stack.
-            // Da n <= 128 und ä/ö/ü/ß je 2 UTF-8-Bytes -> 2 ASCII-Bytes sind, gilt norm_len <= 128.
+            // Umlaute und ß: einmal auf den Stack normalisieren (n <= 128, also norm_len <= 128).
             let Some(map) = NormMap::build(token) else {
                 return (vec![token], false);
             };
-            let norm_bytes = map.bytes();
-            let norm_len = map.len;
-
-            for i_orig in 0..n {
-                let i_norm = at(&map.orig_to_norm, i_orig, INVALID_ORIG_OFFSET);
-                if i_norm == INVALID_ORIG_OFFSET {
-                    continue;
-                }
-                let Some(current_node) = dp.get(i_orig).copied().flatten() else {
-                    continue;
-                };
-                if current_node.segment_count >= MAX_DEPTH {
-                    hit_depth_limit = true;
-                    continue;
-                }
-
-                let i_norm = usize::from(i_norm);
-                let mut trie_node = self.trie.root();
-                let tail = norm_bytes.get(i_norm..).unwrap_or_default();
-                for (offset, &b) in tail.iter().enumerate() {
-                    trie_node = match self.trie.step(trie_node, b) {
-                        Some(next) => next,
-                        None => break,
-                    };
-                    let seg_norm_len = offset + 1;
-                    if seg_norm_len < 2 || !self.trie.is_terminal(trie_node) {
-                        continue;
-                    }
-                    let end_norm = i_norm + seg_norm_len;
-                    let end_orig = at(&map.norm_to_orig, end_norm, INVALID_ORIG_OFFSET);
-                    if end_orig == INVALID_ORIG_OFFSET {
-                        continue;
-                    }
-                    let j_orig = usize::from(end_orig);
-                    if j_orig >= i_orig + 2 {
-                        let sub_chars = map.chars_between(i_orig, j_orig);
-                        try_update_dp(&mut dp, i_orig, j_orig, current_node, sub_chars);
-                    }
-
-                    // Fugenelemente nur zwischen Komponenten (j_orig < n).
-                    if j_orig >= n {
-                        continue;
-                    }
-                    let rem = norm_bytes.get(end_norm..).unwrap_or_default();
-                    for &fuge in INTERFIXES {
-                        let fuge_end_norm = end_norm + fuge.len();
-                        if fuge_end_norm >= norm_len || !rem.starts_with(fuge) {
-                            continue;
-                        }
-                        let fuge_end_orig =
-                            at(&map.norm_to_orig, fuge_end_norm, INVALID_ORIG_OFFSET);
-                        if fuge_end_orig == INVALID_ORIG_OFFSET {
-                            continue;
-                        }
-                        let jf = usize::from(fuge_end_orig);
-                        if jf < n && jf >= i_orig + 2 {
-                            let sub_chars = map.chars_between(i_orig, jf);
-                            try_update_dp(&mut dp, i_orig, jf, current_node, sub_chars);
-                        }
-                    }
-                }
-            }
-        }
+            let lookup = |table: &[u16], idx| {
+                let found = at(table, idx, INVALID_ORIG_OFFSET);
+                (found != INVALID_ORIG_OFFSET).then_some(usize::from(found))
+            };
+            self.fill_dp(
+                &mut dp,
+                n,
+                map.bytes(),
+                |i| lookup(&map.orig_to_norm, i),
+                |end| lookup(&map.norm_to_orig, end),
+                |i, j| map.chars_between(i, j),
+            )
+        };
 
         // Backtrack optimal path if compound decomposition (>= 2 segments) was found
         if let Some(target_node) = dp.get(n).copied().flatten() {
@@ -280,6 +186,73 @@ impl GermanCompoundSplitter {
         }
 
         (vec![token], hit_depth_limit)
+    }
+
+    /// Füllt die DP-Tabelle über Original-Offsets `0..n`, während der Trie die normalisierten
+    /// Bytes `norm` liest. Die Abbildungen liefern `None` abseits von Zeichengrenzen. Generisch,
+    /// damit der ASCII-Fall ohne Tabellenzugriffe bleibt. Meldet, ob `MAX_DEPTH` griff.
+    fn fill_dp(
+        &self,
+        dp: &mut [Option<PathNode>],
+        n: usize,
+        norm: &[u8],
+        to_norm: impl Fn(usize) -> Option<usize>,
+        to_orig: impl Fn(usize) -> Option<usize>,
+        chars: impl Fn(usize, usize) -> usize,
+    ) -> bool {
+        let mut hit_depth_limit = false;
+        for i in 0..n {
+            let Some(i_norm) = to_norm(i) else {
+                continue;
+            };
+            let Some(current_node) = dp.get(i).copied().flatten() else {
+                continue;
+            };
+            if current_node.segment_count >= MAX_DEPTH {
+                hit_depth_limit = true;
+                continue;
+            }
+
+            let mut trie_node = self.trie.root();
+            let tail = norm.get(i_norm..).unwrap_or_default();
+            for (offset, &b) in tail.iter().enumerate() {
+                trie_node = match self.trie.step(trie_node, b) {
+                    Some(next) => next,
+                    None => break,
+                };
+                let seg_norm_len = offset + 1;
+                if seg_norm_len < 2 || !self.trie.is_terminal(trie_node) {
+                    continue;
+                }
+                let end_norm = i_norm + seg_norm_len;
+                let Some(j) = to_orig(end_norm) else {
+                    continue;
+                };
+                // Direkter Treffer (gültig als mittlere oder letzte Komponente).
+                if j >= i + 2 {
+                    try_update_dp(dp, i, j, current_node, chars(i, j));
+                }
+
+                // Fugenelemente nur zwischen Komponenten (j < n).
+                if j >= n {
+                    continue;
+                }
+                let rem = norm.get(end_norm..).unwrap_or_default();
+                for &fuge in INTERFIXES {
+                    let fuge_end = end_norm + fuge.len();
+                    if fuge_end >= norm.len() || !rem.starts_with(fuge) {
+                        continue;
+                    }
+                    let Some(jf) = to_orig(fuge_end) else {
+                        continue;
+                    };
+                    if jf < n && jf >= i + 2 {
+                        try_update_dp(dp, i, jf, current_node, chars(i, jf));
+                    }
+                }
+            }
+        }
+        hit_depth_limit
     }
 }
 

@@ -23,4 +23,5 @@ mod trie;
 mod tests;
 
 pub use compound_splitter::GermanCompoundSplitter;
+pub(crate) use stopwords::falten;
 pub use stopwords::normalize_umlauts;

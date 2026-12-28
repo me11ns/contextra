@@ -16,6 +16,8 @@ type Postings = Vec<(u32, u32)>;
 /// Form der Textsicht in `FrozenCollectionView` und im `CSG2`-Segment.
 pub type FrozenPostings = Vec<(String, Vec<(ChunkSlot, u32)>)>;
 
+type PostingMap = BTreeMap<Term, Postings>;
+
 /// Lesezeiger auf eine Posting-Liste.
 #[derive(Debug, Clone, Copy)]
 pub struct PostingCursor<'a> {
@@ -30,6 +32,49 @@ impl Iterator for PostingCursor<'_> {
         self.rest = rest;
         Some((ChunkSlot(slot), tf))
     }
+}
+
+fn cursor<'a>(map: &'a PostingMap, term: &Term) -> Option<PostingCursor<'a>> {
+    map.get(term).map(|list| PostingCursor { rest: list })
+}
+
+/// Kopie der Listen für die Slots, für die `keep` gilt; leere Terme entfallen.
+fn freeze_postings(map: &PostingMap, keep: &impl Fn(ChunkSlot) -> bool) -> FrozenPostings {
+    map.iter()
+        .filter_map(|(term, list)| {
+            let kept: Vec<(ChunkSlot, u32)> = list
+                .iter()
+                .map(|&(slot, tf)| (ChunkSlot(slot), tf))
+                .filter(|&(slot, _)| keep(slot))
+                .collect();
+            (!kept.is_empty()).then(|| (term.as_str().to_owned(), kept))
+        })
+        .collect()
+}
+
+/// Entfernt `slots` aus allen Listen; ein Term ohne Posting verschwindet mit (Löschpfad).
+/// Liefert die frei gewordenen Bytes nach der Schätzung von [`TextTail::approx_bytes`].
+fn remove_postings(map: &mut PostingMap, slots: &RoaringBitmap) -> usize {
+    let mut freed = 0usize;
+    map.retain(|term, list| {
+        let before = list.len();
+        list.retain(|&(slot, _)| !slots.contains(slot));
+        freed = freed.saturating_add((before - list.len()) * size_of::<(u32, u32)>());
+        if list.is_empty() {
+            freed = freed.saturating_add(size_of::<(Term, Postings)>() + term.as_str().len());
+            return false;
+        }
+        if list.capacity() > list.len().saturating_mul(2) {
+            list.shrink_to_fit();
+        }
+        true
+    });
+    freed
+}
+
+fn drop_doc(stats: &mut CorpusStats, len: u32) {
+    stats.n = stats.n.saturating_sub(1);
+    stats.total_len = stats.total_len.saturating_sub(u64::from(len));
 }
 
 /// Eine durchsuchbare Menge von Postings und Dokumentlängen.
@@ -78,7 +123,7 @@ struct DocEntry {
 #[derive(Debug)]
 pub struct TextTail {
     limits: TextTailLimits,
-    postings: BTreeMap<Term, Postings>,
+    postings: PostingMap,
     docs: Vec<Option<DocEntry>>,
     stats: CorpusStats,
     bytes: usize,
@@ -107,18 +152,9 @@ impl TextTail {
             let count = tf.entry(term).or_insert(0);
             *count = count.saturating_add(1);
         }
-        self.insert_counts(slot, analysis.doc_len, tf)
-    }
-
-    fn insert_counts(
-        &mut self,
-        slot: ChunkSlot,
-        len: u32,
-        tf: BTreeMap<&Term, u32>,
-    ) -> Result<InsertOutcome> {
         let entry = DocEntry {
-            len,
-            digest: digest(len, &tf),
+            len: analysis.doc_len,
+            digest: digest(analysis.doc_len, &tf),
         };
         let index = slot.0 as usize;
         if let Some(Some(old)) = self.docs.get(index) {
@@ -175,26 +211,11 @@ impl TextTail {
     /// Aufrufer sammeln tote Slots und entfernen sie gebündelt. Die Sichtbarkeit hängt nie
     /// davon ab (`allowed` filtert), es geht nur um den Speicherbedarf.
     pub fn remove(&mut self, slots: &RoaringBitmap) {
-        let mut freed = 0usize;
-        self.postings.retain(|term, list| {
-            let before = list.len();
-            list.retain(|&(slot, _)| !slots.contains(slot));
-            freed = freed.saturating_add((before - list.len()) * size_of::<(u32, u32)>());
-            if list.is_empty() {
-                freed = freed.saturating_add(size_of::<(Term, Postings)>() + term.as_str().len());
-                return false;
-            }
-            if list.capacity() > list.len().saturating_mul(2) {
-                list.shrink_to_fit();
-            }
-            true
-        });
+        let freed = remove_postings(&mut self.postings, slots);
         for slot in slots {
-            let Some(entry) = self.docs.get_mut(slot as usize).and_then(Option::take) else {
-                continue;
-            };
-            self.stats.n = self.stats.n.saturating_sub(1);
-            self.stats.total_len = self.stats.total_len.saturating_sub(u64::from(entry.len));
+            if let Some(entry) = self.docs.get_mut(slot as usize).and_then(Option::take) {
+                drop_doc(&mut self.stats, entry.len);
+            }
         }
         self.bytes = self.bytes.saturating_sub(freed);
     }
@@ -272,18 +293,7 @@ impl TextTail {
         &self,
         in_view: impl Fn(ChunkSlot) -> bool,
     ) -> (FrozenPostings, Vec<(ChunkSlot, u32)>) {
-        let postings = self
-            .postings
-            .iter()
-            .filter_map(|(term, list)| {
-                let list: Vec<(ChunkSlot, u32)> = list
-                    .iter()
-                    .map(|&(slot, tf)| (ChunkSlot(slot), tf))
-                    .filter(|&(slot, _)| in_view(slot))
-                    .collect();
-                (!list.is_empty()).then(|| (term.as_str().to_string(), list))
-            })
-            .collect();
+        let postings = freeze_postings(&self.postings, &in_view);
         let lengths = (0u32..)
             .zip(&self.docs)
             .filter_map(|(slot, doc)| doc.map(|d| (ChunkSlot(slot), d.len)))
@@ -308,9 +318,7 @@ fn digest(len: u32, tf: &BTreeMap<&Term, u32>) -> [u8; 16] {
 
 impl PostingSource for TextTail {
     fn postings(&self, term: &Term) -> Option<PostingCursor<'_>> {
-        self.postings
-            .get(term)
-            .map(|list| PostingCursor { rest: list })
+        cursor(&self.postings, term)
     }
 
     fn doc_len(&self, slot: ChunkSlot) -> Option<u32> {
@@ -328,7 +336,7 @@ pub type FrozenTextParts = (Vec<(String, Vec<(ChunkSlot, u32)>)>, Vec<(ChunkSlot
 /// Geprüfte, unveränderliche Listen aus einem dekodierten Store-Segment.
 #[derive(Debug)]
 pub struct SegmentPostings {
-    postings: BTreeMap<Term, Postings>,
+    postings: PostingMap,
     lengths: Vec<(u32, u32)>,
     stats: CorpusStats,
 }
@@ -388,18 +396,13 @@ impl SegmentPostings {
             return;
         }
         self.lengths.retain(|&(s, len)| {
-            if slots.contains(s) {
-                self.stats.n = self.stats.n.saturating_sub(1);
-                self.stats.total_len = self.stats.total_len.saturating_sub(u64::from(len));
-                false
-            } else {
-                true
+            let dead = slots.contains(s);
+            if dead {
+                drop_doc(&mut self.stats, len);
             }
+            !dead
         });
-        self.postings.retain(|_, list| {
-            list.retain(|&(s, _)| !slots.contains(s));
-            !list.is_empty()
-        });
+        remove_postings(&mut self.postings, slots);
     }
 
     /// Friert die Segmentdaten für `keep` ein (analog zu [`TextTail::freeze`]).
@@ -410,18 +413,7 @@ impl SegmentPostings {
             .filter(|&&(s, _)| keep(ChunkSlot(s)))
             .map(|&(s, l)| (ChunkSlot(s), l))
             .collect();
-        let postings = self
-            .postings
-            .iter()
-            .filter_map(|(term, list)| {
-                let kept: Vec<(ChunkSlot, u32)> = list
-                    .iter()
-                    .filter(|&&(s, _)| keep(ChunkSlot(s)))
-                    .map(|&(s, tf)| (ChunkSlot(s), tf))
-                    .collect();
-                (!kept.is_empty()).then(|| (term.as_str().to_owned(), kept))
-            })
-            .collect();
+        let postings = freeze_postings(&self.postings, &keep);
         (postings, doc_lengths)
     }
 }
@@ -432,9 +424,7 @@ fn strictly_ascending(list: &[(u32, u32)]) -> bool {
 
 impl PostingSource for SegmentPostings {
     fn postings(&self, term: &Term) -> Option<PostingCursor<'_>> {
-        self.postings
-            .get(term)
-            .map(|list| PostingCursor { rest: list })
+        cursor(&self.postings, term)
     }
 
     fn doc_len(&self, slot: ChunkSlot) -> Option<u32> {

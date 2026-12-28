@@ -62,7 +62,7 @@ Contextra ist als Workspace aus vielen Crates aufgebaut. Die Crates sind in Ring
 | **`contextra-sync`** | *Aufgelöst (`D-128`):* heute Modul `crates/contextra-store/src/sync.rs` (`parking_lot` / `cfg(contextra_loom)`). | Ring 1 (`store`) | Erledigt |
 | **`contextra-crypto`** | Verschlüsselung at rest: Schlüsselverwaltung, Frame-Verschlüsselung für das WAL. | Ring 0 | Ist |
 | **`contextra-vector`** | Vektorindex: Flat-Scan, HNSW, SQ8-Quantisierung, Vektorsegmente. | Ring 0 | Ist |
-| **`contextra-text`** | Volltextsuche mit BM25, WAND und deutschem Analyzer. | Ring 0 | Ist |
+| **`contextra-text`** | Volltextsuche mit BM25 und deutschem Analyzer. | Ring 0 | Ist |
 | **`contextra-graph`** | *Archiviert (`archive/graph-adapt-checkpoint-20261221`):* frühere Graph-Schicht (CSR, Personalized PageRank). Nicht mehr im Workspace. | Ring 0 | Archiviert |
 | **`contextra-rank`** | *Aufgelöst (`D-135`):* Fusion liegt in `crates/contextra-engine/src/search/fusion.rs`, `ProvenanceRecord` und `RRF_K` in `contextra-types`. | Ring 3 (`engine`) | Erledigt |
 | **`contextra-store`** | LSM-Speicherengine mit WAL, SSTables, Manifest, Löschkern und MVCC-Modul `txn/`. | Ring 1 | Ist |
@@ -226,7 +226,6 @@ Contextra unterscheidet strikt zwischen „nicht mehr sichtbar machen“ und „
 | **SQ8** (Skalare 8-Bit-Quantisierung) | Komprimiert jede Vektor-Dimension auf ein Byte. Die Suche arbeitet mit diesen Codes und korrigiert die besten Treffer mit den vollen f32-Werten nach (Rescoring). | `contextra-vector`, SPEC §8.3 | Ist |
 | **Rescoring** | Nachberechnung der Ergebnisse mit den genauen Werten, um Fehler der Komprimierung auszugleichen. | SPEC §8.3 | Ist |
 | **BM25** | Klassisches Relevanzmaß für Volltext, das Worthäufigkeit und Dokumentlänge berücksichtigt. | `crates/contextra-text` | Ist |
-| **WAND** | Verfahren, das beim Volltext nur Kandidaten prüft, die das Ergebnis überhaupt verändern können. | `crates/contextra-text` | Ist |
 | **Postings** | Zuordnung eines Wortes zu den Chunks, in denen es vorkommt. | SPEC §8.4 | Ist |
 | **Lexikon** | Liste aller Wörter eines Volltext-Segments. | SPEC §8.4 | Ist |
 | **Deutscher Analyzer** | Textverarbeitung mit Umlaut- und Schreibvarianten (etwa „Straße“ und „Strasse“) sowie Zerlegung langer Komposita. | `crates/contextra-text` | Ist |

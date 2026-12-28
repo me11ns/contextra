@@ -12,10 +12,6 @@ Textanalyse und BM25-Suche, synchron und ohne I/O. Persistenz und Sichtbarkeit l
 ## Features
 - `domain-vocabs` (Default): Fachvokabulare `legal_de` und `medical_de`.
 
-## Neuaufbau
-
-`TextTail::from_frozen` baut den RAM-Tail aus dekodierten Postings neu auf, ohne den Rohtext zu analysieren (`B-26`). Die Daten müssen zur aktuellen `ANALYZER_VERSION` passen.
-
 ## Beispiel
 
 ```rust
