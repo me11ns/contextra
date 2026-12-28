@@ -9,7 +9,7 @@
 use std::sync::Arc as StdArc;
 
 use contextra_engine::loom_cutover::{
-    acquire_consistent_snapshot_with, CollectionView, SnapshotPin, ViewSlotCell,
+    acquire_consistent_snapshot_with, CollectionView, CutoverView, SnapshotPin, ViewSlotCell,
     MAX_CUTOVER_RETRIES,
 };
 use contextra_types::{CatalogColId, ChunkSlot, CommitSeq, GenerationId, TenantId};
@@ -73,7 +73,7 @@ fn loom_single_cutover_zero_retries_and_no_empty_scope() {
             )
             .unwrap();
             assert_eq!(retries, 0, "1 Cutover darf keinen Retry auslösen");
-            assert!(snap.pin.commit_seq() >= snap.view.cutover_seq());
+            assert!(snap.pin.commit_seq() >= CutoverView::cutover_seq(snap.view.as_ref()));
             assert!(snap.view.vis.visible(ChunkSlot(0), snap.pin.commit_seq()));
             let used_previous = snap.used_previous();
             if used_previous {
@@ -141,7 +141,7 @@ fn loom_two_overlapping_cutovers_no_empty_scope() {
                 MAX_CUTOVER_RETRIES,
             )
             .unwrap();
-            assert!(snap.pin.commit_seq() >= snap.view.cutover_seq());
+            assert!(snap.pin.commit_seq() >= CutoverView::cutover_seq(snap.view.as_ref()));
             assert!(snap.view.vis.visible(ChunkSlot(0), snap.pin.commit_seq()));
         });
 

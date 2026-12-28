@@ -11,6 +11,9 @@ on:
       - "crates/contextra-store/src/erasure/**"
       - "crates/contextra-store/src/sync.rs"
       - "crates/contextra-store/src/loom_api.rs"
+      - "crates/contextra-store/src/pending_signal.rs"
+      - "crates/contextra-vector/src/publish.rs"
+      - "crates/contextra-vector/tests/loom_publish.rs"
       - "crates/contextra-store/tests/loom_*.rs"
       - "crates/contextra-store/Cargo.toml"
       - ".github/workflows/store-loom.yml"
@@ -41,3 +44,5 @@ jobs:
           LOOM_MAX_PREEMPTIONS: "3"
       - run: cargo test -p contextra-store --locked --release --test loom_gate
       - run: cargo test -p contextra-store --locked --release --test loom_budget
+      - run: cargo test -p contextra-store --locked --release --test loom_pending_signal
+      - run: cargo test -p contextra-vector --locked --release --test loom_publish

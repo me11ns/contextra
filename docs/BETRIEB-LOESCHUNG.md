@@ -71,7 +71,7 @@ Gelöscht wird nach Quelle oder Dokumentschlüssel. Welche Quellen eine Person b
 ### 4.4 System
 
 - **Swap, Core-Dumps, Ruhezustand:** abschalten oder verschlüsseln. Besonders geschützt sind nur Seiten des Schlüsseltresors (`crates/contextra-sys/src/vault.rs:4`), nicht Klartexte und Indizes im Prozessspeicher.
-- **Copy-on-Write (btrfs, ZFS u. a.):** Die Fassade öffnet solche Dateisysteme; die Ablehnung ist abgeschaltet (`crates/contextra-store/src/lsm/config.rs:128`, `recovery.rs:354`). Snapshots selbst verwalten oder ein anderes Dateisystem wählen.
+- **Copy-on-Write (btrfs, ZFS, APFS, ReFS):** Ohne Profil oder mit `Standard` öffnet die Fassade solche Dateisysteme. Die Profile `Micro`, `Edge` und `Regulated` lehnen sie mit `UnsupportedFilesystem` ab (`D-201`), also auch das Standard-Dateisystem von macOS (APFS): dort ein HFS+-Volume verwenden. Snapshots selbst verwalten.
 - **Festplattenverschlüsselung (FDE)** für Daten-, Swap- und Sicherungsträger. Sie schützt gegen Verlust des Geräts, entfernt aber nichts.
 - **Hardlinks:** keine Hardlink-Sicherungen (etwa `cp -al`) des `data_dir`. Entfernt wird nur der eigene Name; das steht als Ausnahme im Beleg (`crates/contextra-store/src/erasure/mod.rs:1479-1484`). `erase`, `delete`, `purge`, `erase --resume` und `verify-erased` enden dann mit `7` (`D-230`); `verify-erased` bleibt für diese Quelle bei `7`.
 

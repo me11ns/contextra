@@ -79,7 +79,10 @@ pub(crate) fn fresh_vfs(seed: u64) -> (CrashVfs, tempfile::TempDir) {
     let real = tempfile::tempdir().unwrap();
     let vfs = CrashVfs::new(CrashSeed(seed));
     vfs.create_dir_all(real.path()).unwrap();
-    vfs.sync_dir(Path::new("/")).unwrap();
+    // Wurzel des echten Pfads: Unter Windows liegt `C:\\…` nicht unter `/`, sonst verlöre der
+    // Crash auch das Datenverzeichnis selbst.
+    vfs.sync_dir(real.path().ancestors().last().unwrap())
+        .unwrap();
     (vfs, real)
 }
 

@@ -98,6 +98,14 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
+      # APFS ist Copy-on-Write; die strengen Profile verweigern es (D-201). Die Tests laufen
+      # deshalb auf einem HFS+-Abbild, das der Store als lokales Dateisystem führt.
+      - name: Testverzeichnis auf HFS+ (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil create -size 16g -type SPARSE -fs HFS+J -volname citmp "$RUNNER_TEMP/citmp"
+          hdiutil attach "$RUNNER_TEMP/citmp.sparseimage"
+          echo "TMPDIR=/Volumes/citmp" >> "$GITHUB_ENV"
       - name: Run workspace tests (incl. tests/arch)
         run: cargo test --workspace --locked --no-fail-fast ${{ matrix.os != 'ubuntu-latest' && '--exclude contextra-bench --exclude storebench' || '' }}
       # Das fault-Ziel hat required-features und läuft im Workspace-Lauf nicht mit.
@@ -128,6 +136,14 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
+      # APFS ist Copy-on-Write; die strengen Profile verweigern es (D-201). Die Tests laufen
+      # deshalb auf einem HFS+-Abbild, das der Store als lokales Dateisystem führt.
+      - name: Testverzeichnis auf HFS+ (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil create -size 16g -type SPARSE -fs HFS+J -volname citmp "$RUNNER_TEMP/citmp"
+          hdiutil attach "$RUNNER_TEMP/citmp.sparseimage"
+          echo "TMPDIR=/Volumes/citmp" >> "$GITHUB_ENV"
       - name: Run erasure & verification tests
         run: |
           cargo test -p contextra-engine --locked --test erase --test erase_residue
@@ -170,6 +186,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: p6_full_${{ matrix.variant }} ausfuehren
         shell: bash
+        # Optimiert, Debug-Assertions und Überlaufprüfungen bleiben an: aead riss unoptimiert
+        # die Zeitschranke.
+        env:
+          CARGO_PROFILE_TEST_OPT_LEVEL: "2"
         run: |
           set -euo pipefail
           cargo test -p contextra-store --locked --test core -- --ignored --exact \
@@ -253,14 +273,23 @@ jobs:
         run: |
           cargo test -p contextra-store --locked --release --test loom_sync_facade
           cargo test -p contextra-store --locked --release --test loom_txn
+          cargo test -p contextra-store --locked --release --test loom_budget
+          cargo test -p contextra-store --locked --release --test loom_pending_signal
       - name: Loom (contextra-store)
         env:
           RUSTFLAGS: --cfg contextra_loom
         run: cargo test -p contextra-store --locked --release --test loom_gate
+      - name: Loom (contextra-vector)
+        env:
+          RUSTFLAGS: --cfg contextra_loom
+        run: cargo test -p contextra-vector --locked --release --test loom_publish
       - name: Install nightly + Miri
         run: |
           rustup toolchain install nightly --component miri
+      # Ohne Isolation: Tests in contextra-sys legen echte Dateien an.
       - name: Miri (contextra-sys)
+        env:
+          MIRIFLAGS: -Zmiri-disable-isolation
         run: cargo +nightly miri test -p contextra-sys --locked
       # Skalarpfad und Randlängen (SPEC R-2, I-SIMD-4). Miri meldet keine SIMD-Features, der
       # Dispatch wählt daher Skalar; die Intrinsics stehen unter dem SAFETY-Gate in tests/arch.

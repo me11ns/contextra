@@ -126,7 +126,9 @@ mode_loom() {
         --locked --release --test loom_cutover_snapshot --test loom_vis_table -q || return 1
     run_step loom-gate env RUSTFLAGS="--cfg contextra_loom" cargo test -p contextra-store \
         --locked --release --test loom_gate --test loom_budget --test loom_sync_facade \
-        --test loom_txn -q || return 1
+        --test loom_txn --test loom_pending_signal -q || return 1
+    run_step loom-vector env RUSTFLAGS="--cfg contextra_loom" cargo test -p contextra-vector \
+        --locked --release --test loom_publish -q || return 1
 }
 
 mode_e2e() {

@@ -25,6 +25,10 @@ db.close().await
 # }
 ```
 
+## Dateisystem
+
+Die Profile `Micro`, `Edge` und `Regulated` öffnen keine Copy-on-Write-Dateisysteme (btrfs, ZFS, ReFS und APFS, also auch den macOS-Standard), siehe [Betrieb und Löschung](../../docs/BETRIEB-LOESCHUNG.md).
+
 ## Features
 
 - `http-embeddings` *(Standard)*: HTTP-Embedding-Provider über `contextra-infer-http`.
