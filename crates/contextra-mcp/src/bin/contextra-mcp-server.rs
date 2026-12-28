@@ -473,14 +473,17 @@ mod tests {
     #[test]
     fn resolve_data_dir_nutzt_arg_vor_env_vor_standard() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let e = env_map(&[("CONTEXTRA_DATA_DIR", "/env/ctx"), ("HOME", "/home/alice")]);
+        // Echte absolute Pfade: Unter Windows ergänzt die Auflösung sonst das Laufwerk.
+        let arg = tmp.path().join("arg");
+        let env_dir = tmp.path().join("env");
+        let env_text = env_dir.to_str().expect("utf-8");
+        let e = env_map(&[("CONTEXTRA_DATA_DIR", env_text), ("HOME", "/home/alice")]);
 
-        let from_arg =
-            resolve_data_dir(Some(PathBuf::from("/arg/ctx")), &e, tmp.path()).expect("arg");
-        assert_eq!(from_arg, PathBuf::from("/arg/ctx"));
+        let from_arg = resolve_data_dir(Some(arg.clone()), &e, tmp.path()).expect("arg");
+        assert_eq!(from_arg, arg);
 
         let from_env = resolve_data_dir(None, &e, tmp.path()).expect("env");
-        assert_eq!(from_env, PathBuf::from("/env/ctx"));
+        assert_eq!(from_env, env_dir);
 
         let empty_env = env_map(&[("CONTEXTRA_DATA_DIR", ""), ("HOME", "/home/alice")]);
         let from_default = resolve_data_dir(None, &empty_env, tmp.path()).expect("default");
