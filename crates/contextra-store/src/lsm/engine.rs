@@ -397,6 +397,12 @@ impl LsmStorage {
         self.pipeline.resolve_time_at(unix_ms)
     }
 
+    /// Sequenz eines Lesers aus der Zeit vor dem Gate des Löschauftrags `id`, der das Siegel
+    /// noch aufhält. `None`, wenn keiner läuft oder der Auftrag unbekannt ist.
+    pub async fn erasure_pending_reader(&self, id: contextra_types::ErasureId) -> Option<u64> {
+        self.erasure.pending_reader(id).await
+    }
+
     /// Atomarer Snapshot-Pin unter `active.lock()` (`I-4`, Loom **L1**).
     pub fn pin_current(&self) -> SnapshotGuard {
         self.pipeline.pin_current()

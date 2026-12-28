@@ -18,10 +18,14 @@ mod support;
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
-use contextra_engine::{EraseStage, EraseTarget, ExpectedVersion, SearchQuery};
+use contextra_engine::{EngineConfig, EraseStage, EraseTarget, ExpectedVersion, SearchQuery};
 use contextra_ports::StorageEngine;
 use contextra_store::csg2::{decode_csg2_text, decode_csg2_vector, Csg2Kind};
+use contextra_store::LsmConfig;
 use contextra_types::{AwaitLevel, TenantId};
 use support::*;
 
@@ -387,11 +391,35 @@ async fn wp5a_canary_zero_hits_after_restart() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wp5b_parallel_delete_and_search_never_returns_erased_after_gated() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-
     let dir = tempfile::tempdir().unwrap();
-    let (engine, col) = open_with(disk_cfg(dir.path())).await;
+    parallel_delete_and_search(disk_cfg(dir.path())).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wp5b_verschluesselt_parallel_delete_and_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let passphrase = contextra_crypto::SecretString::new("wp5b-passphrase".to_string());
+    parallel_delete_and_search(EngineConfig::new(LsmConfig {
+        path: dir.path().to_path_buf(),
+        encryption_passphrase: Some(Arc::new(passphrase)),
+        ..LsmConfig::default()
+    }))
+    .await;
+}
+
+/// Wartet, bis alle Leser `reached` erfüllen; ohne das bliebe der Test ein Glücksspiel.
+async fn until_all_readers(counters: &[AtomicUsize]) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while counters.iter().any(|c| c.load(Ordering::Acquire) == 0) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("ein Leser sucht nicht");
+}
+
+async fn parallel_delete_and_search(cfg: EngineConfig) {
+    let (engine, col) = open_with(cfg).await;
     let target_tag = format!("wp5b-parallel-{CANARY_UUID}");
     col.insert(write("doc-del", &target_tag, 3, ExpectedVersion::Absent))
         .await
@@ -409,19 +437,38 @@ async fn wp5b_parallel_delete_and_search_never_returns_erased_after_gated() {
     let stop = Arc::new(AtomicBool::new(false));
     let col = Arc::new(col);
 
+    // Positivkontrolle je Leser: vorher gefunden, nachher tatsächlich weitergesucht.
+    let counters = || Arc::new([0; 4].map(|_| AtomicUsize::new(0)));
+    let found_before = counters();
+    let searched_after_gated = counters();
+    let searched_after_purged = counters();
+    let purged_done = Arc::new(AtomicBool::new(false));
+
     let mut handles = Vec::new();
-    for _ in 0..4 {
+    for reader in 0..4 {
+        let found_before = Arc::clone(&found_before);
+        let searched_after_gated = Arc::clone(&searched_after_gated);
+        let searched_after_purged = Arc::clone(&searched_after_purged);
+        let purged_done = Arc::clone(&purged_done);
         let col = Arc::clone(&col);
         let gated_done = Arc::clone(&gated_done);
         let stop = Arc::clone(&stop);
         handles.push(tokio::spawn(async move {
             while !stop.load(Ordering::Acquire) {
                 let was_gated = gated_done.load(Ordering::Acquire);
+                let was_purged = purged_done.load(Ordering::Acquire);
                 let mut q = SearchQuery::new(TenantId::SYSTEM, 10);
                 q.text = Some(CANARY_UUID.to_string());
                 q.vector = Some(vec![1.0, 0.0]);
                 let resp = col.search(q).await.unwrap();
+                if !was_gated && resp.hits.iter().any(|h| h.doc_key == key("doc-del")) {
+                    found_before[reader].fetch_add(1, Ordering::Release);
+                }
+                if was_purged {
+                    searched_after_purged[reader].fetch_add(1, Ordering::Release);
+                }
                 if was_gated {
+                    searched_after_gated[reader].fetch_add(1, Ordering::Release);
                     for hit in &resp.hits {
                         assert_ne!(
                             hit.doc_key,
@@ -435,7 +482,7 @@ async fn wp5b_parallel_delete_and_search_never_returns_erased_after_gated() {
         }));
     }
 
-    tokio::task::yield_now().await;
+    until_all_readers(&*found_before).await;
     let gated = col
         .erase(
             EraseTarget::Document {
@@ -448,9 +495,7 @@ async fn wp5b_parallel_delete_and_search_never_returns_erased_after_gated() {
     assert_eq!(gated.stage, EraseStage::Gated);
     gated_done.store(true, Ordering::Release);
 
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-    }
+    until_all_readers(&*searched_after_gated).await;
 
     let purged = col
         .erase(
@@ -461,7 +506,9 @@ async fn wp5b_parallel_delete_and_search_never_returns_erased_after_gated() {
         )
         .await
         .unwrap();
-    assert_eq!(purged.stage, EraseStage::Purged);
+    assert_eq!(purged.stage, EraseStage::Purged, "{purged:?}");
+    purged_done.store(true, Ordering::Release);
+    until_all_readers(&*searched_after_purged).await;
 
     stop.store(true, Ordering::Release);
     for h in handles {

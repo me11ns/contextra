@@ -160,6 +160,9 @@ pub(crate) struct Job {
     pub policy: ErasurePolicy,
     pub expected_layers: Vec<WitnessLayer>,
     pub gated_seq: Option<Seq>,
+    /// Nur im Speicher: Spätere Leser prüfen das Gate live (`INV-DELETE-2`). Nach einem
+    /// Neustart steht es vor dem ersten Leser, deshalb genügt dort `0`.
+    pub reader_mark: u64,
     pub layer_cursor: BTreeMap<(u8, String), LayerProgress>,
     pub layer_attempts: BTreeMap<(u8, String), u32>,
     pub layer_remaining: BTreeMap<(u8, String), u64>,
@@ -200,6 +203,7 @@ impl Job {
             policy,
             expected_layers,
             gated_seq: None,
+            reader_mark: 0,
             layer_cursor: BTreeMap::new(),
             layer_attempts: BTreeMap::new(),
             layer_remaining: BTreeMap::new(),
@@ -222,6 +226,12 @@ impl Job {
             sealed_flag: Arc::new(AtomicBool::new(false)),
             raw_records,
         }
+    }
+
+    /// Sequenz eines Lesers aus der Zeit vor dem Gate, der noch läuft. Nur er verzögert
+    /// Siegel und Abschluss; neue Leser dürfen die Löschung nicht aushungern.
+    fn reader_blocker(&self, readers: &crate::txn::SnapshotRegistry) -> Option<u64> {
+        readers.min_older_than(self.reader_mark, self.gated_seq?.0)
     }
 
     pub(crate) fn transition_to(&mut self, next: ErasureState) -> Result<(), ErasureError> {
@@ -957,6 +967,17 @@ impl StoreErasureKernel {
         &self.hold_coord
     }
 
+    /// Wie [`Job::reader_blocker`], für den Auftrag `id`.
+    pub(crate) async fn pending_reader(&self, id: ErasureId) -> Option<u64> {
+        // Ohne angehängte Abhängigkeiten gibt es noch keine Leser.
+        let deps = self.deps.get()?;
+        crate::locking::lock_order::operation(async move {
+            let ks = self.state.lock().await;
+            ks.jobs.get(&id)?.reader_blocker(&deps.snapshot_registry)
+        })
+        .await
+    }
+
     /// Prüft synchron über `open_views_cache`, ob für dieses Dokument bereits ein aktiver
     /// Löschauftrag im Gate oder im Purge läuft (verhindert späte Holds nach `publish_gate`).
     pub(crate) fn has_active_erasure_for_doc(&self, tenant: u32, col: u32, doc_key: &[u8]) -> bool {
@@ -1252,12 +1273,13 @@ impl StoreErasureKernel {
         }
         let mut has_overlapping_snapshot = false;
         if let Some(gs) = input.gated_seq {
-            if let Some(min_snap) = deps.snapshot_registry.min_read_snapshot() {
-                if min_snap <= gs.0 {
-                    has_overlapping_snapshot = true;
-                    eval.exceptions
-                        .push(ErasureException::OverlappingSnapshotPinned { min_seq: min_snap });
-                }
+            if let Some(min_seq) = deps
+                .snapshot_registry
+                .min_older_than(input.reader_mark, gs.0)
+            {
+                has_overlapping_snapshot = true;
+                eval.exceptions
+                    .push(ErasureException::OverlappingSnapshotPinned { min_seq });
             }
         }
         Ok((eval, hardlinked, has_overlapping_snapshot))
@@ -1486,15 +1508,9 @@ fn prepare_complete_record(
     {
         return Err(ErasureError::InvalidTransition);
     }
-    // 3. Snapshot-Freigabe: Solange ein überlappender Snapshot offen ist
-    //    (`min_read_snapshot <= gated_seq`), darf der Auftrag weder versiegelt noch
-    //    abgeschlossen werden (`D-224`).
-    if let Some(gs) = job.gated_seq {
-        if let Some(min_snap) = deps.snapshot_registry.min_read_snapshot() {
-            if min_snap <= gs.0 {
-                return Err(ErasureError::InvalidTransition);
-            }
-        }
+    // 3. Snapshot-Freigabe: dieselbe Bedingung wie beim Siegel (`D-224`).
+    if job.reader_blocker(&deps.snapshot_registry).is_some() {
+        return Err(ErasureError::InvalidTransition);
     }
 
     let gated_seq = job.gated_seq.map_or(0, |s| s.0);
@@ -1920,7 +1936,7 @@ impl ErasureKernel for StoreErasureKernel {
             }
 
             // Protokoll §6.2 Schritt 4..10: aktueller visible_seq als Cut-Seq + Gate-Snapshot (Rang 960)
-            let (gated_seq, epoch, target_kind, docs) = {
+            let (gated_seq, epoch, reader_mark, target_kind, docs) = {
                 let seq_val = deps.pipeline.visible_seq_u64();
                 let job_ref = ks.jobs.get(&id).ok_or(ErasureError::NotFound)?;
                 let mut jg = job_ref.to_job_gate();
@@ -1933,6 +1949,7 @@ impl ErasureKernel for StoreErasureKernel {
                 (
                     seq_val,
                     ep,
+                    deps.snapshot_registry.registration_mark(),
                     job_ref.plan.target_kind,
                     job_ref.plan.docs.clone(),
                 )
@@ -1955,6 +1972,7 @@ impl ErasureKernel for StoreErasureKernel {
 
             if let Some(job_mut) = ks.jobs.get_mut(&id) {
                 job_mut.gated_seq = Some(Seq(gated_seq));
+                job_mut.reader_mark = reader_mark;
                 job_mut.gated_at = Some(now);
                 job_mut.transition_to(ErasureState::Gated)?;
                 job_mut.guarantee_reached = Guarantee {
@@ -3117,10 +3135,10 @@ mod unfinished_tests {
         let (req, plan) = auftrag();
         let id = req.id;
         kernel.accept(&req, &plan).await.unwrap();
+        // Ein Leser von vor dem Gate.
+        let guard = storage.pin_current();
         let gate = kernel.publish_gate(id).await.unwrap();
         kernel.begin_purge(id).await.unwrap();
-
-        let guard = snap_registry.register(gate.gated_seq.0);
 
         let ctx = RequestContext::new(TenantId::SYSTEM, TxId(1));
         let mut witnesses = Vec::new();
@@ -3150,10 +3168,14 @@ mod unfinished_tests {
         assert_eq!(kernel.status(id).unwrap().state, ErasureState::Verifying);
 
         // Gegenprobe: Nach Freigabe des Snapshots siegelt derselbe Zeugenstand mit purged=true.
+        // Ein Leser von nach dem Gate steht auf derselben Sequenz. Er sieht das Gate und darf
+        // weder Siegel noch Abschluss aufhalten, sonst hungern neue Leser die Löschung aus.
+        let _late = snap_registry.register(gate.gated_seq.0);
         drop(guard);
         let receipt_unpinned = kernel.seal(id, &witnesses).await.unwrap();
         assert!(receipt_unpinned.guarantee.purged);
         assert_eq!(kernel.status(id).unwrap().state, ErasureState::Sealed);
+        kernel.complete(id).await.unwrap();
 
         drop(kernel);
         storage.close().await.unwrap();

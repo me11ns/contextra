@@ -867,6 +867,12 @@ impl CollectionHandle {
                         // Zwischen Plan und Löschung schon verschwunden.
                         Err(ContextraError::NotFound(_)) => {}
                         Err(e) => return Err(e),
+                        // Die Wurzel darf nicht vor einer offenen Ableitung `Purged` melden.
+                        Ok(o) if kernel::reader_pinned(&o.exceptions) => {
+                            return Err(kernel::unfinished(
+                                "Ableitung wartet auf laufende Leser".into(),
+                            ));
+                        }
                         Ok(_) => derived_items.push(item),
                     }
                 }
@@ -1285,6 +1291,9 @@ impl CollectionHandle {
                 if let Some(Ok(outcome)) = items.get_mut(index).map(|i| &mut i.outcome) {
                     outcome.exceptions.clone_from(&exceptions);
                     outcome.crypto_erased = crypto_erased;
+                    if kernel::reader_pinned(&exceptions) {
+                        outcome.stage = EraseStage::Purging;
+                    }
                 }
             }
         }
@@ -1814,7 +1823,12 @@ impl CollectionHandle {
         }
         // Kein `Purged`, solange ein angenommener Auftrag dieser Collection offen ist, etwa nach
         // `erase(…, CryptoErased)`: dessen Schlüssel findet der Scan oben nicht mehr (`B-734`).
-        {
+        if kernel::reader_pinned(&outcome.exceptions) {
+            // Ein erneutes Treiben würde nur auf denselben Leser warten.
+            if outcome.stage == EraseStage::Purged {
+                outcome.stage = EraseStage::Purging;
+            }
+        } else {
             let _run = self.erasure.run.lock().await;
             let own = self.open_job_manifest_keys();
             if !own.is_empty() {
@@ -2299,7 +2313,24 @@ impl CollectionHandle {
                     });
                 }
             } else {
-                let more = kernel::drive_job(&self.storage, id, &self.erasure).await?;
+                let more = match kernel::drive_job(&self.storage, id, &self.erasure).await {
+                    Ok(more) => more,
+                    Err(e) => {
+                        // Die Wiederaufnahme zählt Fehler als Rückstand; nur der Aufrufer
+                        // einer Löschung bekommt ein Ergebnis mit Ausnahme.
+                        let pinned = if resumed {
+                            None
+                        } else {
+                            kernel::blocked_by_reader(&self.storage, id, &e).await
+                        };
+                        let Some(pinned) = pinned else { return Err(e) };
+                        // Vor Beleg und Aufräumen: Der Auftrag steht offen im Journal,
+                        // weitere Teile holt die Wiederaufnahme aus den Absichten.
+                        union_exceptions(&mut exceptions, &pinned);
+                        self.erasure.wake.notify_one();
+                        return Ok((exceptions, false));
+                    }
+                };
                 union_exceptions(&mut exceptions, &more);
                 if is_last && self.storage.supports_crypto_erased() {
                     crypto_erased = self

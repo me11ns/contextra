@@ -24,6 +24,7 @@ pub(crate) struct SealInput {
     pub(crate) expected_layers: Vec<WitnessLayer>,
     pub(crate) unprovenanced: u64,
     pub(crate) gated_seq: Option<Seq>,
+    pub(crate) reader_mark: u64,
     pub(crate) keys_destroyed: bool,
     pub(crate) holds: u32,
     pub(crate) attempt: u32,
@@ -38,6 +39,7 @@ impl SealInput {
             expected_layers: job.expected_layers.clone(),
             unprovenanced: job.plan.unprovenanced,
             gated_seq: job.gated_seq,
+            reader_mark: job.reader_mark,
             keys_destroyed: job.keys_destroyed,
             holds: job.holds,
             attempt: job.attempt,
@@ -170,7 +172,7 @@ pub(crate) fn evaluate_witnesses(
 /// Berechnet die erreichte [`Guarantee`] samt Journal-Bitmaske.
 ///
 /// - `D-222` Nr. 12: Ein aktiver Legal Hold verhindert `purged = true`.
-/// - Ein überlappender Snapshot (`OverlappingSnapshotPinned`) verhindert `purged = true`.
+/// - Ein Leser von vor dem Gate (`OverlappingSnapshotPinned`) verhindert `purged = true`.
 /// - Altstores ohne `INCOMPAT_SEALED_SINCE_GENESIS` melden niemals `crypto_erased = true`.
 pub(crate) fn compute_guarantee(
     gated: bool,

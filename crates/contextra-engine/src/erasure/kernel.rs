@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use contextra_crypto::InstallKey;
@@ -30,6 +31,9 @@ use super::EraseOptions;
 const PURGE_UNITS_PER_TICK: usize = 64;
 /// Maximale Wiederholungsdurchläufe für `Purged`, bevor `OutcomeUnknown` gemeldet wird (WP2).
 const MAX_PURGE_PASSES: usize = 8;
+/// So lange wartet das Siegel auf Leser von vor dem Gate. Suchen enden weit früher; wer länger
+/// liest, steht als Ausnahme im Ergebnis, und der Auftrag läuft später weiter.
+const READER_DRAIN_LIMIT: Duration = Duration::from_secs(2);
 
 /// Bricht an der nächsten Tick-Grenze ab, sobald die Engine schließt. Der Auftrag bleibt offen
 /// und läuft nach dem Öffnen weiter.
@@ -149,8 +153,64 @@ pub(crate) fn split_patterns(patterns: Vec<KeyPattern>) -> Vec<Vec<KeyPattern>> 
     jobs
 }
 
+/// `true`: Ein Leser von vor dem Gate hält das Siegel auf, der Auftrag ist noch offen.
+pub(crate) fn reader_pinned(exceptions: &[ErasureException]) -> bool {
+    exceptions
+        .iter()
+        .any(|e| matches!(e, ErasureException::OverlappingSnapshotPinned { .. }))
+}
+
+/// Die Ausnahmen, wenn nach dem Fehler `error` allein noch laufende Leser zwischen Auftrag `id`
+/// und Siegel stehen. Jeder andere Grund bleibt ein Fehler.
+pub(crate) async fn blocked_by_reader(
+    storage: &LsmStorage,
+    id: ErasureId,
+    error: &ContextraError,
+) -> Option<Vec<ErasureException>> {
+    if !matches!(error, ContextraError::DurabilityOutcomeUnknown { .. }) {
+        return None;
+    }
+    storage.erasure_pending_reader(id).await?;
+    let status = storage.erasure_kernel().status(id)?;
+    let only_reader = status.exceptions.iter().all(|e| {
+        matches!(
+            e,
+            ErasureException::OverlappingSnapshotPinned { .. }
+                | ErasureException::OutOfScopeExternalCopies
+                | ErasureException::Unprovenanced { .. }
+                | ErasureException::ExternalHardlink { .. }
+        )
+    });
+    (status.state == ErasureState::Verifying && only_reader && reader_pinned(&status.exceptions))
+        .then_some(status.exceptions)
+}
+
+/// Warum das Siegel fehlt: Eine Restzahl allein erklärt es nicht.
+fn seal_reason(exceptions: &[ErasureException], rest: u64) -> String {
+    let mut reasons: Vec<String> = exceptions
+        .iter()
+        .filter_map(|e| match e {
+            ErasureException::OverlappingSnapshotPinned { min_seq } => {
+                Some(format!("Leser ab Sequenz {min_seq} noch aktiv"))
+            }
+            ErasureException::LegalHold { .. } => Some("Legal Hold aktiv".to_string()),
+            ErasureException::NotMeasured { layer } => {
+                Some(format!("Schicht {layer} nicht gemessen"))
+            }
+            ErasureException::FeatureDisabled { layer } => {
+                Some(format!("Schicht {layer} abgeschaltet"))
+            }
+            _ => None,
+        })
+        .collect();
+    if rest > 0 || reasons.is_empty() {
+        reasons.push(format!("{rest} Reste nach {MAX_PURGE_PASSES} Durchläufen"));
+    }
+    reasons.join(", ")
+}
+
 /// Bereinigung angehalten, der Auftrag bleibt dauerhaft offen und läuft von selbst weiter.
-fn unfinished(reason: String) -> ContextraError {
+pub(crate) fn unfinished(reason: String) -> ContextraError {
     ContextraError::DurabilityOutcomeUnknown {
         reason: format!(
             "Physische Löschung (Purged) noch nicht abgeschlossen: {reason}; der Auftrag bleibt offen und wird automatisch fortgesetzt"
@@ -380,14 +440,28 @@ async fn purge_and_seal(
         return Err(unfinished(format!("Nachweis nicht lesbar ({e})")));
     }
 
+    drain_readers(storage, id, driver).await;
     let seal = kernel.seal(id, &witnesses).await.map_err(open_job_error)?;
     if !seal.guarantee.purged {
         let rest: u64 = witnesses.iter().map(|w| w.remaining()).sum();
-        return Err(unfinished(format!(
-            "{rest} Reste nach {MAX_PURGE_PASSES} Durchläufen"
-        )));
+        return Err(unfinished(seal_reason(&seal.exceptions, rest)));
     }
     Ok(())
+}
+
+/// Lässt die Leser von vor dem Gate auslaufen. Ihre Menge wächst nicht mehr. Gezählt wird die
+/// Schlafzeit, damit eine stehende Test-Uhr das Warten nicht endlos macht.
+async fn drain_readers(storage: &LsmStorage, id: ErasureId, driver: &ErasureDriver) {
+    let mut waited = Duration::ZERO;
+    let mut step = Duration::from_millis(1);
+    while waited < READER_DRAIN_LIMIT && storage.erasure_pending_reader(id).await.is_some() {
+        tokio::select! {
+            () = driver.stopped() => return,
+            () = tokio::time::sleep(step) => {}
+        }
+        waited = waited.saturating_add(step);
+        step = step.saturating_mul(2).min(Duration::from_millis(50));
+    }
 }
 
 /// Mandant der Schlüssel eines Auftrags (jeder Auftrag betrifft genau einen).
@@ -438,6 +512,17 @@ mod tests {
             id(&foreign, 42),
             "die Kennung hängt am Installationsschlüssel"
         );
+    }
+
+    /// Die Meldung nennt den Grund; „0 Reste“ allein erklärt kein fehlendes Siegel.
+    #[test]
+    fn fehlendes_siegel_nennt_den_grund() {
+        let pinned = [
+            ErasureException::OutOfScopeExternalCopies,
+            ErasureException::OverlappingSnapshotPinned { min_seq: 7 },
+        ];
+        assert_eq!(seal_reason(&pinned, 0), "Leser ab Sequenz 7 noch aktiv");
+        assert_eq!(seal_reason(&[], 2), "2 Reste nach 8 Durchläufen");
     }
 
     /// Volle 256er-Blöcke werden Präfix-Regeln, Ränder bleiben exakt, und keine Regel trifft

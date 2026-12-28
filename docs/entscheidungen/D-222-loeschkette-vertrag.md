@@ -27,6 +27,7 @@
 11. **Schlüssel.** Reihenfolge: `Gated` dauerhaft → Schlüssel widerrufen (`KeysDestroying`, `D-215`) → Dateien bereinigen → Siegel → `Completed` → `DeletionProof` v4 → Beleg. Ein gescheiterter Widerruf hält den Auftrag in `KeysDestroying`. Schlüsselwiderruf allein ergibt nie `Purged`.
 12. **`LegalHold`.** Bis zur Umschlüsselung auf den `Hold-DEK` gibt es keine Schnittstelle, die einen Hold setzt. Ein Auftrag mit `holds > 0` erhält kein `Purged`-Siegel; er endet später in `Restricted`.
 13. **Freigabestand.** Nr. 1 bis 10 gelten für den heutigen Kern und sind sofort zu bauen. Nr. 11 und 12 folgen erst nach `B-307` und mit Single-Truth-8R (Go nach `B-1060`). Bis dahin bleibt `CryptoErased` überall `CapabilityUnsupported`.
+14. **Laufende Leser** (ergänzt 2026-12-28, `B-749a`). Siegel und `Completed` warten nur auf Leser, die vor dem Gate des Auftrags registriert wurden. Spätere Leser prüfen das Gate live (`INV-DELETE-2`) und halten nichts auf, sonst hungern ständig neue Leser die Löschung aus. Löst sich ein alter Leser binnen 2 s, folgt `Purged` ohne Ausnahme. Liest er länger, meldet der Löschaufruf `Purging` mit `OverlappingSnapshotPinned`, und der Auftrag bleibt offen; Wiederaufnahme und Ableitungskaskade melden stattdessen einen offenen Ausgang mit diesem Grund. `Purged` mit dieser Ausnahme gibt es nicht.
 
 ## Grenzen der Zusage
 

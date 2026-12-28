@@ -22,7 +22,8 @@ Die MCP-Löschwerkzeuge sind über `contextra mcp --allow-write --allow-erase` (
 - `basis=content_scan`: Siegel des Löschkerns und Stichprobe auf der Platte. `disk_check=sample_clean` heißt nur: Fenster von höchstens 64 Byte aus Anfang, Mitte und Ende wurden nicht gefunden (`crates/contextra/src/erase.rs:40-55`, `B-760`).
 - `basis=seal`: nur das Siegel. Das ist im verschlüsselten Store der Regelfall, ebenso nach einem Abbruch vor der Bytesuche (`D-226`).
 - `verify-erased --bytes <FOLGE>` (`scan_bytes`) ist eine reine Bytesuche und **kein** Löschnachweis.
-- `exceptions` nennt, was das Siegel nicht abdeckt, etwa gepinnte Lese-Snapshots oder Hardlinks. „unbekannt“ heißt nicht „keine“.
+- `exceptions` nennt, was das Siegel nicht abdeckt, etwa Hardlinks. „unbekannt“ heißt nicht „keine“.
+- `OverlappingSnapshotPinned` steht nie neben `Purged`: Ein Leser von vor der Sperre liest länger als 2 s. Die Stufe bleibt `Purging`, die Löschung läuft nach seinem Ende von selbst weiter (`D-222` Nr. 14).
 
 ## 2. Was sie nicht tut (Ist)
 

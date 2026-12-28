@@ -497,6 +497,23 @@ impl SnapshotRegistry {
         })
     }
 
+    /// Trennmarke zwischen bisherigen und späteren Registrierungen für
+    /// [`Self::min_older_than`]. Die `active`-Sperre ordnet sie gegen jedes Registrieren.
+    pub(crate) fn registration_mark(&self) -> u64 {
+        let _active = self.inner.active.lock();
+        self.inner.next_id.load(Ordering::Relaxed)
+    }
+
+    /// Kleinste Sequenz `<= up_to`, die eine vor `mark` entstandene Registrierung noch hält.
+    /// Diese Menge kann nur schrumpfen, ein Warten auf sie kann also nicht ausgehungert werden.
+    pub(crate) fn min_older_than(&self, mark: u64, up_to: u64) -> Option<u64> {
+        let active = self.inner.active.lock();
+        active
+            .range(..=up_to)
+            .find(|(_, metas)| metas.iter().any(|meta| meta.id.0 < mark))
+            .map(|(&seq, _)| seq)
+    }
+
     /// Berechnet `min(visible, active.min())` unter derselben `active`-Sperre wie
     /// [`Self::pin_current`] (`I-4`, `D-79`, Loom **L1**).
     pub fn gc_horizon(&self, visible: &AtomicU64) -> u64 {

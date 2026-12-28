@@ -291,7 +291,12 @@ impl CollectionHandle {
                     records.absorb(more);
                 }
             }
-            self.purge_documents(plan, options, false).await?;
+            let (exceptions, _) = self.purge_documents(plan, options, false).await?;
+            if crate::erasure::kernel::reader_pinned(&exceptions) {
+                return Err(crate::erasure::kernel::unfinished(
+                    "Ableitung wartet auf laufende Leser".into(),
+                ));
+            }
         }
         Ok(gone)
     }

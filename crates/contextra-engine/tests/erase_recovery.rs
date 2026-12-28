@@ -5,7 +5,12 @@
 //! `AP1` (`L-1` bis `L-3`): Die Tests `matrix_*` laufen über {Klartext, verschlüsselt} ×
 //! {selber Prozess, Neustart, Abbruch an jeder mutierenden I/O-Operation}; Kanarien und Scanner
 //! stehen in `support/loeschmatrix.rs`. `SIGKILL` prüft die E2E-Abnahme.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 #[path = "support/loeschmatrix.rs"]
 mod matrix;
@@ -14,7 +19,10 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use contextra_engine::{CollectionHandle, Engine, EraseStage, EraseTarget, ExpectedVersion};
+use contextra_engine::{
+    ChunkRelations, CollectionHandle, DerivedPolicy, Engine, EraseOptions, EraseStage, EraseTarget,
+    ExpectedVersion,
+};
 use contextra_testkit::crash_vfs::CrashPolicy;
 use contextra_types::{AwaitLevel, ChunkSlot, GenerationId};
 use support::*;
@@ -261,9 +269,88 @@ async fn l07_gepinnter_snapshot_steht_als_ausnahme_im_ergebnis() {
         )),
         "{out:?}"
     );
+    // Der Leser läuft noch: Die Ausnahme steht an einem offenen Auftrag, nicht an `Purged`.
+    assert_eq!(out.stage, EraseStage::Purging, "{out:?}");
+    assert!(!engine.storage().erasure_kernel().open_jobs().is_empty());
     drop(pin);
+    wait_no_open_jobs(&engine).await;
+    assert!(!holds_canary(dir.path()));
     drop(col);
     engine.close().await.unwrap();
+}
+
+/// Ein Leser von vor dem Gate, der sich wieder löst, verzögert `Purged` nur: kein Fehler,
+/// keine Ausnahme und kein Abschluss, solange er läuft.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn purged_wartet_auf_kurzen_leser_von_vor_dem_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, col) = open_with(disk_cfg(dir.path())).await;
+    col.insert(write("a", CANARY, 1, ExpectedVersion::Absent))
+        .await
+        .unwrap();
+    let pin = engine.storage().pin_current();
+    // Eigener Block: Die Zukunft leiht `col` und muss vor dessen Ende fallen.
+    let out = {
+        let mut erasing = std::pin::pin!(col.erase(
+            EraseTarget::Document { doc_key: key("a") },
+            AwaitLevel::Purged,
+        ));
+        tokio::select! {
+            out = &mut erasing => panic!("Abschluss trotz laufendem Leser: {out:?}"),
+            () = tokio::time::sleep(Duration::from_millis(200)) => {}
+        }
+        drop(pin);
+        erasing.await.unwrap()
+    };
+    assert_eq!(out.stage, EraseStage::Purged);
+    assert!(
+        !out.exceptions.iter().any(|e| matches!(
+            e,
+            contextra_types::ErasureException::OverlappingSnapshotPinned { .. }
+        )),
+        "{out:?}"
+    );
+    drop(col);
+    engine.close().await.unwrap();
+}
+
+/// Die Wurzel meldet nie `Purged`, solange ihre Ableitung noch auf einen Leser wartet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn offene_ableitung_haelt_die_wurzel_zurueck() {
+    for derived in [DerivedPolicy::Cascade, DerivedPolicy::Keep] {
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, col) = open_with(disk_cfg(dir.path())).await;
+        col.insert(write("a", CANARY, 1, ExpectedVersion::Absent))
+            .await
+            .unwrap();
+        let mut excerpt = write("auszug", "nebentext", 1, ExpectedVersion::Absent);
+        ChunkRelations::default()
+            .with_source(&key("a"))
+            .attach(&mut excerpt.chunks[0])
+            .unwrap();
+        col.insert(excerpt).await.unwrap();
+        let options = EraseOptions {
+            derived,
+            ..EraseOptions::default()
+        };
+        let pin = engine.storage().pin_current();
+        let out = col
+            .erase_batch_with_options(vec![key("a")], AwaitLevel::Purged, &options)
+            .await;
+        assert!(out.is_err(), "{derived:?}: {out:?}");
+        drop(pin);
+        let out = col
+            .erase_batch_with_options(vec![key("a")], AwaitLevel::Purged, &options)
+            .await
+            .unwrap();
+        assert_eq!(
+            out[0].outcome.as_ref().unwrap().stage,
+            EraseStage::Purged,
+            "{derived:?}"
+        );
+        drop(col);
+        engine.close().await.unwrap();
+    }
 }
 
 /// L-08: Nach `Purged` steht der Dokumentschlüssel nicht mehr im Löschjournal.
