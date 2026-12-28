@@ -203,9 +203,14 @@ fn holds_ciphertext_sync(
         if !name.ends_with(".wal") {
             continue;
         }
-        let file = store_io
+        let file = match store_io
             .vfs()
-            .open(&entry_path, &contextra_ports::VfsOpenOptions::read_only())?;
+            .open(&entry_path, &contextra_ports::VfsOpenOptions::read_only())
+        {
+            // `B-770`: Ohne Sperre gelistet, vom bisherigen Halter inzwischen entfernt.
+            Err(ContextraError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            opened => opened?,
+        };
         let mut head = [0u8; crate::wal::mfw5::MFW5_HEADER_LEN];
         let mut filled = 0;
         while let Some(rest) = head.get_mut(filled..).filter(|rest| !rest.is_empty()) {

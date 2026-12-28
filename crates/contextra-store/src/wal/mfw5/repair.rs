@@ -368,8 +368,12 @@ pub fn list_mfw5_segments(io: &crate::io_seam::StoreIo, dir: &Path) -> Result<Ve
 pub(crate) fn reject_other_wal_versions(io: &crate::io_seam::StoreIo, dir: &Path) -> Result<()> {
     list_mfw5_segments(io, dir)?
         .iter()
-        .try_for_each(|(_, path)| {
-            Mfw5Header::reject_other_versions(&read_segment_header(io, path)?)
+        .try_for_each(|(_, path)| match read_segment_header(io, path) {
+            Ok(header) => Mfw5Header::reject_other_versions(&header),
+            // `B-770`: Die Vorprüfung läuft auch ohne Sperre; ein inzwischen entferntes
+            // Segment belegt kein fremdes Format.
+            Err(ContextraError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
         })
 }
 

@@ -226,3 +226,26 @@ async fn block_cache_respects_budget() {
     let capacity = storage.block_cache_for_test().capacity_bytes();
     assert_eq!(capacity, 16 * 1024 * 1024, "Block-Cache = 25 % von 64 MiB");
 }
+
+/// `B-770`: Die Vorprüfung läuft ohne Sperre. Entfernt der bisherige Halter ein WAL-Segment
+/// zwischen Auflisten und Lesen, darf das Öffnen nicht mit `ENOENT` scheitern. Ein toter
+/// Verweis stellt genau diesen Zustand ohne Zeitfenster her.
+#[cfg(unix)]
+#[tokio::test]
+async fn preflight_uebergeht_inzwischen_entferntes_wal_segment() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = crate::lsm::config::LsmConfig {
+        path: dir.path().to_path_buf(),
+        ..Default::default()
+    };
+    let store = crate::lsm::LsmStorage::new(config.clone()).await.unwrap();
+    store.close().await.unwrap();
+    std::os::unix::fs::symlink(
+        dir.path().join("entfernt"),
+        dir.path().join("wal_999999.wal"),
+    )
+    .unwrap();
+
+    let store_io = config.env.io.clone();
+    crate::lsm::recovery::preflight_sync(&config, &store_io).expect("Vorprüfung");
+}
