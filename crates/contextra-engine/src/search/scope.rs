@@ -126,6 +126,18 @@ pub struct QueryScope {
     _prev_guard: Option<PrevPinGuard<CollectionView>>,
 }
 
+/// Die geprüften Bestandteile, aus denen beide Bauwege einen [`QueryScope`] zusammensetzen.
+struct ScopeParts<'a> {
+    pin: SnapshotGuard,
+    reader: ReaderGuard,
+    prev_guard: Option<PrevPinGuard<CollectionView>>,
+    view: Arc<CollectionView>,
+    gate: Arc<ErasureGate>,
+    principal: &'a Principal,
+    opts: ScopeOpts,
+    allowed: RoaringBitmap,
+}
+
 impl QueryScope {
     /// Baut einen `QueryScope` aus einem [`ConsistentSnapshot`], dem `Principal`, dem
     /// `ErasureGate` und den `ScopeOpts`. Fachliche Filter legt [`Self::narrowed`] darüber.
@@ -152,16 +164,16 @@ impl QueryScope {
 
         // 2. Zugriffsregeln (gemeinsam mit `build_points`).
         let allowed = apply_rules(&view, principal, &gate, opts, visible);
-        Ok(Admission::Granted(Self::assemble(
+        Ok(Admission::Granted(Self::assemble(ScopeParts {
             pin,
             reader,
-            _prev_guard,
+            prev_guard: _prev_guard,
             view,
             gate,
             principal,
             opts,
             allowed,
-        )))
+        })))
     }
 
     /// Wie [`Self::build`], prüft aber nur die übergebenen `slots` (`B-704`): Kosten hängen von
@@ -193,16 +205,16 @@ impl QueryScope {
             .collect();
 
         let allowed = apply_rules(&view, principal, &gate, opts, visible);
-        Ok(Admission::Granted(Self::assemble(
+        Ok(Admission::Granted(Self::assemble(ScopeParts {
             pin,
             reader,
-            _prev_guard,
+            prev_guard: _prev_guard,
             view,
             gate,
             principal,
             opts,
             allowed,
-        )))
+        })))
     }
 
     /// Schneidet die fachlichen Einschränkungen heraus. `None`: `should_stop` hat abgebrochen.
@@ -233,17 +245,17 @@ impl QueryScope {
         Some(self)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn assemble(
-        pin: SnapshotGuard,
-        reader: ReaderGuard,
-        prev_guard: Option<PrevPinGuard<CollectionView>>,
-        view: Arc<CollectionView>,
-        gate: Arc<ErasureGate>,
-        principal: &Principal,
-        opts: ScopeOpts,
-        allowed: RoaringBitmap,
-    ) -> Self {
+    fn assemble(parts: ScopeParts<'_>) -> Self {
+        let ScopeParts {
+            pin,
+            reader,
+            prev_guard,
+            view,
+            gate,
+            principal,
+            opts,
+            allowed,
+        } = parts;
         Self {
             seq: pin.commit_seq(),
             tenant: principal.tenant,

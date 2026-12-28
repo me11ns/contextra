@@ -633,32 +633,19 @@ impl CollectionView {
         st.text.purge_dead_now(oldest);
         st.relations.purge_dead_now(oldest);
         let _purged_metadata = st.metadata.purge_dead_now(oldest);
-        st.acl_by_label.retain(|_, bm| {
+        let purge = |bm: &mut RoaringBitmap| {
             let dead: RoaringBitmap = bm
                 .iter()
                 .filter(|&raw| self.can_purge_slot(ChunkSlot(raw), oldest))
                 .collect();
-            if !dead.is_empty() {
-                *bm -= &dead;
-            }
+            *bm -= &dead;
+        };
+        st.acl_by_label.retain(|_, bm| {
+            purge(bm);
             !bm.is_empty()
         });
-        let dead_no_acl: RoaringBitmap = st
-            .no_acl
-            .iter()
-            .filter(|&raw| self.can_purge_slot(ChunkSlot(raw), oldest))
-            .collect();
-        if !dead_no_acl.is_empty() {
-            st.no_acl -= &dead_no_acl;
-        }
-        let dead_tainted: RoaringBitmap = st
-            .tainted
-            .iter()
-            .filter(|&raw| self.can_purge_slot(ChunkSlot(raw), oldest))
-            .collect();
-        if !dead_tainted.is_empty() {
-            st.tainted -= &dead_tainted;
-        }
+        purge(&mut st.no_acl);
+        purge(&mut st.tainted);
         st.slot_doc
             .retain(|&slot, _| !self.can_purge_slot(slot, oldest));
     }

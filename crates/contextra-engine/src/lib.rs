@@ -5,7 +5,7 @@
 //! Implementiert den Zielpfad gemäß `docs/SPEC.md`:
 //! - `commit/`: Dokumentoperationen über genau ein `submit_commit` (`AP-2`)
 //! - `apply/`: `EngineApplier` mit lock-freier `VisTable` und RAM-Sichten (`AP-3`)
-//! - `search/`: `QueryScope`, parallele Signale (`rayon::join`), `fuse_weighted`,
+//! - `search/`: `QueryScope`, parallele Signale (`compute_pool::join`), `fuse_weighted`,
 //!   einmalige Hydration (`hydrate_once`), `SUPERSEDES` (`AP-5`…`AP-7`)
 //! - `packer/`: deterministischer Kontext-Packer `recall` (`AP-12`)
 //! - `erasure/`: G1-Gate `ErasureGate` und `EraseTarget` (`AP-13`)

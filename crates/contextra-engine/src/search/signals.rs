@@ -1,7 +1,7 @@
 //! # Modul: search::signals
 //!
 //! **Zweck:** Synchrone Suchsignale (`VectorSignal`, `TextSignal`) über `&QueryScope`
-//! mit paralleler Ausführung über `rayon::join` (`AP-5`, `AP-7`, `D-72`, `D-100`, `I-ENG-8`).
+//! mit paralleler Ausführung über `compute_pool::join` (`AP-5`, `AP-7`, `D-72`, `D-100`, `I-ENG-8`).
 
 use contextra_store::BatchReader;
 use contextra_text::tail::PostingSource;
@@ -54,7 +54,7 @@ impl SignalOutput {
     }
 }
 
-/// Führt Vektor- und Textsignal parallel über `rayon::join` auf demselben `&QueryScope`
+/// Führt Vektor- und Textsignal parallel über `compute_pool::join` auf demselben `&QueryScope`
 /// aus (`I-ENG-2`, `P-17`).
 ///
 /// # Errors

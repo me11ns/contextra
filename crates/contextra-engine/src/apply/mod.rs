@@ -17,7 +17,7 @@ use contextra_store::record::{
     ChunkRecord, DocumentManifest, ManifestSource, SealedDocumentManifest,
 };
 use contextra_types::{
-    CatalogColId, CommitSeq, ContextraError, DocKey, GenerationId, Result, TenantId,
+    CatalogColId, ChunkSlot, CommitSeq, ContextraError, DocKey, GenerationId, Result, TenantId,
 };
 use metadata::MetadataIndex;
 use parking_lot::{Mutex, RwLock};
@@ -510,6 +510,7 @@ impl EngineApplier {
 
         // (4) Operationen deterministisch und ohne I/O anwenden
         for (op_index, op) in batch.ops.iter().enumerate() {
+            let at = OpAt { seq, op_index };
             match op {
                 WalOp::PutRecord {
                     tenant,
@@ -518,97 +519,11 @@ impl EngineApplier {
                     slot,
                     record_bytes,
                 } => {
-                    // Erst dekodieren (oder vorberechnetes Ergebnis aus dem Replay-Stapel nutzen),
-                    // dann die Sicht ändern: ein defekter Datensatz bricht den Batch ab, statt
-                    // den Slot ohne Text und Taint sichtbar zu machen (EN-7, B-716).
-                    let content = match prepared
+                    let ready = prepared
                         .as_deref_mut()
-                        .and_then(|map| map.remove(&op_index))
-                    {
-                        Some(PreparedPutRecord::Ready { rec, analysis }) => {
-                            Some((rec, Some(analysis)))
-                        }
-                        Some(PreparedPutRecord::DecodeErr(msg)) => {
-                            return Err(ApplyInvariantViolation {
-                                seq,
-                                op_index,
-                                reason: format!("ungültiger ChunkRecord im WAL: {msg}").into(),
-                            });
-                        }
-                        Some(PreparedPutRecord::AnalyzeErr(msg)) => {
-                            return Err(ApplyInvariantViolation {
-                                seq,
-                                op_index,
-                                reason: format!("Textindex: {msg}").into(),
-                            });
-                        }
-                        None if crate::sealed::is_sealed(record_bytes) => {
-                            let known = self.sealed.lock().remove(record_bytes.as_ref());
-                            if known.is_none() && !replay {
-                                return Err(ApplyInvariantViolation {
-                                    seq,
-                                    op_index,
-                                    reason: "versiegelter Datensatz ohne hinterlegten Klartext"
-                                        .into(),
-                                });
-                            }
-                            known.map(|rec| (rec, None))
-                        }
-                        None => {
-                            if self.sealed_since_genesis.load(Ordering::Acquire) {
-                                return Err(ApplyInvariantViolation {
-                                    seq,
-                                    op_index,
-                                    reason:
-                                        "unversiegelter PutRecord in SEALED_SINCE_GENESIS-Store"
-                                            .into(),
-                                });
-                            }
-                            Some((
-                                ChunkRecord::decode(record_bytes).map_err(|e| {
-                                    ApplyInvariantViolation {
-                                        seq,
-                                        op_index,
-                                        reason: format!("ungültiger ChunkRecord im WAL: {e}")
-                                            .into(),
-                                    }
-                                })?,
-                                None,
-                            ))
-                        }
-                    };
-                    let view = self.get_or_create_view(*tenant, *col, *gen);
-                    view.observe_slot(*slot);
-                    view.total_slots.fetch_add(1, Ordering::AcqRel);
-                    if let Some((rec, pre_analysis)) = content {
-                        let mut st = view.state.write();
-                        if rec.flags.tainted {
-                            st.tainted.insert(slot.as_u32());
-                        }
-                        st.metadata.insert(*slot, &rec.metadata);
-                        st.relations
-                            .insert(*slot, &rec)
-                            .map_err(|e| ApplyInvariantViolation {
-                                seq,
-                                op_index,
-                                reason: format!("Relationsindex: {e}").into(),
-                            })?;
-                        let text_res = match pre_analysis {
-                            Some(analysis) => st.text.insert_analysis(*slot, &analysis),
-                            None => st.text.insert(*slot, &rec.text),
-                        };
-                        text_res.map_err(|e| ApplyInvariantViolation {
-                            seq,
-                            op_index,
-                            reason: format!("Textindex: {e}").into(),
-                        })?;
-                    } else {
-                        // Ohne Inhalt fehlen Taint und Metadaten: bis zum Nachbau gesperrt.
-                        view.state.write().content_pending = true;
-                        view.set_security_index_ready(false);
-                    }
-                    // Sichtbarkeit erst nach Aktualisierung der Sekundärdaten publizieren (Release)
-                    view.vis.record_insert(*slot, seq);
+                        .and_then(|map| map.remove(&op_index));
+                    let content = self.decode_put_record(at, record_bytes, ready, replay)?;
+                    self.apply_put_record(at, (*tenant, *col), *gen, *slot, content)?;
                 }
                 WalOp::PutVector {
                     tenant,
@@ -616,111 +531,27 @@ impl EngineApplier {
                     slot,
                     dim,
                     values,
-                } => {
-                    if self.sealed_since_genesis.load(Ordering::Acquire) {
-                        return Err(ApplyInvariantViolation {
-                            seq,
-                            op_index,
-                            reason: "unversiegelter PutVector in SEALED_SINCE_GENESIS-Store".into(),
-                        });
-                    }
-                    let Some(view) = self.view(*tenant, *col) else {
-                        return Err(ApplyInvariantViolation {
-                            seq,
-                            op_index,
-                            reason: format!(
-                                "PutVector für unbekannte Collection t:{}:c:{}",
-                                tenant.as_u64(),
-                                col.as_u32()
-                            )
-                            .into(),
-                        });
-                    };
-                    {
-                        let mut st = view.state.write();
-                        // Der Vektor wird erst nach erfolgreichem Einfügen als vorhanden markiert.
-                        st.vectors.put(*slot, values).map_err(|reason| {
-                            ApplyInvariantViolation {
-                                seq,
-                                op_index,
-                                reason: format!("PutVector (dim {dim}) abgelehnt: {reason}").into(),
-                            }
-                        })?;
-                        st.has_vector.insert(slot.as_u32());
-                    }
-                    views::maybe_spawn_hnsw_build(&view);
-                }
+                } => self.apply_put_vector(at, (*tenant, *col), *slot, *dim, values)?,
                 WalOp::PutSealedVector {
                     tenant,
                     col,
                     slot,
                     dim,
                     sealed_bytes,
-                } => {
-                    let known = self.sealed_vectors.lock().remove(sealed_bytes.as_ref());
-                    let Some(values) = known else {
-                        if replay {
-                            // Beim Replay lädt `load_missing_vectors` alle versiegelten Vektoren
-                            // gesammelt nach (`D-229`).
-                            continue;
-                        }
-                        return Err(ApplyInvariantViolation {
-                            seq,
-                            op_index,
-                            reason: "versiegelter Vektor ohne hinterlegten Klartext".into(),
-                        });
-                    };
-                    let Some(view) = self.view(*tenant, *col) else {
-                        return Err(ApplyInvariantViolation {
-                            seq,
-                            op_index,
-                            reason: format!(
-                                "PutSealedVector für unbekannte Collection t:{}:c:{}",
-                                tenant.as_u64(),
-                                col.as_u32()
-                            )
-                            .into(),
-                        });
-                    };
-                    {
-                        let mut st = view.state.write();
-                        st.vectors.put(*slot, &values).map_err(|reason| {
-                            ApplyInvariantViolation {
-                                seq,
-                                op_index,
-                                reason: format!("PutSealedVector (dim {dim}) abgelehnt: {reason}")
-                                    .into(),
-                            }
-                        })?;
-                        st.has_vector.insert(slot.as_u32());
-                    }
-                    views::maybe_spawn_hnsw_build(&view);
-                }
+                } => self.apply_put_sealed_vector(
+                    at,
+                    (*tenant, *col),
+                    *slot,
+                    *dim,
+                    sealed_bytes,
+                    replay,
+                )?,
                 WalOp::Retire {
                     tenant,
                     col,
                     gen,
                     slot,
-                } => {
-                    let view = self.get_or_create_view(*tenant, *col, *gen);
-                    view.vis.record_retire(*slot, seq);
-                    view.retired_slots.fetch_add(1, Ordering::AcqRel);
-                    {
-                        let oldest = view.oldest_reader();
-                        let mut st = view.state.write();
-                        st.relations.retire(*slot, seq);
-                        st.metadata.retire(*slot, seq);
-                        st.text.retire(*slot, seq);
-                        st.text.purge(seq, oldest);
-                    }
-                    view.state.write().vectors.retire(*slot).map_err(|reason| {
-                        ApplyInvariantViolation {
-                            seq,
-                            op_index,
-                            reason: format!("Retire im Vektorindex abgelehnt: {reason}").into(),
-                        }
-                    })?;
-                }
+                } => self.apply_retire(at, (*tenant, *col), *gen, *slot)?,
                 WalOp::PutManifest {
                     tenant,
                     col,
@@ -728,96 +559,15 @@ impl EngineApplier {
                     manifest_bytes,
                     ..
                 } => {
-                    let (manifest, pending) = if let Some(resolved) =
-                        cutover_manifests.remove(&op_index)
-                    {
-                        resolved
-                    } else if crate::sealed::is_sealed_manifest(manifest_bytes) {
-                        let sm = SealedDocumentManifest::decode(manifest_bytes).map_err(|e| {
-                            ApplyInvariantViolation {
-                                seq,
-                                op_index,
-                                reason: format!("ungültiges SealedDocumentManifest im WAL: {e}")
-                                    .into(),
-                            }
-                        })?;
-                        let known = self
-                            .sealed_manifests
-                            .lock()
-                            .remove(sm.sealed_source.as_slice());
-                        let (source, pending) = match known {
-                            Some(src) => (src, false),
-                            None if replay => (
-                                ManifestSource {
-                                    uri: String::new(),
-                                    mime: String::new(),
-                                    pages: sm.pages,
-                                },
-                                true,
-                            ),
-                            None => {
-                                return Err(ApplyInvariantViolation {
-                                    seq,
-                                    op_index,
-                                    reason: "versiegeltes Manifest ohne hinterlegte Quelle".into(),
-                                });
-                            }
-                        };
-                        (
-                            sealed_manifest_to_plain(sm, source, seq, op_index)?,
-                            pending,
-                        )
-                    } else {
-                        if self.sealed_since_genesis.load(Ordering::Acquire) {
-                            return Err(ApplyInvariantViolation {
-                                seq,
-                                op_index,
-                                reason: "unversiegelter PutManifest in SEALED_SINCE_GENESIS-Store"
-                                    .into(),
-                            });
-                        }
-                        let m = DocumentManifest::decode(manifest_bytes).map_err(|e| {
-                            ApplyInvariantViolation {
-                                seq,
-                                op_index,
-                                reason: format!("ungültiges DocumentManifest im WAL: {e}").into(),
-                            }
-                        })?;
-                        (m, false)
+                    let resolved = match cutover_manifests.remove(&op_index) {
+                        Some(resolved) => resolved,
+                        None => self.decode_manifest(at, manifest_bytes, replay)?,
                     };
-                    let view = self.get_or_create_view(*tenant, *col, manifest.gen);
-                    {
-                        let mut st = view.state.write();
-                        if pending {
-                            st.content_pending = true;
-                        }
-                        st.index_manifest(doc_key.clone(), manifest);
-                    }
-                    if pending {
-                        view.set_security_index_ready(false);
-                    }
+                    self.apply_put_manifest((*tenant, *col), doc_key, resolved);
                 }
-                WalOp::KvDelete { key } => {
-                    // Manifest-Schlüssel: t:{tenant}:c:{col}:dm:{doc_key}
-                    let parsed =
-                        parse_manifest_key(key).map_err(|reason| ApplyInvariantViolation {
-                            seq,
-                            op_index,
-                            reason,
-                        })?;
-                    if let Some((tenant, col, doc_key)) = parsed {
-                        if let Some(view) = self.view(tenant, col) {
-                            view.state.write().remove_manifest(&doc_key);
-                        }
-                    }
-                }
+                WalOp::KvDelete { key } => self.apply_kv_delete(at, key)?,
                 WalOp::KvPut { .. } => {}
-                WalOp::DropCollection { tenant, col } => {
-                    let removed = self.views.write().remove(&(*tenant, *col));
-                    if let Some(slot) = removed {
-                        slot.current().cancel_hnsw_build();
-                    }
-                }
+                WalOp::DropCollection { tenant, col } => self.apply_drop_collection(*tenant, *col),
             }
         }
 
@@ -870,6 +620,270 @@ impl EngineApplier {
             self.apply_batch_inner(batch, prepared_by_batch.get_mut(&batch_idx), true)?;
         }
         Ok(())
+    }
+}
+
+/// Ort einer WAL-Operation für Invariantenverletzungen.
+#[derive(Clone, Copy)]
+struct OpAt {
+    seq: CommitSeq,
+    op_index: usize,
+}
+
+impl OpAt {
+    fn violation(self, reason: impl Into<Box<str>>) -> ApplyInvariantViolation {
+        ApplyInvariantViolation {
+            seq: self.seq,
+            op_index: self.op_index,
+            reason: reason.into(),
+        }
+    }
+}
+
+/// Klartext eines Datensatzes samt vorberechneter Textanalyse. `None`: versiegelt und beim
+/// Replay ohne Klartext.
+type RecordContent = Option<(ChunkRecord, Option<contextra_text::Analysis>)>;
+
+/// Anwenden der einzelnen WAL-Operationen.
+impl EngineApplier {
+    /// Liefert den Inhalt eines `PutRecord`, vorberechnet aus dem Replay-Stapel oder neu dekodiert.
+    fn decode_put_record(
+        &self,
+        at: OpAt,
+        record_bytes: &Bytes,
+        prepared: Option<PreparedPutRecord>,
+        replay: bool,
+    ) -> std::result::Result<RecordContent, ApplyInvariantViolation> {
+        match prepared {
+            Some(PreparedPutRecord::Ready { rec, analysis }) => Ok(Some((rec, Some(analysis)))),
+            Some(PreparedPutRecord::DecodeErr(msg)) => {
+                Err(at.violation(format!("ungültiger ChunkRecord im WAL: {msg}")))
+            }
+            Some(PreparedPutRecord::AnalyzeErr(msg)) => {
+                Err(at.violation(format!("Textindex: {msg}")))
+            }
+            None if crate::sealed::is_sealed(record_bytes) => {
+                let known = self.sealed.lock().remove(record_bytes.as_ref());
+                if known.is_none() && !replay {
+                    return Err(at.violation("versiegelter Datensatz ohne hinterlegten Klartext"));
+                }
+                Ok(known.map(|rec| (rec, None)))
+            }
+            None => {
+                if self.sealed_since_genesis.load(Ordering::Acquire) {
+                    return Err(
+                        at.violation("unversiegelter PutRecord in SEALED_SINCE_GENESIS-Store")
+                    );
+                }
+                let rec = ChunkRecord::decode(record_bytes)
+                    .map_err(|e| at.violation(format!("ungültiger ChunkRecord im WAL: {e}")))?;
+                Ok(Some((rec, None)))
+            }
+        }
+    }
+
+    /// Der Inhalt steht vor dem Aufruf fest: Ein defekter Datensatz bricht den Batch ab, statt
+    /// den Slot ohne Text und Taint sichtbar zu machen (EN-7, B-716).
+    fn apply_put_record(
+        &self,
+        at: OpAt,
+        (tenant, col): (TenantId, CatalogColId),
+        gen: GenerationId,
+        slot: ChunkSlot,
+        content: RecordContent,
+    ) -> std::result::Result<(), ApplyInvariantViolation> {
+        let view = self.get_or_create_view(tenant, col, gen);
+        view.observe_slot(slot);
+        view.total_slots.fetch_add(1, Ordering::AcqRel);
+        if let Some((rec, pre_analysis)) = content {
+            let mut st = view.state.write();
+            if rec.flags.tainted {
+                st.tainted.insert(slot.as_u32());
+            }
+            st.metadata.insert(slot, &rec.metadata);
+            st.relations
+                .insert(slot, &rec)
+                .map_err(|e| at.violation(format!("Relationsindex: {e}")))?;
+            let text_res = match pre_analysis {
+                Some(analysis) => st.text.insert_analysis(slot, &analysis),
+                None => st.text.insert(slot, &rec.text),
+            };
+            text_res.map_err(|e| at.violation(format!("Textindex: {e}")))?;
+        } else {
+            // Ohne Inhalt fehlen Taint und Metadaten: bis zum Nachbau gesperrt.
+            view.state.write().content_pending = true;
+            view.set_security_index_ready(false);
+        }
+        // Sichtbarkeit erst nach Aktualisierung der Sekundärdaten publizieren (Release)
+        view.vis.record_insert(slot, at.seq);
+        Ok(())
+    }
+
+    fn apply_put_vector(
+        &self,
+        at: OpAt,
+        collection: (TenantId, CatalogColId),
+        slot: ChunkSlot,
+        dim: u32,
+        values: &[f32],
+    ) -> std::result::Result<(), ApplyInvariantViolation> {
+        if self.sealed_since_genesis.load(Ordering::Acquire) {
+            return Err(at.violation("unversiegelter PutVector in SEALED_SINCE_GENESIS-Store"));
+        }
+        self.insert_vector(at, "PutVector", collection, slot, dim, values)
+    }
+
+    fn apply_put_sealed_vector(
+        &self,
+        at: OpAt,
+        collection: (TenantId, CatalogColId),
+        slot: ChunkSlot,
+        dim: u32,
+        sealed_bytes: &Bytes,
+        replay: bool,
+    ) -> std::result::Result<(), ApplyInvariantViolation> {
+        let known = self.sealed_vectors.lock().remove(sealed_bytes.as_ref());
+        match known {
+            Some(values) => {
+                self.insert_vector(at, "PutSealedVector", collection, slot, dim, &values)
+            }
+            // Beim Replay lädt `load_missing_vectors` alle versiegelten Vektoren gesammelt
+            // nach (`D-229`).
+            None if replay => Ok(()),
+            None => Err(at.violation("versiegelter Vektor ohne hinterlegten Klartext")),
+        }
+    }
+
+    /// `op` benennt die WAL-Operation in den Fehlergründen.
+    fn insert_vector(
+        &self,
+        at: OpAt,
+        op: &str,
+        (tenant, col): (TenantId, CatalogColId),
+        slot: ChunkSlot,
+        dim: u32,
+        values: &[f32],
+    ) -> std::result::Result<(), ApplyInvariantViolation> {
+        let Some(view) = self.view(tenant, col) else {
+            return Err(at.violation(format!(
+                "{op} für unbekannte Collection t:{}:c:{}",
+                tenant.as_u64(),
+                col.as_u32()
+            )));
+        };
+        {
+            let mut st = view.state.write();
+            // Der Vektor wird erst nach erfolgreichem Einfügen als vorhanden markiert.
+            st.vectors
+                .put(slot, values)
+                .map_err(|reason| at.violation(format!("{op} (dim {dim}) abgelehnt: {reason}")))?;
+            st.has_vector.insert(slot.as_u32());
+        }
+        views::maybe_spawn_hnsw_build(&view);
+        Ok(())
+    }
+
+    fn apply_retire(
+        &self,
+        at: OpAt,
+        (tenant, col): (TenantId, CatalogColId),
+        gen: GenerationId,
+        slot: ChunkSlot,
+    ) -> std::result::Result<(), ApplyInvariantViolation> {
+        let view = self.get_or_create_view(tenant, col, gen);
+        view.vis.record_retire(slot, at.seq);
+        view.retired_slots.fetch_add(1, Ordering::AcqRel);
+        {
+            let oldest = view.oldest_reader();
+            let mut st = view.state.write();
+            st.relations.retire(slot, at.seq);
+            st.metadata.retire(slot, at.seq);
+            st.text.retire(slot, at.seq);
+            st.text.purge(at.seq, oldest);
+        }
+        let retired = view.state.write().vectors.retire(slot);
+        retired.map_err(|reason| at.violation(format!("Retire im Vektorindex abgelehnt: {reason}")))
+    }
+
+    /// Dekodiert ein `PutManifest` außerhalb eines Cutovers. Das zweite Element ist `true`,
+    /// wenn die Quelle beim Replay noch versiegelt bleibt.
+    fn decode_manifest(
+        &self,
+        at: OpAt,
+        manifest_bytes: &[u8],
+        replay: bool,
+    ) -> std::result::Result<(DocumentManifest, bool), ApplyInvariantViolation> {
+        if !crate::sealed::is_sealed_manifest(manifest_bytes) {
+            if self.sealed_since_genesis.load(Ordering::Acquire) {
+                return Err(
+                    at.violation("unversiegelter PutManifest in SEALED_SINCE_GENESIS-Store")
+                );
+            }
+            let manifest = DocumentManifest::decode(manifest_bytes)
+                .map_err(|e| at.violation(format!("ungültiges DocumentManifest im WAL: {e}")))?;
+            return Ok((manifest, false));
+        }
+        let sm = SealedDocumentManifest::decode(manifest_bytes)
+            .map_err(|e| at.violation(format!("ungültiges SealedDocumentManifest im WAL: {e}")))?;
+        let known = self
+            .sealed_manifests
+            .lock()
+            .remove(sm.sealed_source.as_slice());
+        let (source, pending) = match known {
+            Some(src) => (src, false),
+            None if replay => (
+                ManifestSource {
+                    uri: String::new(),
+                    mime: String::new(),
+                    pages: sm.pages,
+                },
+                true,
+            ),
+            None => return Err(at.violation("versiegeltes Manifest ohne hinterlegte Quelle")),
+        };
+        let manifest = sealed_manifest_to_plain(sm, source, at.seq, at.op_index)?;
+        Ok((manifest, pending))
+    }
+
+    fn apply_put_manifest(
+        &self,
+        (tenant, col): (TenantId, CatalogColId),
+        doc_key: &DocKey,
+        (manifest, pending): (DocumentManifest, bool),
+    ) {
+        let view = self.get_or_create_view(tenant, col, manifest.gen);
+        {
+            let mut st = view.state.write();
+            if pending {
+                st.content_pending = true;
+            }
+            st.index_manifest(doc_key.clone(), manifest);
+        }
+        if pending {
+            view.set_security_index_ready(false);
+        }
+    }
+
+    fn apply_kv_delete(
+        &self,
+        at: OpAt,
+        key: &[u8],
+    ) -> std::result::Result<(), ApplyInvariantViolation> {
+        // Manifest-Schlüssel: t:{tenant}:c:{col}:dm:{doc_key}
+        let parsed = parse_manifest_key(key).map_err(|reason| at.violation(reason))?;
+        if let Some((tenant, col, doc_key)) = parsed {
+            if let Some(view) = self.view(tenant, col) {
+                view.state.write().remove_manifest(&doc_key);
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_drop_collection(&self, tenant: TenantId, col: CatalogColId) {
+        let removed = self.views.write().remove(&(tenant, col));
+        if let Some(slot) = removed {
+            slot.current().cancel_hnsw_build();
+        }
     }
 }
 
