@@ -912,7 +912,9 @@ pub fn check_d94_seq_rules(root: &Path, crates: &[Krate]) -> (Vec<String>, Vec<S
                 || rel == "crates/contextra-store/src/catalog/kv.rs"
                 || rel == "crates/contextra-store/src/catalog/key.rs"
                 || rel == "crates/contextra-store/src/lsm/catalog_kv.rs"
-                || rel == "crates/contextra-store/src/catalog_key.rs";
+                || rel == "crates/contextra-store/src/catalog_key.rs"
+                // In-Memory-AtomicU64-Roundtrip bereits validierter `CommitSeq` (`B-541`).
+                || rel == "crates/contextra-store/src/seq_waiter.rs";
 
             // Teil 1: CommitSeq::from_wire Allowlist
             if !is_wire_decoder {

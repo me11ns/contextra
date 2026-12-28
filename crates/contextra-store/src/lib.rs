@@ -112,6 +112,8 @@ pub mod record;
 pub(crate) mod sealed_blob;
 pub mod segments;
 #[cfg(not(contextra_loom))]
+pub mod seq_waiter;
+#[cfg(not(contextra_loom))]
 pub mod sstable;
 pub mod sync;
 #[cfg(not(contextra_loom))]

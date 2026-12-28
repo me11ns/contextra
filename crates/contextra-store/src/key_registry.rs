@@ -59,8 +59,17 @@ pub(crate) async fn anchor_pending(registry: &KeyRegistry, manifest: &Manifest) 
     anchor_pending_locked(&registry.store(), manifest).await
 }
 
-pub(crate) async fn anchor_pending_locked(
-    store: &Arc<parking_lot::Mutex<SubjectKeyStore>>,
+/// Beendet eine offene Rotation synchron: Epoche dauerhaft ins `MANIFEST`, erst dann die alten
+/// Schlüsselplätze nullen. Ohne offene Rotation geschieht nichts.
+///
+/// Aufrufer müssen `KeyRegistry::rotation_lock` (Rang 28) halten. `KeyRegistry::store` (Rang 81)
+/// wird vor `manifest.publish_sync` (`Manifest::store`, Rang 32) stets freigegeben.
+///
+/// # Errors
+/// Fehler des `MANIFEST` oder der Schlüsseldateien; die Rotation bleibt dann für das nächste
+/// Öffnen stehen.
+pub(crate) fn anchor_pending_locked_sync(
+    store: &parking_lot::Mutex<SubjectKeyStore>,
     manifest: &Manifest,
 ) -> Result<()> {
     let epoch = {
@@ -72,21 +81,59 @@ pub(crate) async fn anchor_pending_locked(
     };
     let epoch = NonZeroU64::new(epoch)
         .ok_or_else(|| ContextraError::Internal("Schlüssel-Epoche 0".into()))?;
-    manifest
-        .publish(ManifestEdit::default().epoch_kek_id(epoch))
-        .await?;
+    manifest.publish_sync(ManifestEdit::default().epoch_kek_id(epoch))?;
+    let mut guard = store.lock();
+    if let Some(rotation) = guard.pending_rotation() {
+        // Das `MANIFEST` mit dieser Epoche ist oben dauerhaft geworden.
+        rotation
+            .manifest_written(|_| Ok::<(), CryptoError>(()))?
+            .overwrite_previous()?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn anchor_pending_locked(
+    store: &Arc<parking_lot::Mutex<SubjectKeyStore>>,
+    manifest: &Manifest,
+) -> Result<()> {
     let store = Arc::clone(store);
-    blocking(move || {
+    let manifest = manifest.clone();
+    blocking(move || anchor_pending_locked_sync(&store, &manifest)).await
+}
+
+/// Synchroner Kern zu [`revoke_targets`] (Aufrufer muss `KeyRegistry::rotation_lock`, Rang 28,
+/// halten).
+///
+/// Beendet zuerst jede offene Rotation eines vorherigen Absturzes. War die Rotation für
+/// `targets` bereits über `base_epoch` hinaus abgeschlossen, wird die aktuelle Epoche
+/// idempotent ohne zweite Rotation geliefert. `KeyRegistry::store` (Rang 81) wird vor
+/// `anchor_pending_locked_sync` (`Manifest::store`, Rang 32) freigegeben.
+pub(crate) fn revoke_targets_locked_sync(
+    store: &parking_lot::Mutex<SubjectKeyStore>,
+    manifest: &Manifest,
+    base_epoch: u64,
+    targets: &[(contextra_crypto::KeyKind, [u8; 16])],
+) -> Result<u64> {
+    anchor_pending_locked_sync(store, manifest)?;
+
+    let current_epoch = manifest.state().epoch_kek_id();
+    let (new_epoch, needs_anchor) = {
         let mut guard = store.lock();
-        if let Some(rotation) = guard.pending_rotation() {
-            // Das `MANIFEST` mit dieser Epoche ist oben dauerhaft geworden.
-            rotation
-                .manifest_written(|_| Ok::<(), CryptoError>(()))?
-                .overwrite_previous()?;
+        if current_epoch > base_epoch
+            && !guard.contains_any(targets)
+            && guard.pending_rotation().is_none()
+        {
+            (current_epoch, false)
+        } else {
+            let rot = guard.revoke_many(targets)?;
+            (rot.epoch_kek_id(), true)
         }
-        Ok(())
-    })
-    .await
+    };
+
+    if needs_anchor {
+        anchor_pending_locked_sync(store, manifest)?;
+    }
+    Ok(new_epoch)
 }
 
 /// Widerruft `targets` in einer Epochen-Rotation, verankert die neue Epoche im `MANIFEST`
@@ -103,29 +150,32 @@ pub(crate) async fn revoke_targets(
 ) -> Result<u64> {
     let _rotation = registry.lock_rotation().await;
     let store = registry.store();
-    anchor_pending_locked(&store, manifest).await?;
-
-    let current_epoch = manifest.state().epoch_kek_id();
-    let store_for_revoke = Arc::clone(&store);
+    let manifest = manifest.clone();
     let targets_owned = targets.to_vec();
-    let (new_epoch, needs_anchor) = blocking(move || {
-        let mut guard = store_for_revoke.lock();
-        if current_epoch > base_epoch
-            && !guard.contains_any(&targets_owned)
-            && guard.pending_rotation().is_none()
-        {
-            return Ok((current_epoch, false));
-        }
-        let rot = guard.revoke_many(&targets_owned)?;
-        let epoch = rot.epoch_kek_id();
-        Ok((epoch, true))
-    })
-    .await?;
+    blocking(move || revoke_targets_locked_sync(&store, &manifest, base_epoch, &targets_owned))
+        .await
+}
 
-    if needs_anchor {
-        anchor_pending_locked(&store, manifest).await?;
+/// Synchroner Kern zu [`ensure_hold_key`] (Aufrufer muss `KeyRegistry::rotation_lock`, Rang 28,
+/// halten).
+pub(crate) fn ensure_hold_key_locked_sync(
+    store: &parking_lot::Mutex<SubjectKeyStore>,
+    manifest: &Manifest,
+    hold_id_hash: [u8; 16],
+) -> Result<u64> {
+    anchor_pending_locked_sync(store, manifest)?;
+
+    let mut guard = store.lock();
+    if guard.pending_rotation().is_some() {
+        return Err(ContextraError::Overloaded { retry_after_ms: 50 });
     }
-    Ok(new_epoch)
+    guard.ensure_keys(contextra_crypto::KeyKind::Hold, &[hold_id_hash])?;
+    let dek_id = guard
+        .find(contextra_crypto::KeyKind::Hold, &hold_id_hash)
+        .ok_or_else(|| {
+            ContextraError::Internal("Hold-DEK nach ensure_keys nicht auffindbar".into())
+        })?;
+    Ok(u64::from(dek_id.get()))
 }
 
 /// Legt einen `KeyKind::Hold`-DEK für `hold_id_hash` in `keys/subjects.kdb` an (oder liefert
@@ -137,23 +187,36 @@ pub(crate) async fn ensure_hold_key(
 ) -> Result<u64> {
     let _rotation = registry.lock_rotation().await;
     let store = registry.store();
-    anchor_pending_locked(&store, manifest).await?;
+    let manifest = manifest.clone();
+    blocking(move || ensure_hold_key_locked_sync(&store, &manifest, hold_id_hash)).await
+}
 
-    let store_for_ensure = Arc::clone(&store);
-    blocking(move || {
-        let mut guard = store_for_ensure.lock();
+/// Synchroner Kern zu [`revoke_hold_key_if_present`] (Aufrufer muss
+/// `KeyRegistry::rotation_lock`, Rang 28, halten).
+///
+/// `KeyRegistry::store` (Rang 81) wird vor `anchor_pending_locked_sync` (`Manifest::store`,
+/// Rang 32) freigegeben.
+pub(crate) fn revoke_hold_key_if_present_locked_sync(
+    store: &parking_lot::Mutex<SubjectKeyStore>,
+    manifest: &Manifest,
+    hold_id_hash: [u8; 16],
+) -> Result<()> {
+    anchor_pending_locked_sync(store, manifest)?;
+
+    let needs_anchor = {
+        let mut guard = store.lock();
         if guard.pending_rotation().is_some() {
             return Err(ContextraError::Overloaded { retry_after_ms: 50 });
         }
-        guard.ensure_keys(contextra_crypto::KeyKind::Hold, &[hold_id_hash])?;
-        let dek_id = guard
-            .find(contextra_crypto::KeyKind::Hold, &hold_id_hash)
-            .ok_or_else(|| {
-                ContextraError::Internal("Hold-DEK nach ensure_keys nicht auffindbar".into())
-            })?;
-        Ok(u64::from(dek_id.get()))
-    })
-    .await
+        guard
+            .revoke_many_if_present(contextra_crypto::KeyKind::Hold, &[hold_id_hash])?
+            .is_some()
+    };
+
+    if needs_anchor {
+        anchor_pending_locked_sync(store, manifest)?;
+    }
+    Ok(())
 }
 
 /// Widerruft den `KeyKind::Hold`-DEK für `hold_id_hash`, sofern noch vorhanden, verankert die
@@ -165,23 +228,6 @@ pub(crate) async fn revoke_hold_key_if_present(
 ) -> Result<()> {
     let _rotation = registry.lock_rotation().await;
     let store = registry.store();
-    anchor_pending_locked(&store, manifest).await?;
-
-    let store_for_revoke = Arc::clone(&store);
-    let needs_anchor = blocking(move || {
-        let mut guard = store_for_revoke.lock();
-        if guard.pending_rotation().is_some() {
-            return Err(ContextraError::Overloaded { retry_after_ms: 50 });
-        }
-        match guard.revoke_many_if_present(contextra_crypto::KeyKind::Hold, &[hold_id_hash])? {
-            Some(_pending) => Ok(true),
-            None => Ok(false),
-        }
-    })
-    .await?;
-
-    if needs_anchor {
-        anchor_pending_locked(&store, manifest).await?;
-    }
-    Ok(())
+    let manifest = manifest.clone();
+    blocking(move || revoke_hold_key_if_present_locked_sync(&store, &manifest, hold_id_hash)).await
 }
