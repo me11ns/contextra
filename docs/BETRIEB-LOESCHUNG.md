@@ -65,7 +65,7 @@ Gelöscht wird nach Quelle oder Dokumentschlüssel. Welche Quellen eine Person b
 - Schlüsseldatei oder Passphrase getrennt von den Sicherungen aufbewahren. Eine Schlüsseldatei im `data_dir` wird abgelehnt; dasselbe Gerät löst in CLI und MCP nur eine Warnung aus (`crates/contextra-crypto/src/provider.rs:180-194`, `crates/contextra-mcp/src/key_source.rs:83-86`). Ohne Schlüsselquelle speichert Contextra im Klartext.
 - Weil es keine Kryptolöschung gibt, macht die Trennung eine alte Sicherung **nicht** unlesbar. Eine Aufbewahrungs- und Löschregel für Sicherungen ist nötig.
 - **Nach jeder Wiederherstellung** sind spätere Löschungen rückgängig. Einen automatischen Nachlauf gibt es nicht (das in `SPEC §9.2` genannte `ErasureLedger` ist Soll). Der Betreiber führt außerhalb des `data_dir` eine Liste gelöschter Quellen, löscht sie vor der Freigabe erneut und prüft mit `verify-erased`.
-- Für die Sicherung der Schlüsselregistratur gibt es noch keinen festgelegten Weg (`D-229`).
+- **Sichern** (`D-229`): das ganze `data_dir` samt `keys/`, bei geschlossenem Store. **Zurückspielen** nur als Ganzes; Daten und Schlüsseldateien verschiedener Stände nie mischen. Schlüsseldateien nicht zusätzlich einzeln kopieren. Aufbewahrungsdauer der Sicherungen höchstens so lang wie die zugesagte Löschfrist. Ohne Sicherung macht der Verlust von `keys/subjects.kdb` den ganzen Store unlesbar.
 
 ### 4.4 System
 

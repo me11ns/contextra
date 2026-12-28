@@ -167,11 +167,12 @@ Der Testschalter `LsmConfig::seal_documents_internal` ist entfernt: Er lag im Re
 
 ## Offen für den Besitzer
 
-1. **Reichweite der Kryptolöschung.** Die Fassung „vorher kopierte Datendateien sind mit dem aktuellen Schlüsselmedium nicht entschlüsselbar“ (`BACKLOG.md`, `AP5`) ist mit `D-203` (geteilte Indizes unter Store-DEK) **nicht erfüllbar**: `doc_key`, Terme und Vektorkopien bleiben in alten Kopien lesbar. Empfohlen: die enge Zusage aus Nr. 2 („Reichweite“). `L-7` selbst bleibt damit erfüllbar.
-2. **Bestandsstores** erhalten nie `crypto_erased`. Empfohlen: annehmen.
-3. **Sicherung und Wiederherstellung** (Risiken oben). Ohne Festlegung sind Bestandsdaten nach `AP5` bei einer Wiederherstellung gefährdet.
-4. Reichen 519.178 Dokumente je Store für 1.0? Mehr braucht ein neues Schlüsselformat.
+Nichts. Der Besitzer hat die vier Fragen am 2026-12-29 nach Stabilität und Sicherheit entscheiden lassen:
 
+1. **Reichweite der Kryptolöschung:** die enge Zusage aus Nr. 2. Die weite Fassung ist mit `D-203` nicht erfüllbar.
+2. **Bestandsstores** erhalten nie `crypto_erased`. `keys.hdr` v1 wird nicht automatisch migriert, denn die Übernahme ist nicht umkehrbar und macht `keys/subjects.kdb` zum neuen Totalverlustpfad.
+3. **Sicherung und Wiederherstellung:** nur das ganze `data_dir` samt `keys/`, bei geschlossenem Store, und nur als Ganzes zurückspielen ([`BETRIEB-LOESCHUNG.md`](../BETRIEB-LOESCHUNG.md) §4.3). Keine getrennten Kopien der Schlüsseldateien: Jede wäre ein weiterer Ort, an dem widerrufene Schlüssel überleben. Spätere Löschungen nach einer Wiederherstellung nachzuholen bleibt Betreiberpflicht, bis es das `ErasureLedger` gibt.
+4. **Obergrenze:** 519.178 Dokumente je Store genügen für 1.0. An der Grenze muss das Anlegen mit einem Fehler scheitern (Test nachweisen).
 ## Abnahme
 
 Die Tests der Teilschritte mit belegter Rot-Probe; Messung der Sync-Aufrufe und der Ingest-Zeit vorher und nachher (`B-308`); Bytesuche und Entschlüsselungsversuch an einer vor dem Widerruf kopierten Datenmenge mit Positivkontrolle (`AP5`).

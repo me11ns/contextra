@@ -22,7 +22,7 @@
 
 ## Grenzen
 
-- **`Hold-DEK` schlüsselt nichts um** (`SPEC §9.2` Nr. 6, `D-222` Nr. 12): Die Datensätze bleiben unter dem Dokument-DEK; geschützt sind sie durch die Widerrufssperre (Nr. 4). Ein `Subject-DEK`-Löschlauf, der nur den `Subject-DEK` vernichtet, wird abgelehnt, sobald er ein gehaltenes Dokument nennt, statt die übrigen Daten des Subjekts zu löschen. Die Umschlüsselung ist offen (`AP4`, Rest).
+- **`Hold-DEK` schlüsselt nichts um** (`SPEC §9.2` Nr. 6, `D-222` Nr. 12): Die Datensätze bleiben unter dem Dokument-DEK; geschützt sind sie durch die Widerrufssperre (Nr. 4). Ein `Subject-DEK`-Löschlauf, der nur den `Subject-DEK` vernichtet, wird abgelehnt, sobald er ein gehaltenes Dokument nennt, statt die übrigen Daten des Subjekts zu löschen. Für 1.0 wird **nicht** umgeschlüsselt (entschieden 2026-12-29): Es brächte zusätzliche Schreibwege und Absturzfenster auf gerade den Daten, die unverändert bleiben müssen; die Widerrufssperre schützt sie und ist getestet. Neu zu prüfen, sobald die API Subjekte zuordnet.
 - Solange eine Löschung aufgeschoben ist, stellt `compact_collection` die ganze Collection zurück.
 - Ein Löschplan mit Präfix über eine Collection oder einen Mandanten mit gehaltenen Dokumenten wird ganz abgelehnt.
 - Eine abgeleitete Fassung eines gehaltenen Dokuments wird mit `cascade` gelöscht, wenn sie selbst keinen Hold hat. Ein gehaltenes abgeleitetes Dokument behält bei `keep-derived` seinen Quellverweis.
