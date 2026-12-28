@@ -21,8 +21,6 @@
 //! Der Recovery-Slot ist asymmetrisch (X25519), damit eine Rotation ohne das offline liegende
 //! Geheimnis beide Slots neu umhüllen kann.
 
-use aes_gcm_siv::aead::{Aead, KeyInit, Payload};
-use aes_gcm_siv::{Aes256GcmSiv, Nonce};
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use hkdf::Hkdf;
 use sha2::Sha256;
@@ -31,6 +29,7 @@ use zeroize::{Zeroize, Zeroizing};
 use contextra_types::codec::{open_crc, seal_crc};
 use contextra_types::ContextraError;
 
+use crate::aead::{unwrap_key, wrap_key};
 use crate::error::{CryptoError, Result};
 use crate::kdf::KdfParams;
 use crate::keys_file::{corrupt, unlock_failed};
@@ -101,15 +100,9 @@ fn slice(buf: &[u8], start: usize, end: usize) -> Result<&[u8]> {
         .ok_or_else(|| CryptoError::InvalidLength("Puffer zu klein".to_string()))
 }
 
-fn cipher(key: &[u8; 32]) -> Result<Aes256GcmSiv> {
-    Aes256GcmSiv::new_from_slice(key)
-        .map_err(|_| CryptoError::Crypto("KEK-Initialisierung".to_string()))
-}
-
 fn wrap(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], plain: &[u8; 32]) -> Result<Vec<u8>> {
-    cipher(key)?
-        .encrypt(Nonce::from_slice(nonce), Payload { msg: plain, aad })
-        .map_err(|_| CryptoError::Crypto("Epoch-KEK-Umhüllung fehlgeschlagen".to_string()))
+    wrap_key(key, nonce, aad, plain)
+        .ok_or_else(|| CryptoError::Crypto("Epoch-KEK-Umhüllung fehlgeschlagen".to_string()))
 }
 
 /// Jeder Fehler liefert dieselbe Meldung.
@@ -119,17 +112,7 @@ fn open_wrapped(
     aad: &[u8],
     wrapped: &[u8],
 ) -> Result<Zeroizing<[u8; 32]>> {
-    let plain = Zeroizing::new(
-        cipher(key)?
-            .decrypt(Nonce::from_slice(nonce), Payload { msg: wrapped, aad })
-            .map_err(|_| unlock_failed())?,
-    );
-    if plain.len() != 32 {
-        return Err(unlock_failed());
-    }
-    let mut out = Zeroizing::new([0u8; 32]);
-    out.copy_from_slice(&plain);
-    Ok(out)
+    unwrap_key(key, nonce, aad, wrapped).ok_or_else(unlock_failed)
 }
 
 fn recovery_kek(
@@ -345,6 +328,8 @@ impl ParsedV2 {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+    use aes_gcm_siv::aead::{Aead, KeyInit, Payload};
+    use aes_gcm_siv::{Aes256GcmSiv, Nonce};
 
     fn roh_oeffnen(key: &[u8], nonce: &[u8], aad: &[u8], wrapped: &[u8]) -> Vec<u8> {
         Aes256GcmSiv::new_from_slice(key)

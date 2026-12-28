@@ -22,10 +22,11 @@
 
 use std::num::NonZeroU32;
 
-use aes_gcm_siv::aead::{AeadInPlace, KeyInit};
-use aes_gcm_siv::{Aes256GcmSiv, Nonce, Tag};
-use zeroize::{Zeroize, Zeroizing};
+use aes_gcm_siv::aead::AeadInPlace;
+use aes_gcm_siv::{Nonce, Tag};
+use zeroize::Zeroizing;
 
+use crate::aead::{self, commitment};
 use crate::crypto::{hkdf_expand, KeyManager};
 use crate::error::{CryptoError, Result};
 
@@ -138,18 +139,6 @@ fn subkey(
     Ok(out)
 }
 
-fn commitment(key: &[u8; 32], nonce: &[u8], aad: &[u8], tag: &[u8]) -> blake3::Hash {
-    let mut hasher = blake3::Hasher::new_keyed(key);
-    hasher.update(COMMIT_INFO);
-    hasher.update(nonce);
-    hasher.update(aad);
-    hasher.update(tag);
-    let out = hasher.finalize();
-    // Der Hasher hält den Schlüssel.
-    hasher.zeroize();
-    out
-}
-
 impl RecordCipher {
     /// `boot_epoch` ist die laufende Boot-Epoche; mit ihr wird verschlüsselt.
     ///
@@ -204,7 +193,7 @@ impl RecordCipher {
             .cipher
             .encrypt_in_place_detached(Nonce::from_slice(&nonce), &aad, &mut body)
             .map_err(|_| CryptoError::Encryption("AEAD-Verschlüsselung".to_string()))?;
-        let commit = commitment(&self.sealer.key, &nonce, &aad, &tag);
+        let commit = commitment(&self.sealer.key, COMMIT_INFO, &nonce, &aad, &tag);
         out.reserve_exact(RECORD_OVERHEAD - RECORD_HEADER_LEN + body.len());
         out.extend_from_slice(&nonce);
         out.extend_from_slice(commit.as_bytes());
@@ -230,8 +219,7 @@ impl RecordCipher {
             (&self.sealer.key, &self.sealer.cipher)
         } else {
             older = subkey(&self.dek, &self.store_id, header.dek_id, header.boot_epoch)?;
-            older_cipher = Aes256GcmSiv::new_from_slice(older.as_slice())
-                .map_err(|_| CryptoError::Crypto("Teilschlüssel-Initialisierung".to_string()))?;
+            older_cipher = aead::cipher(&older);
             (&older, &older_cipher)
         };
         let short = || CryptoError::IntegrityViolation;
@@ -243,7 +231,7 @@ impl RecordCipher {
         let (tag, body) = rest.split_first_chunk::<16>().ok_or_else(short)?;
         let aad = self.aad(head, ctx)?;
         // `blake3::Hash` vergleicht in konstanter Zeit.
-        if commitment(key, nonce, &aad, tag) != blake3::Hash::from_bytes(*commit) {
+        if commitment(key, COMMIT_INFO, nonce, &aad, tag) != blake3::Hash::from_bytes(*commit) {
             return Err(CryptoError::IntegrityViolation);
         }
         let mut buf = body.to_vec();
@@ -394,7 +382,7 @@ mod tests {
     /// Baut den Umschlag aus den Primitiven nach: hält Byte-Layout und Ableitung fest.
     #[test]
     fn format_entspricht_der_beschreibung() {
-        use aes_gcm_siv::aead::{Aead, Payload};
+        use aes_gcm_siv::aead::{Aead, KeyInit, Payload};
         let c = cipher(&DEK, 9);
         let env = c.seal(&ctx(b"key"), b"klar").unwrap();
 

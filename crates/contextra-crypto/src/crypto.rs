@@ -22,7 +22,7 @@
 
 use crate::error::{CryptoError, Result};
 use aes_gcm_siv::{
-    aead::{Aead, AeadInPlace, KeyInit},
+    aead::{Aead, AeadInPlace},
     Aes256GcmSiv, Nonce, Tag,
 };
 use hkdf::Hkdf;
@@ -97,8 +97,7 @@ impl KeyManager {
     }
 
     pub(crate) fn from_key(key_raw: Zeroizing<[u8; 32]>) -> Result<Self> {
-        let cipher = Aes256GcmSiv::new_from_slice(&*key_raw)
-            .map_err(|e| CryptoError::Crypto(format!("Aes256GcmSiv key init failed: {}", e)))?;
+        let cipher = crate::aead::cipher(&key_raw);
 
         let mut basis = [0u8; 12];
         crate::zufall::fuellen(&mut basis)?;

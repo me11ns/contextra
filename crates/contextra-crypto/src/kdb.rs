@@ -9,12 +9,13 @@
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 
-use aes_gcm_siv::aead::{AeadInPlace, KeyInit};
-use aes_gcm_siv::{Aes256GcmSiv, Nonce, Tag};
+use aes_gcm_siv::aead::AeadInPlace;
+use aes_gcm_siv::{Nonce, Tag};
 use contextra_sys::vault::{LockedRegion, SysVaultError, VaultLockStatus, VaultPinPolicy};
 use contextra_types::ContextraError;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
+use crate::aead::{cipher, commitment};
 use crate::error::{CryptoError, Result};
 use crate::keys_v2::{put, take};
 
@@ -404,23 +405,6 @@ pub(crate) fn slot_bytes(file: &[u8], index: u8) -> Result<&[u8]> {
         .ok_or(CryptoError::IntegrityViolation)
 }
 
-fn cipher(kek: &[u8; 32]) -> Result<Aes256GcmSiv> {
-    Aes256GcmSiv::new_from_slice(kek)
-        .map_err(|_| CryptoError::Crypto("KEK-Initialisierung".to_string()))
-}
-
-fn commitment(kek: &[u8; 32], nonce: &[u8], header: &[u8], tag: &[u8]) -> blake3::Hash {
-    let mut hasher = blake3::Hasher::new_keyed(kek);
-    hasher.update(CMT_INFO);
-    hasher.update(nonce);
-    hasher.update(header);
-    hasher.update(tag);
-    let out = hasher.finalize();
-    // Der Hasher hält den Schlüssel.
-    hasher.zeroize();
-    out
-}
-
 /// Kodiert und verschlüsselt einen Platz.
 pub(crate) fn seal_slot(kek: &[u8; 32], head: &SlotHead, table: &KeyTable) -> Result<Vec<u8>> {
     let plain = table.bytes();
@@ -454,10 +438,10 @@ pub(crate) fn seal_slot(kek: &[u8; 32], head: &SlotHead, table: &KeyTable) -> Re
     let body = out
         .get_mut(CT_OFFSET..CT_OFFSET + plain.len())
         .ok_or_else(|| CryptoError::InvalidLength("Tabelle zu groß".to_string()))?;
-    let tag = cipher(kek)?
+    let tag = cipher(kek)
         .encrypt_in_place_detached(Nonce::from_slice(&nonce), &header, body)
         .map_err(|_| CryptoError::Encryption("subjects.kdb".to_string()))?;
-    let commit = commitment(kek, &nonce, &header, &tag);
+    let commit = commitment(kek, CMT_INFO, &nonce, &header, &tag);
     put(&mut out, 76, commit.as_bytes())?;
     put(&mut out, TAG_OFFSET, &tag)?;
     let hash = blake3::hash(
@@ -531,7 +515,8 @@ fn check_slot(
     let header: [u8; HEADER_LEN] = take(slot, 0)?;
     let tag: [u8; 16] = take(slot, TAG_OFFSET)?;
     // `blake3::Hash` vergleicht in konstanter Zeit.
-    if commitment(kek, &nonce, &header, &tag) != blake3::Hash::from_bytes(take(slot, 76)?) {
+    if commitment(kek, CMT_INFO, &nonce, &header, &tag) != blake3::Hash::from_bytes(take(slot, 76)?)
+    {
         return Ok(None);
     }
     Ok(Some(head))
@@ -580,7 +565,7 @@ pub(crate) fn open_slot(
     let nonce: [u8; 12] = take(slot, HEADER_LEN)?;
     let header: [u8; HEADER_LEN] = take(slot, 0)?;
     let tag: [u8; 16] = take(slot, TAG_OFFSET)?;
-    cipher(kek)?
+    cipher(kek)
         .decrypt_in_place_detached(
             Nonce::from_slice(&nonce),
             &header,
@@ -654,7 +639,7 @@ mod tests {
     /// Baut den Platz aus den Primitiven nach: hält Nonce, AAD, Chiffrat, Tag und Commitment fest.
     #[test]
     fn platz_entspricht_den_primitiven() {
-        use aes_gcm_siv::aead::{Aead, Payload};
+        use aes_gcm_siv::aead::{Aead, KeyInit, Payload};
         let kek = [0x33; 32];
         let policy = VaultPinPolicy::DegradeIfDenied;
         let table = KeyTable::initial(&[0x44; 32], 5, policy).unwrap();

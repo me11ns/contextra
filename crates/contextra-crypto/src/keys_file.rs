@@ -7,14 +7,13 @@
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use aes_gcm_siv::aead::{Aead, KeyInit, Payload};
-use aes_gcm_siv::{Aes256GcmSiv, Nonce};
 use zeroize::Zeroizing;
 
 use contextra_ports::Vfs;
 use contextra_types::codec::{open_crc, seal_crc, CodecFault};
 use contextra_types::ContextraError;
 
+use crate::aead::{unwrap_key, wrap_key};
 use crate::crypto::KeyManager;
 use crate::error::{CryptoError, Result};
 use crate::kdf::{derive_argon2id_key, KdfParams};
@@ -127,33 +126,8 @@ fn parse(bytes: &[u8]) -> Result<Parsed> {
 }
 
 fn wrap(kek: &[u8; 32], aad: &[u8], nonce: &[u8; NONCE_LEN], dek: &[u8; 32]) -> Result<Vec<u8>> {
-    let cipher = Aes256GcmSiv::new_from_slice(kek)
-        .map_err(|e| CryptoError::Crypto(format!("KEK-Initialisierung: {e}")))?;
-    cipher
-        .encrypt(Nonce::from_slice(nonce), Payload { msg: dek, aad })
-        .map_err(|_| CryptoError::Crypto("DEK-Umhüllung fehlgeschlagen".to_string()))
-}
-
-fn unwrap_dek(kek: &[u8; 32], aad: &[u8], p: &Parsed) -> Result<Zeroizing<[u8; 32]>> {
-    let cipher = Aes256GcmSiv::new_from_slice(kek).map_err(|_| unlock_failed())?;
-    let plain = Zeroizing::new(
-        cipher
-            .decrypt(
-                Nonce::from_slice(&p.nonce),
-                Payload {
-                    msg: &p.wrapped,
-                    aad,
-                },
-            )
-            .map_err(|_| unlock_failed())?,
-    );
-    if plain.len() != 32 {
-        return Err(unlock_failed());
-    }
-    // Direkt in den Schutzpuffer kopieren: ein Zwischenarray bliebe ungenullt auf dem Stack.
-    let mut dek = Zeroizing::new([0u8; 32]);
-    dek.copy_from_slice(&plain);
-    Ok(dek)
+    wrap_key(kek, nonce, aad, dek)
+        .ok_or_else(|| CryptoError::Crypto("DEK-Umhüllung fehlgeschlagen".to_string()))
 }
 
 /// Liest eine Schlüsseldatei von höchstens `max` Byte. Die Länge wird vor der Allokation geprüft:
@@ -190,7 +164,7 @@ pub(crate) fn unwrap_with_passphrase(
 ) -> Result<Zeroizing<[u8; 32]>> {
     let kek = derive_argon2id_key(passphrase.expose(), &parsed.salt, &parsed.params)?;
     let aad = bytes.get(..AAD_LEN).ok_or_else(|| corrupt("Länge"))?;
-    unwrap_dek(&kek, aad, parsed)
+    unwrap_key(&kek, &parsed.nonce, aad, &parsed.wrapped).ok_or_else(unlock_failed)
 }
 
 fn seal_file(dek: &[u8; 32], passphrase: &SecretString, params: &KdfParams) -> Result<Vec<u8>> {
