@@ -23,7 +23,6 @@ use contextra_e2e::{
 use serde_json::{json, Value};
 
 const KEY_SECRET_A: &str = "ein-geheimnis-mit-mindestens-32-bytes-laenge-store-a";
-const KEY_SECRET_B: &str = "ein-zweites-geheimnis-mindestens-32-bytes-lang-store-b";
 
 /// Einzigartiger 8-D-Vektor für das Ziel-Dokument in `T-02` (unverwechselbare IEEE-754-LE-Bytes).
 const TARGET_VECTOR: [f32; 8] = [

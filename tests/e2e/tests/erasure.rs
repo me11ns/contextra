@@ -536,9 +536,7 @@ fn erase_args(source: &str) -> Vec<OsString> {
 
 fn verify_exit(data: &Path, source: &str) -> Res<Option<i32>> {
     let args: [OsString; 2] = ["verify-erased".into(), source.into()];
-    let out = cli_command(data, &args)?
-        .output()
-        .map_err(|e| format!("CLI-Start fehlgeschlagen: {e}"))?;
+    let out = contextra_e2e::cli_output(data, &args)?;
     Ok(out.status.code())
 }
 

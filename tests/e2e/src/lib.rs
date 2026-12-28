@@ -19,6 +19,8 @@ use serde_json::{json, Value};
 pub type Res<T = ()> = Result<T, String>;
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+/// Obergrenze je CLI-Kindprozess, damit ein Hänger nie stumm das ganze Test-Harness blockiert.
+const CLI_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Bricht mit `msg` ab, wenn `cond` nicht gilt.
 ///
@@ -92,14 +94,82 @@ pub fn cli_command(data: &Path, args: &[OsString]) -> Res<Command> {
     Ok(cmd)
 }
 
+/// Führt einen CLI-Aufruf mit Timeout und getrennten Pipe-Reader-Threads aus.
+///
+/// # Errors
+/// Start-, I/O-Fehler oder Timeout.
+pub fn cli_output(data: &Path, args: &[OsString]) -> Res<std::process::Output> {
+    let mut child = cli_command(data, args)?
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Start fehlgeschlagen: {e}"))?;
+    let stdout_pipe = child
+        .stdout
+        .take()
+        .ok_or_else(|| "stdout-Pipe fehlt".to_owned())?;
+    let stderr_pipe = child
+        .stderr
+        .take()
+        .ok_or_else(|| "stderr-Pipe fehlt".to_owned())?;
+    let stdout_reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut pipe = stdout_pipe;
+        let _ = pipe.read_to_end(&mut buf);
+        buf
+    });
+    let stderr_reader = thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut pipe = stderr_pipe;
+        let _ = pipe.read_to_end(&mut buf);
+        buf
+    });
+    let poll_interval = Duration::from_millis(50);
+    let mut elapsed = Duration::ZERO;
+    let status = loop {
+        match child
+            .try_wait()
+            .map_err(|e| format!("Warten fehlgeschlagen: {e}"))?
+        {
+            Some(status) => break status,
+            None if elapsed >= CLI_TIMEOUT => {
+                if let Err(err) = child.kill() {
+                    let _ = err;
+                }
+                let _ = child.wait();
+                let stderr_text = match stderr_reader.join() {
+                    Ok(bytes) => String::from_utf8_lossy(&bytes).trim().to_owned(),
+                    Err(_) => "<stderr-Reader abgebrochen>".to_owned(),
+                };
+                return Err(format!(
+                    "Timeout nach {CLI_TIMEOUT:?}: contextra {args:?}\nstderr: {stderr_text}"
+                ));
+            }
+            None => {
+                thread::sleep(poll_interval);
+                elapsed = elapsed.saturating_add(poll_interval);
+            }
+        }
+    };
+    let stdout = stdout_reader
+        .join()
+        .map_err(|_| "stdout-Reader abgebrochen".to_owned())?;
+    let stderr = stderr_reader
+        .join()
+        .map_err(|_| "stderr-Reader abgebrochen".to_owned())?;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 /// Führt einen CLI-Aufruf aus und liefert stdout.
 ///
 /// # Errors
-/// Exit-Code ≠ 0.
+/// Exit-Code ≠ 0 oder Timeout.
 pub fn cli(data: &Path, args: &[OsString]) -> Res<String> {
-    let out = cli_command(data, args)?
-        .output()
-        .map_err(|e| format!("Start fehlgeschlagen: {e}"))?;
+    let out = cli_output(data, args)?;
     ensure(
         out.status.success(),
         format!(
