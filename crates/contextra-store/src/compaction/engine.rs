@@ -205,13 +205,15 @@ fn tombstone_ages(ssts: &[Arc<SstableReader>]) -> Vec<TombstoneAge> {
         .collect()
 }
 
+type ActiveGenMap = std::collections::BTreeMap<
+    (contextra_types::TenantId, contextra_types::CatalogColId),
+    (contextra_types::GenerationId, contextra_types::CommitSeq),
+>;
+
 /// Prüft, ob `key` ein Datensatz- oder Vektorschlüssel einer durch `CompactCutover`
 /// abgelösten Generation ist (`B-599`). Liefert `Some(cutover_seq)`, wenn `g < active_gen`.
 fn stale_generation_cutover(
-    active_gens: &std::collections::BTreeMap<
-        (contextra_types::TenantId, contextra_types::CatalogColId),
-        (contextra_types::GenerationId, contextra_types::CommitSeq),
-    >,
+    active_gens: &ActiveGenMap,
     key: &[u8],
 ) -> Option<contextra_types::CommitSeq> {
     if active_gens.is_empty() {
@@ -221,6 +223,276 @@ fn stale_generation_cutover(
         crate::record::decode_record_key(key).or_else(|| crate::record::decode_vector_key(key))?;
     let &(active_gen, cutover_seq) = active_gens.get(&(tenant, col))?;
     (gen < active_gen).then_some(cutover_seq)
+}
+
+/// Ein Eintrag aus einem der Merge-Eingabeströme im k-Wege-Min-Heap.
+struct HeapItem {
+    key: bytes::Bytes,
+    value: bytes::Bytes,
+    seq: u64,
+    tx: u64,
+    source_idx: usize,
+}
+
+impl PartialEq for HeapItem {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+            && (self.seq & !TOMBSTONE_BIT) == (other.seq & !TOMBSTONE_BIT)
+            && self.source_idx == other.source_idx
+    }
+}
+
+impl Eq for HeapItem {}
+
+impl PartialOrd for HeapItem {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for HeapItem {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // Schluessel umgekehrt vergleichen, damit der kleinste Schluessel oben liegt.
+        match other.key.cmp(&self.key) {
+            std::cmp::Ordering::Equal => {
+                // Bei gleichem Schluessel groesste logische Sequenz zuerst.
+                let self_raw = self.seq & !TOMBSTONE_BIT;
+                let other_raw = other.seq & !TOMBSTONE_BIT;
+                self_raw
+                    .cmp(&other_raw)
+                    .then_with(|| self.source_idx.cmp(&other.source_idx))
+            }
+            ord => ord,
+        }
+    }
+}
+
+/// Teil 1 der Compaction-Pipeline: k-Wege-Iteration über sortierte SSTable-Eingabeströme.
+struct MergeCursor {
+    streams: Vec<crate::sstable::SstableStream>,
+    heap: std::collections::BinaryHeap<HeapItem>,
+}
+
+impl MergeCursor {
+    async fn open(inputs: &[Arc<SstableReader>]) -> Result<Self> {
+        let mut streams = Vec::with_capacity(inputs.len());
+        for sst in inputs {
+            streams.push(sst.stream().await?);
+        }
+
+        let mut heap = std::collections::BinaryHeap::new();
+        for (source_idx, stream) in streams.iter_mut().enumerate() {
+            if let Some((key, value, seq, tx)) = stream.next_entry().await? {
+                heap.push(HeapItem {
+                    key,
+                    value,
+                    seq,
+                    tx,
+                    source_idx,
+                });
+            }
+        }
+        Ok(Self { streams, heap })
+    }
+
+    fn pop(&mut self) -> Option<HeapItem> {
+        self.heap.pop()
+    }
+
+    fn peek(&self) -> Option<&HeapItem> {
+        self.heap.peek()
+    }
+
+    fn has_tombstone_for_key(&self, key: &[u8]) -> bool {
+        self.heap
+            .iter()
+            .any(|h| h.key == key && (h.seq & TOMBSTONE_BIT) != 0)
+    }
+
+    async fn advance(&mut self, source_idx: usize) -> Result<()> {
+        if let Some((key, value, seq, tx)) = stream_at(&mut self.streams, source_idx)?
+            .next_entry()
+            .await?
+        {
+            self.heap.push(HeapItem {
+                key,
+                value,
+                seq,
+                tx,
+                source_idx,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Metadaten einer einzelnen Version für die reine Entscheidungsfunktion.
+#[derive(Clone, Copy)]
+struct VersionEntry<'a> {
+    key: &'a [u8],
+    raw_seq: u64,
+    is_tombstone: bool,
+}
+
+impl<'a> VersionEntry<'a> {
+    fn from_item(item: &'a HeapItem) -> Self {
+        Self {
+            key: item.key.as_ref(),
+            raw_seq: item.seq & !TOMBSTONE_BIT,
+            is_tombstone: (item.seq & TOMBSTONE_BIT) != 0,
+        }
+    }
+}
+
+/// Unveränderliche Rahmenbedingungen der reinen Versionsentscheidung.
+struct VersionContext<'a> {
+    min_snapshot_seq: u64,
+    is_full_compaction: bool,
+    /// `true`, wenn ein `MergeOperator` aktiv und keine Verschlüsselung eingeschaltet ist.
+    merge_enabled: bool,
+    active_gens: &'a ActiveGenMap,
+    erase_filter: Option<&'a crate::erasure::filter::EraseFilter>,
+}
+
+/// Teil 2 der Compaction-Pipeline: Ergebnis der reinen Entscheidungsfunktion je Version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VersionDecision {
+    /// Version in die Ausgabedatei übernehmen.
+    Keep {
+        /// Markiert die Ausgabe als `stale` (Grabstein oder noch nicht bereinigte Altgeneration).
+        marks_stale: bool,
+    },
+    /// Zwei aufeinanderfolgende Put-Versionen unterhalb `min_snapshot_seq` per `MergeOperator` zusammenführen.
+    Merge,
+    /// Version verwerfen und optional `history_floor` anheben (`ST-00b`).
+    Drop { raise_history_floor: Option<u64> },
+}
+
+/// Reine Filterentscheidung nach Retention: Grabstein-GC, Altgenerations-GC und Löschgate.
+fn decide_emit_filters(entry: VersionEntry<'_>, ctx: &VersionContext<'_>) -> VersionDecision {
+    // Grabsteine werden nur in einer Vollverdichtung unterhalb des ältesten aktiven Snapshots entfernt,
+    // weil darunter keine älteren SSTables mehr liegen können.
+    let should_gc_tombstone =
+        entry.is_tombstone && ctx.is_full_compaction && entry.raw_seq <= ctx.min_snapshot_seq;
+    let stale_gen = stale_generation_cutover(ctx.active_gens, entry.key);
+    let should_gc_old_gen = stale_gen.is_some_and(|cutover_seq| {
+        ctx.is_full_compaction && cutover_seq.as_u64() <= ctx.min_snapshot_seq
+    });
+    if should_gc_old_gen {
+        return VersionDecision::Drop {
+            raise_history_floor: stale_gen.map(contextra_types::CommitSeq::as_u64),
+        };
+    }
+    let skip_erased = ctx.erase_filter.is_some_and(|f| {
+        f.decide(entry.key, entry.raw_seq, entry.is_tombstone)
+            == crate::erasure::filter::Decision::Drop
+    });
+    if should_gc_tombstone || skip_erased {
+        return VersionDecision::Drop {
+            raise_history_floor: None,
+        };
+    }
+    VersionDecision::Keep {
+        marks_stale: entry.is_tombstone || stale_gen.is_some(),
+    }
+}
+
+/// Reine Entscheidungsfunktion je Version aus Retention, Snapshot-Pins, Löschgate und Merge-Eignung.
+fn decide_version(
+    entry: VersionEntry<'_>,
+    next_entry: Option<VersionEntry<'_>>,
+    has_tombstone_in_heap: bool,
+    floor_emitted: bool,
+    floor_version_seq: u64,
+    ctx: &VersionContext<'_>,
+) -> VersionDecision {
+    // Zwei Put-Versionen unterhalb min_snapshot_seq dürfen nur zusammengeführt werden,
+    // wenn kein Grabstein für denselben Schlüssel in den Eingaben liegt.
+    if ctx.merge_enabled && !entry.is_tombstone && entry.raw_seq < ctx.min_snapshot_seq {
+        if let Some(next) = next_entry {
+            if next.key == entry.key
+                && !next.is_tombstone
+                && next.raw_seq < ctx.min_snapshot_seq
+                && !has_tombstone_in_heap
+            {
+                return VersionDecision::Merge;
+            }
+        }
+    }
+
+    // LSM-Retention: Alle Versionen über min_snapshot_seq bleiben erhalten plus die jüngste
+    // Floor-Version darunter; noch ältere Versionen werden verworfen.
+    let keep_by_retention = entry.raw_seq > ctx.min_snapshot_seq || !floor_emitted;
+    if !keep_by_retention {
+        return VersionDecision::Drop {
+            raise_history_floor: Some(floor_version_seq),
+        };
+    }
+    decide_emit_filters(entry, ctx)
+}
+
+/// Teil 3 der Compaction-Pipeline: Ausgabe-Schreiber mit I/O-Drosselung und `ST-00b`-Buchführung.
+struct MergeWriter {
+    builder: SstableBuilder,
+    io_bucket: crate::io_budget::TokenBucket,
+    history_floor: u64,
+    stale: bool,
+    written_key: Option<bytes::Bytes>,
+}
+
+impl MergeWriter {
+    async fn create(
+        output_path: &std::path::Path,
+        key_manager: Option<Arc<KeyManager>>,
+        vfs: Arc<dyn Vfs>,
+        max_seq_override: u64,
+        io_bucket: crate::io_budget::TokenBucket,
+    ) -> Result<Self> {
+        let builder = SstableBuilder::create_with_vfs(output_path, key_manager, vfs)
+            .await?
+            // Seq-Obergrenze der Eingaben erhalten, auch wenn deren Einträge wegfallen.
+            .with_max_seq_override(max_seq_override);
+        Ok(Self {
+            builder,
+            io_bucket,
+            history_floor: 0,
+            stale: false,
+            written_key: None,
+        })
+    }
+
+    async fn write_entry(
+        &mut self,
+        key: &bytes::Bytes,
+        value: &bytes::Bytes,
+        seq: u64,
+        tx: u64,
+        marks_stale: bool,
+        track_written_key: bool,
+    ) -> Result<()> {
+        let entry_bytes = (key.len() + value.len() + 16) as u64;
+        self.builder.add(key, value, seq, tx).await?;
+        let dup_key = track_written_key && self.written_key.as_ref() == Some(key);
+        self.stale |= marks_stale || dup_key;
+        if track_written_key {
+            self.written_key = Some(key.clone());
+        }
+        self.io_bucket.charge(entry_bytes).await;
+        Ok(())
+    }
+
+    fn raise_history_floor(&mut self, seq: u64) {
+        self.history_floor = self.history_floor.max(seq);
+    }
+
+    fn finish(self) -> Result<MergeOutput> {
+        let (_metadata, witness) = self.builder.finish_durable()?;
+        Ok(MergeOutput {
+            history_floor: self.history_floor,
+            stale: self.stale,
+            witness,
+        })
+    }
 }
 
 // ANCHOR[contextra-store:COMP-ENG-001]
@@ -872,6 +1144,58 @@ impl CompactionEngine {
         merge_res
     }
 
+    /// Prüft Abbruch, Systemdruck und Speicherbudget an Batch-Grenzen der Merge-Schleife.
+    async fn check_pressure_and_budget(
+        &self,
+        cancel_token: Option<&tokio_util::sync::CancellationToken>,
+    ) -> Result<()> {
+        if let Some(ref pressure_rx) = self.pressure_rx {
+            let level = pressure_rx.borrow().pressure_level;
+            if level == crate::system_pressure::PressureLevel::Critical {
+                tracing::warn!("Compaction merge delayed due to Critical system pressure.");
+                tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+            } else if level == crate::system_pressure::PressureLevel::Elevated {
+                tracing::debug!("Compaction merge active under Elevated system pressure.");
+            }
+        }
+
+        if !self.budget.has_memory_capacity() {
+            let wait_start_nanos = self.clock.monotonic_nanos();
+            let max_wait_nanos =
+                u64::try_from(self.config.max_backpressure_wait.as_nanos()).unwrap_or(u64::MAX);
+            while !self.budget.has_memory_capacity() {
+                let wait_elapsed_nanos = self
+                    .clock
+                    .monotonic_nanos()
+                    .saturating_sub(wait_start_nanos);
+                if wait_elapsed_nanos >= max_wait_nanos {
+                    let limit_bytes = self.config.max_memory_bytes.unwrap_or(128 * 1024 * 1024);
+                    let used_mb = limit_bytes.div_ceil(1024 * 1024);
+                    let limit_mb = limit_bytes.div_ceil(1024 * 1024);
+                    tracing::error!(
+                        "Compaction aborted: backpressure wait timeout exceeded ({:?}) while memory budget exhausted",
+                        self.config.max_backpressure_wait
+                    );
+                    return Err(contextra_types::ContextraError::MemoryBudgetExceeded {
+                        used_mb,
+                        limit_mb,
+                    });
+                }
+                if let Some(ct) = cancel_token {
+                    if ct.is_cancelled() {
+                        return Err(contextra_types::ContextraError::Internal(
+                            "Compaction cancelled during memory budget wait".into(),
+                        ));
+                    }
+                }
+                tracing::warn!("Compaction engine paused due to memory budget exhaustion.");
+                tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+            }
+            tokio::task::yield_now().await;
+        }
+        Ok(())
+    }
+
     async fn merge_sstables_inner(
         &self,
         inputs: &[Arc<SstableReader>],
@@ -880,95 +1204,25 @@ impl CompactionEngine {
         is_full_compaction: bool,
         cancel_token: Option<&tokio_util::sync::CancellationToken>,
     ) -> Result<MergeOutput> {
-        struct HeapItem {
-            key: bytes::Bytes,
-            value: bytes::Bytes,
-            seq: u64,
-            tx: u64,
-            source_idx: usize,
-        }
-
-        impl PartialEq for HeapItem {
-            fn eq(&self, other: &Self) -> bool {
-                self.key == other.key
-                    && (self.seq & !TOMBSTONE_BIT) == (other.seq & !TOMBSTONE_BIT)
-                    && self.source_idx == other.source_idx
-            }
-        }
-
-        impl Eq for HeapItem {}
-
-        impl PartialOrd for HeapItem {
-            fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-                Some(self.cmp(other))
-            }
-        }
-
-        impl Ord for HeapItem {
-            fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-                // Reverse key comparison for min-heap (smallest key first)
-                match other.key.cmp(&self.key) {
-                    std::cmp::Ordering::Equal => {
-                        // Max-heap for raw_seq (largest logical seq first)
-                        let self_raw = self.seq & !TOMBSTONE_BIT;
-                        let other_raw = other.seq & !TOMBSTONE_BIT;
-                        self_raw
-                            .cmp(&other_raw)
-                            .then_with(|| self.source_idx.cmp(&other.source_idx))
-                    }
-                    ord => ord,
-                }
-            }
-        }
-
-        let mut streams = Vec::new();
-        for sst in inputs {
-            streams.push(sst.stream().await?);
-        }
-
-        let mut heap = std::collections::BinaryHeap::new();
-        for (i, stream) in streams.iter_mut().enumerate() {
-            if let Some((key, value, seq, tx)) = stream.next_entry().await? {
-                heap.push(HeapItem {
-                    key,
-                    value,
-                    seq,
-                    tx,
-                    source_idx: i,
-                });
-            }
-        }
-
-        let mut builder = SstableBuilder::create_with_vfs(
-            output_path,
-            self.key_manager.clone(),
-            Arc::clone(&self.vfs),
-        )
-        .await?
-        // Seq-Obergrenze der Eingaben erhalten, auch wenn deren Einträge wegfallen.
-        .with_max_seq_override(
-            inputs
-                .iter()
-                .map(|sst| sst.metadata().max_seq & !TOMBSTONE_BIT)
-                .max()
-                .unwrap_or(0),
-        );
-        let mut last_key: Option<bytes::Bytes> = None;
-        let mut floor_emitted = false;
-        // ST-00b: Seq der behaltenen Boden-Version des aktuellen Schlüssels und der
-        // Verwerf-Horizont. Leser unter dem Horizont könnten eine verworfene Version brauchen.
-        let mut floor_version_seq = 0u64;
-        let mut history_floor = 0u64;
-        // Die Ausgabe trägt noch einen Grabstein oder mehrere Fassungen eines Schlüssels.
-        let mut stale = false;
-        let mut written_key: Option<bytes::Bytes> = None;
-        let mut processed_count = 0;
-
-        // Token-Bucket-State für I/O-Rate-Limiting (WP-4.0 Extraktion)
-        let mut io_bucket = crate::io_budget::TokenBucket::new(
+        let mut cursor = MergeCursor::open(inputs).await?;
+        let max_seq_override = inputs
+            .iter()
+            .map(|sst| sst.metadata().max_seq & !TOMBSTONE_BIT)
+            .max()
+            .unwrap_or(0);
+        let io_bucket = crate::io_budget::TokenBucket::new(
             self.config.max_io_bytes_per_second.unwrap_or(0),
             Arc::clone(&self.clock),
         );
+        let mut writer = MergeWriter::create(
+            output_path,
+            self.key_manager.clone(),
+            Arc::clone(&self.vfs),
+            max_seq_override,
+            io_bucket,
+        )
+        .await?;
+
         let erase_filter_opt = self.erase_filter.as_ref().and_then(|(gate, collapse)| {
             if gate.is_active() {
                 Some(crate::erasure::purge_lsm::build_filter(
@@ -982,269 +1236,162 @@ impl CompactionEngine {
         // Schnappschuss der aktiven Generationen vor der Schleife (`B-599`): Blattsperre fällt
         // sofort vor jedem `.await`.
         let active_gens = self.active_generations.read().clone();
+        let ctx = VersionContext {
+            min_snapshot_seq,
+            is_full_compaction,
+            // Verschluesselte Werte duerfen nie als Rohbytes gemergt werden.
+            merge_enabled: self.merge_operator.is_some() && self.key_manager.is_none(),
+            active_gens: &active_gens,
+            erase_filter: erase_filter_opt.as_ref(),
+        };
 
-        while let Some(item) = heap.pop() {
-            if let Some(ct) = cancel_token {
-                if ct.is_cancelled() {
-                    return Err(contextra_types::ContextraError::Internal(
-                        "Compaction cancelled during merge stream processing".into(),
-                    ));
-                }
+        let mut last_key: Option<bytes::Bytes> = None;
+        let mut floor_emitted = false;
+        let mut floor_version_seq = 0u64;
+        let mut processed_count = 0usize;
+
+        while let Some(item) = cursor.pop() {
+            if cancel_token.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+                return Err(contextra_types::ContextraError::Internal(
+                    "Compaction cancelled during merge stream processing".into(),
+                ));
             }
-
             processed_count += 1;
             if processed_count % self.config.yield_threshold == 0 {
-                // PERF-3: System Pressure-Awareness
-                // Check pressure_rx at batch boundaries between merge iterations.
-                // Critical pressure level triggers a 50ms backpressure sleep delay to reduce NVMe / CPU contention.
-                if let Some(ref pressure_rx) = self.pressure_rx {
-                    let level = pressure_rx.borrow().pressure_level;
-                    if level == crate::system_pressure::PressureLevel::Critical {
-                        tracing::warn!("Compaction merge delayed due to Critical system pressure.");
-                        tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
-                    } else if level == crate::system_pressure::PressureLevel::Elevated {
-                        tracing::debug!("Compaction merge active under Elevated system pressure.");
-                    }
-                }
-
-                // FIND-STO-002: Budgeted Compaction
-                // Apply memory backpressure to prevent Compaction from OOMing the system
-                if !self.budget.has_memory_capacity() {
-                    let wait_start_nanos = self.clock.monotonic_nanos();
-                    let max_wait_nanos =
-                        u64::try_from(self.config.max_backpressure_wait.as_nanos())
-                            .unwrap_or(u64::MAX);
-                    while !self.budget.has_memory_capacity() {
-                        let wait_elapsed_nanos = self
-                            .clock
-                            .monotonic_nanos()
-                            .saturating_sub(wait_start_nanos);
-                        if wait_elapsed_nanos >= max_wait_nanos {
-                            let limit_bytes =
-                                self.config.max_memory_bytes.unwrap_or(128 * 1024 * 1024);
-                            let used_mb = limit_bytes.div_ceil(1024 * 1024);
-                            let limit_mb = limit_bytes.div_ceil(1024 * 1024);
-                            tracing::error!(
-                                "Compaction aborted: backpressure wait timeout exceeded ({:?}) while memory budget exhausted",
-                                self.config.max_backpressure_wait
-                            );
-                            return Err(contextra_types::ContextraError::MemoryBudgetExceeded {
-                                used_mb,
-                                limit_mb,
-                            });
-                        }
-                        if let Some(ct) = cancel_token {
-                            if ct.is_cancelled() {
-                                return Err(contextra_types::ContextraError::Internal(
-                                    "Compaction cancelled during memory budget wait".into(),
-                                ));
-                            }
-                        }
-                        tracing::warn!("Compaction engine paused due to memory budget exhaustion.");
-                        tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
-                    }
-                    // Yield after blocking to give other tasks a fair chance
-                    tokio::task::yield_now().await;
-                }
-                // When budget is fine: no yield, just continue — the budget check above
-                // already provided cooperative scheduling opportunities via the sleep loop.
+                self.check_pressure_and_budget(cancel_token).await?;
             }
-
-            let is_tombstone = (item.seq & TOMBSTONE_BIT) != 0;
-            let raw_seq = item.seq & !TOMBSTONE_BIT;
 
             if last_key.as_ref() != Some(&item.key) {
                 floor_emitted = false;
             }
+            let entry = VersionEntry::from_item(&item);
+            let next_entry = cursor.peek().map(VersionEntry::from_item);
+            let has_tombstone = next_entry.is_some_and(|n| n.key == entry.key)
+                && cursor.has_tombstone_for_key(entry.key);
+            let decision = decide_version(
+                entry,
+                next_entry,
+                has_tombstone,
+                floor_emitted,
+                floor_version_seq,
+                &ctx,
+            );
 
-            let mut merged = false;
+            let mut handled_merge = false;
             let mut failed_merge_keep = false;
-
-            // MergeOperator logic:
-            // 1. key_manager MUST be None (encrypted values cannot be merged as raw bytes).
-            //    Note: If encryption is enabled (key_manager.is_some()), values are encrypted
-            //    ciphertexts and cannot be merged by a raw MergeOperator. Merging is skipped,
-            //    preserving existing versions according to standard retention rules.
-            // 2. Both current item and next item must be Put entries (not tombstones).
-            // 3. Both sequence numbers must be strictly below min_snapshot_seq (no active snapshot
-            //    can view the older version independently).
-            // 4. No tombstone exists for this key in inputs (tombstone keys are never merged to avoid resurrecting deleted data).
-            if let Some(ref merge_op) = self.merge_operator {
-                if self.key_manager.is_none() && !is_tombstone && raw_seq < min_snapshot_seq {
-                    if let Some(next_item) = heap.peek() {
-                        let next_is_same_key = next_item.key == item.key;
-                        let next_is_tombstone = (next_item.seq & TOMBSTONE_BIT) != 0;
-                        let next_raw_seq = next_item.seq & !TOMBSTONE_BIT;
-
-                        if next_is_same_key
-                            && !next_is_tombstone
-                            && next_raw_seq < min_snapshot_seq
-                            && !heap
-                                .iter()
-                                .any(|h| h.key == item.key && (h.seq & TOMBSTONE_BIT) != 0)
-                        {
-                            let start_nanos = self.clock.monotonic_nanos();
-                            let merge_res = merge_op.merge(&next_item.value, &item.value);
-                            let elapsed_nanos =
-                                self.clock.monotonic_nanos().saturating_sub(start_nanos);
-                            let timeout_nanos =
-                                u64::try_from(self.config.merge_wall_clock_timeout.as_nanos())
-                                    .unwrap_or(u64::MAX);
-
-                            let merge_res = if timeout_nanos > 0 && elapsed_nanos > timeout_nanos {
-                                Err(contextra_types::ContextraError::Sandbox(
-                                    "Merge operator wall-clock timeout exceeded".into(),
-                                ))
-                            } else {
-                                merge_res
-                            };
-
-                            // existing_val is older version (next_item), new_val is newer version (item)
-                            match merge_res {
-                                Ok(merged_val) => {
-                                    // Consume next_item from heap and advance its stream
-                                    if let Some(popped_next) = heap.pop() {
-                                        if let Some((key, value, seq, tx)) =
-                                            stream_at(&mut streams, popped_next.source_idx)?
-                                                .next_entry()
-                                                .await?
-                                        {
-                                            heap.push(HeapItem {
-                                                key,
-                                                value,
-                                                seq,
-                                                tx,
-                                                source_idx: popped_next.source_idx,
-                                            });
-                                        }
-                                    }
-
-                                    let merged_bytes = bytes::Bytes::from(merged_val);
-                                    let entry_bytes =
-                                        (item.key.len() + merged_bytes.len() + 16) as u64;
-                                    let skip_erased = erase_filter_opt.as_ref().is_some_and(|f| {
-                                        f.decide(item.key.as_ref(), raw_seq, is_tombstone)
-                                            == crate::erasure::filter::Decision::Drop
-                                    });
-                                    let stale_gen =
-                                        stale_generation_cutover(&active_gens, &item.key);
-                                    let should_gc_old_gen = stale_gen.is_some_and(|cutover_seq| {
-                                        is_full_compaction
-                                            && cutover_seq.as_u64() <= min_snapshot_seq
-                                    });
-                                    if should_gc_old_gen {
-                                        if let Some(cutover_seq) = stale_gen {
-                                            history_floor = history_floor.max(cutover_seq.as_u64());
-                                        }
-                                    }
-                                    if !skip_erased && !should_gc_old_gen {
-                                        builder
-                                            .add(&item.key, &merged_bytes, item.seq, item.tx)
-                                            .await?;
-                                        stale |= stale_gen.is_some();
-                                        io_bucket.charge(entry_bytes).await;
-                                    }
-
-                                    last_key = Some(item.key.clone());
-                                    floor_emitted = true;
-                                    floor_version_seq = raw_seq;
-                                    // Die ältere Version ist im Merge-Ergebnis aufgegangen.
-                                    history_floor = history_floor.max(raw_seq);
-                                    merged = true;
+            if decision == VersionDecision::Merge {
+                if let (Some(ref merge_op), Some(next_item)) = (&self.merge_operator, cursor.peek())
+                {
+                    let start_nanos = self.clock.monotonic_nanos();
+                    let merge_res = merge_op.merge(&next_item.value, &item.value);
+                    let elapsed_nanos = self.clock.monotonic_nanos().saturating_sub(start_nanos);
+                    let timeout_nanos =
+                        u64::try_from(self.config.merge_wall_clock_timeout.as_nanos())
+                            .unwrap_or(u64::MAX);
+                    let merge_res = if timeout_nanos > 0 && elapsed_nanos > timeout_nanos {
+                        Err(contextra_types::ContextraError::Sandbox(
+                            "Merge operator wall-clock timeout exceeded".into(),
+                        ))
+                    } else {
+                        merge_res
+                    };
+                    match merge_res {
+                        Ok(merged_val) => {
+                            if let Some(popped_next) = cursor.pop() {
+                                cursor.advance(popped_next.source_idx).await?;
+                            }
+                            let merged_bytes = bytes::Bytes::from(merged_val);
+                            match decide_emit_filters(entry, &ctx) {
+                                VersionDecision::Keep { marks_stale } => {
+                                    writer
+                                        .write_entry(
+                                            &item.key,
+                                            &merged_bytes,
+                                            item.seq,
+                                            item.tx,
+                                            marks_stale,
+                                            false,
+                                        )
+                                        .await?;
                                 }
-                                Err(err) => {
-                                    tracing::warn!(
-                                        "Merge operator error for key {:?}: {}, retaining both versions (fail-safe)",
-                                        item.key,
-                                        err
-                                    );
-                                    failed_merge_keep = true;
+                                VersionDecision::Drop {
+                                    raise_history_floor,
+                                } => {
+                                    if let Some(seq) = raise_history_floor {
+                                        writer.raise_history_floor(seq);
+                                    }
                                 }
+                                VersionDecision::Merge => {}
+                            }
+                            last_key = Some(item.key.clone());
+                            floor_emitted = true;
+                            floor_version_seq = entry.raw_seq;
+                            writer.raise_history_floor(entry.raw_seq);
+                            handled_merge = true;
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                "Merge operator error for key {:?}: {}, retaining both versions (fail-safe)",
+                                item.key,
+                                err
+                            );
+                            failed_merge_keep = true;
+                        }
+                    }
+                }
+            }
+
+            if !handled_merge {
+                let effective = if failed_merge_keep {
+                    decide_version(entry, None, false, floor_emitted, floor_version_seq, &ctx)
+                } else {
+                    decision
+                };
+                match effective {
+                    VersionDecision::Drop {
+                        raise_history_floor,
+                    } => {
+                        if let Some(seq) = raise_history_floor {
+                            writer.raise_history_floor(seq);
+                        }
+                        // Retention-Drop lässt last_key/floor unverändert; Filter-Drops
+                        // (Grabstein-GC, Altgeneration, Löschgate) markieren den Schlüssel.
+                        if entry.raw_seq > ctx.min_snapshot_seq || !floor_emitted {
+                            last_key = Some(item.key.clone());
+                            if entry.raw_seq <= ctx.min_snapshot_seq && !failed_merge_keep {
+                                floor_emitted = true;
+                                floor_version_seq = entry.raw_seq;
                             }
                         }
                     }
-                }
-            }
-
-            if !merged {
-                // LSM Retention Rule:
-                // Keep all versions with raw_seq > min_snapshot_seq (visible to active or future snapshots)
-                // PLUS the newest version with raw_seq <= min_snapshot_seq (the "floor" version).
-                // All further, older versions for the key below min_snapshot_seq are discarded.
-                let keep = if raw_seq > min_snapshot_seq {
-                    true
-                } else if !floor_emitted {
-                    if !failed_merge_keep {
-                        floor_emitted = true;
-                        floor_version_seq = raw_seq;
-                    }
-                    true
-                } else {
-                    history_floor = history_floor.max(floor_version_seq);
-                    false
-                };
-
-                if keep {
-                    // O(1): Bytes::clone is an Arc refcount increment
-                    last_key = Some(item.key.clone());
-
-                    // FIND-STO-001: Tombstone-Retention
-                    // Only GC tombstones during FULL compaction when no snapshot references them
-                    // and no older SSTables outside this compaction round can contain older values.
-                    // NOTE: If raw_seq <= min_snapshot_seq and is_full_compaction is true, this tombstone
-                    // is the floor version. Every active snapshot sees it, so none sees anything older,
-                    // and no older SSTables exist: GC'ing it is safe.
-                    let should_gc_tombstone =
-                        is_tombstone && is_full_compaction && raw_seq <= min_snapshot_seq;
-                    let stale_gen = stale_generation_cutover(&active_gens, &item.key);
-                    let should_gc_old_gen = stale_gen.is_some_and(|cutover_seq| {
-                        is_full_compaction && cutover_seq.as_u64() <= min_snapshot_seq
-                    });
-                    let keep_stale_gen = stale_gen.is_some() && !should_gc_old_gen;
-                    if should_gc_old_gen {
-                        if let Some(cutover_seq) = stale_gen {
-                            history_floor = history_floor.max(cutover_seq.as_u64());
+                    VersionDecision::Keep { marks_stale } => {
+                        last_key = Some(item.key.clone());
+                        if entry.raw_seq <= ctx.min_snapshot_seq
+                            && !floor_emitted
+                            && !failed_merge_keep
+                        {
+                            floor_emitted = true;
+                            floor_version_seq = entry.raw_seq;
                         }
-                    }
-                    let skip_erased = erase_filter_opt.as_ref().is_some_and(|f| {
-                        f.decide(item.key.as_ref(), raw_seq, is_tombstone)
-                            == crate::erasure::filter::Decision::Drop
-                    });
-                    if !should_gc_tombstone && !should_gc_old_gen && !skip_erased {
-                        let entry_bytes = (item.key.len() + item.value.len() + 16) as u64; // +16 für Overhead
-                        builder
-                            .add(&item.key, &item.value, item.seq, item.tx)
+                        writer
+                            .write_entry(
+                                &item.key,
+                                &item.value,
+                                item.seq,
+                                item.tx,
+                                marks_stale,
+                                true,
+                            )
                             .await?;
-                        stale |= is_tombstone
-                            || keep_stale_gen
-                            || written_key.as_ref() == Some(&item.key);
-                        written_key = Some(item.key.clone());
-
-                        io_bucket.charge(entry_bytes).await;
                     }
+                    VersionDecision::Merge => {}
                 }
             }
 
-            // Immediately fetch the next item from the source stream
-            if let Some((key, value, seq, tx)) = stream_at(&mut streams, item.source_idx)?
-                .next_entry()
-                .await?
-            {
-                heap.push(HeapItem {
-                    key,
-                    value,
-                    seq,
-                    tx,
-                    source_idx: item.source_idx,
-                });
-            }
+            cursor.advance(item.source_idx).await?;
         }
-        let (_metadata, witness) = builder.finish_durable()?;
-        Ok(MergeOutput {
-            history_floor,
-            stale,
-            witness,
-        })
+
+        writer.finish()
     }
 
     /// Freier Name für eine Engine ohne Store, also ohne Vergabe durch das `MANIFEST`.
@@ -1368,6 +1515,124 @@ mod b599_tests {
                 .read()
                 .get(&(TenantId(1), CatalogColId(1))),
             Some(&(GenerationId(1), cutover))
+        );
+    }
+
+    #[test]
+    fn decide_version_retention_und_snapshot_pins() {
+        let active = ActiveGenMap::new();
+        let ctx = VersionContext {
+            min_snapshot_seq: 10,
+            is_full_compaction: false,
+            merge_enabled: false,
+            active_gens: &active,
+            erase_filter: None,
+        };
+        let pinned = VersionEntry {
+            key: b"k",
+            raw_seq: 11,
+            is_tombstone: false,
+        };
+        assert_eq!(
+            decide_version(pinned, None, false, true, 9, &ctx),
+            VersionDecision::Keep { marks_stale: false }
+        );
+        let floor = VersionEntry {
+            key: b"k",
+            raw_seq: 10,
+            is_tombstone: false,
+        };
+        assert_eq!(
+            decide_version(floor, None, false, false, 0, &ctx),
+            VersionDecision::Keep { marks_stale: false }
+        );
+        let older = VersionEntry {
+            key: b"k",
+            raw_seq: 5,
+            is_tombstone: false,
+        };
+        assert_eq!(
+            decide_version(older, None, false, true, 10, &ctx),
+            VersionDecision::Drop {
+                raise_history_floor: Some(10),
+            }
+        );
+    }
+
+    #[test]
+    fn decide_version_tombstone_gc_nur_bei_vollverdichtung() {
+        let active = ActiveGenMap::new();
+        let tomb = VersionEntry {
+            key: b"k",
+            raw_seq: 10,
+            is_tombstone: true,
+        };
+        let partial = VersionContext {
+            min_snapshot_seq: 10,
+            is_full_compaction: false,
+            merge_enabled: false,
+            active_gens: &active,
+            erase_filter: None,
+        };
+        assert_eq!(
+            decide_version(tomb, None, false, false, 0, &partial),
+            VersionDecision::Keep { marks_stale: true }
+        );
+        let full = VersionContext {
+            is_full_compaction: true,
+            ..partial
+        };
+        assert_eq!(
+            decide_version(tomb, None, false, false, 0, &full),
+            VersionDecision::Drop {
+                raise_history_floor: None,
+            }
+        );
+    }
+
+    #[test]
+    fn decide_version_merge_und_altgeneration() {
+        let tenant = TenantId(1);
+        let col = CatalogColId(2);
+        let cutover = CommitSeq::from_wire(15);
+        let mut active = ActiveGenMap::new();
+        active.insert((tenant, col), (GenerationId(1), cutover));
+        let ctx = VersionContext {
+            min_snapshot_seq: 20,
+            is_full_compaction: true,
+            merge_enabled: true,
+            active_gens: &active,
+            erase_filter: None,
+        };
+        let cur = VersionEntry {
+            key: b"k",
+            raw_seq: 9,
+            is_tombstone: false,
+        };
+        let next = VersionEntry {
+            key: b"k",
+            raw_seq: 8,
+            is_tombstone: false,
+        };
+        assert_eq!(
+            decide_version(cur, Some(next), false, false, 0, &ctx),
+            VersionDecision::Merge
+        );
+        assert_eq!(
+            decide_version(cur, Some(next), true, false, 0, &ctx),
+            VersionDecision::Keep { marks_stale: false }
+        );
+        let old_gen_key = crate::record::record_key(tenant, col, GenerationId(0), ChunkSlot(0));
+        let old_gen_entry = VersionEntry {
+            key: &old_gen_key,
+            raw_seq: 10,
+            is_tombstone: false,
+        };
+        assert_eq!(
+            decide_version(old_gen_entry, None, false, false, 0, &ctx),
+            VersionDecision::Drop {
+                raise_history_floor: Some(15),
+            }
         );
     }
 }

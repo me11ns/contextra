@@ -8,10 +8,14 @@ use contextra_ports::WalOp;
 use contextra_types::{ContextraError, Result};
 
 /// Größte Schlüssellänge in Byte; SSTable-Index und -Blöcke speichern die Länge als `u16`.
+// Unter `cfg(contextra_loom)` wird `lsm` ohne diese Re-Exporte kompiliert.
+#[cfg_attr(contextra_loom, allow(unreachable_pub))]
 pub const MAX_KEY_SIZE: usize = 65_535;
 
 /// Größter Wert, den ein **neuer** Commit schreiben darf (15 MiB). Liegt mit Abstand unter
 /// der SSTable-Blockgrenze, die jeder ältere Leser durchsetzt.
+// Unter `cfg(contextra_loom)` wird `lsm` ohne diese Re-Exporte kompiliert.
+#[cfg_attr(contextra_loom, allow(unreachable_pub))]
 pub const MAX_VALUE_SIZE: usize = 15 * 1024 * 1024;
 
 /// Größter SSTable-Block, den der Leser annimmt (16 MiB).

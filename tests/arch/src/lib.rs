@@ -1133,7 +1133,7 @@ pub const SYNC_AUSNAHMEN: &[SyncAusnahme] = &[
         seit: "2026-12-09",
     },
     SyncAusnahme {
-        pfad: "crates/contextra-store/src/wal/mfw5.rs",
+        pfad: "crates/contextra-store/src/wal/mfw5/reader.rs",
         max: 2,
         grund: "Store-Durable-Pfad außerhalb sys; Ablösung mit store V0/V3E (D-109)",
         seit: "2026-12-09",

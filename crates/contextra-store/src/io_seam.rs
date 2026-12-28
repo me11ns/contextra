@@ -874,39 +874,6 @@ impl StoreIo {
             .map_err(|e| ContextraError::Storage(format!("Join error: {}", e).into()))?
     }
 
-    /// Performs fsync on the file at `path` (opens it read-only and syncs).
-    ///
-    /// Windows has no file-by-path sync here (E20) and reports `Unsupported`.
-    pub async fn sync_file(&self, path: &Path) -> Result<()> {
-        #[cfg(not(windows))]
-        {
-            let file = self
-                .open_async(path, VfsOpenOptions::read_only())
-                .await
-                .map_err(|e| {
-                    ContextraError::Storage(
-                        format!("File open failed for fsync on {}: {e}", path.display()).into(),
-                    )
-                })?;
-            tokio::task::spawn_blocking(move || file.sync_all())
-                .await
-                .map_err(|e| ContextraError::Storage(format!("Join error: {}", e).into()))?
-                .map_err(|e| {
-                    ContextraError::Storage(
-                        format!("File fsync failed for {}: {e}", path.display()).into(),
-                    )
-                })
-        }
-        #[cfg(windows)]
-        {
-            let _ = path;
-            Err(ContextraError::Io(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "Windows file sync is unsupported under E20",
-            )))
-        }
-    }
-
     /// Syncs directory metadata.
     pub async fn sync_dir(&self, path: &Path) -> Result<()> {
         let this = self.clone();

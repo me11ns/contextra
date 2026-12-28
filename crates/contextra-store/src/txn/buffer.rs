@@ -26,11 +26,10 @@
 //! - Globales Byte-Budget über alle Transaktionen hinweg (`max_total_staged_bytes`).
 
 // FILE-CONTEXT
-// ZWECK: Shard-basierter Transaktionsbuffer für das Staging von 2-Phase-Commit Index-Operationen, ReadSet-Limits & Watermark-Tracking.
-// INVARIANTEN: Shard-Isolation per TxId; Niemals zwei Shards gleichzeitig sperren (Deadlock-Prävention); Bounded ReadSet via try_register_read.
+// ZWECK: Shard-basierter Transaktionsbuffer für das Staging von 2-Phase-Commit Index-Operationen & Watermark-Tracking.
+// INVARIANTEN: Shard-Isolation per TxId; Niemals zwei Shards gleichzeitig sperren (Deadlock-Prävention).
 // HOTSPOTS: 110-380
 // NICHT-OFFENSICHTLICH: Orphan Reaper & min_read_snapshot führen getrennte Locks pro Shard 0..N-1 durch; keinesfalls verschachtelt.
-// SIEHE AUCH: crates/contextra-store/src/txn/ssi.rs
 
 // INVARIANT: Sharded Transaction Buffer für lock-freie Concurrency.
 
@@ -55,9 +54,6 @@ pub const DEFAULT_SHARD_COUNT: usize = 64;
 /// Empfohlene Maximalanzahl an Operationen pro Einzelschreibtransaktion (10.000 Operationen).
 // AI-TAG[SMELL][MINOR] RESOLVED: AGT-CORE-001 — Bounded staging capacity enforced (TS:2026-08-29T12:00:00Z) (SESSION: a3f29c1d)
 pub const DEFAULT_MAX_OPS_PER_TX: usize = 10_000;
-
-/// Standard-Maximalanzahl an getrackten Lese-Schlüsseln pro Transaktion (100.000 Schlüssel).
-pub const DEFAULT_MAX_READ_SET_KEYS: usize = 100_000;
 
 /// Standard-Maximalgröße für gepufferte Rohdaten pro Einzelschreibtransaktion (16 MiB).
 pub const DEFAULT_MAX_TX_STAGED_BYTES: usize = 16 * 1024 * 1024;
@@ -240,7 +236,7 @@ impl KeyShard {
     }
 }
 
-/// Verwaltet gepufferte Transaktionen, deren Staging-Operationen und ReadSets.
+/// Verwaltet gepufferte Transaktionen und deren Staging-Operationen.
 ///
 /// ### Synchronisations- und Sperrstrategie:
 /// Jeder Shard besitzt ein eigenes `contextra_sync::RwLock`. Leseoperationen erfordern ein Read-Lock,
@@ -384,7 +380,7 @@ impl<T: Clone> TxBuffer<T> {
     /// ### Ablauf:
     /// 1. Shard-Index für `tx` per Hash berechnen.
     /// 2. Shard exklusiv sperren (`write`).
-    /// 3. Neuen Operationsvektor mit Zeitstempel anlegen, ReadSet initialisieren und Byte-Zähler auf 0 setzen.
+    /// 3. Neuen Operationsvektor mit Zeitstempel anlegen und Byte-Zähler auf 0 setzen.
     pub fn begin_at(&self, tx: TxId, at_nanos: u64) {
         let shard_idx = self.shard_idx(tx);
         if let Some(shard_lock) = self.shards.get(shard_idx) {
@@ -622,7 +618,7 @@ impl<T: Clone> TxBuffer<T> {
     /// 1. Iteriere aufsteigend über die Shards (0 bis $N-1$).
     /// 2. Versuche Sperre via `try_write()` zu erhalten (nicht blockierend!).
     /// 3. Entferne alle Transaktionen, deren Alter `tx_timeout` überschreitet.
-    /// 4. Gebe für jede entfernte Transaktion deren ReadSet und Staging-Bytes frei.
+    /// 4. Gebe für jede entfernte Transaktion deren Staging-Bytes frei.
     /// 5. `thread::yield_now()` nach jedem Shard ausführen, um parallelen Schreibern Vorrang zu gewähren.
     pub fn reap_orphans_bounded_at(&self, max: usize, now_nanos: u64) -> Vec<TxId> {
         self.reap_collect(max, now_nanos)
