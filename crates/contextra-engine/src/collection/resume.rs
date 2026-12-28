@@ -85,9 +85,10 @@ impl CollectionHandle {
         Ok((done, failed))
     }
 
-    /// Beendet die offenen Aufträge dieser Collection, die nicht die `roots` selbst betreffen,
-    /// bevor nach deren Ableitungen gesucht wird: Ihre Datensätze sind gesperrt und damit für
-    /// die Suche unsichtbar, können eine Wurzel aber noch auf der Platte nennen (`D-219`).
+    /// Beendet die offenen Aufträge dieser Collection, die nicht die `roots` selbst betreffen;
+    /// ein Fehler eines Auftrags ist der Fehler des Aufrufs. Ihre Datensätze sind gesperrt und
+    /// damit für Suchen unsichtbar, können aber noch auf der Platte stehen: vor der Suche nach
+    /// Ableitungen (`D-219`) und vor jedem `Purged` von `purge_retired` (`B-749d`).
     pub(super) async fn finish_other_jobs(&self, roots: &[DocKey]) -> Result<()> {
         let own: Vec<Bytes> = roots
             .iter()
@@ -676,20 +677,6 @@ impl CollectionHandle {
             }
         }
         Ok(intents)
-    }
-
-    /// Manifestschlüssel aller offenen Journal-Aufträge dieser Collection.
-    pub(super) fn open_job_manifest_keys(&self) -> BTreeSet<Bytes> {
-        self.storage
-            .erasure_kernel()
-            .open_jobs()
-            .iter()
-            .flat_map(manifest_keys_of)
-            .filter(|key| {
-                matches!(decode_manifest_key(key),
-                    Some((tenant, col, _)) if tenant == self.tenant && col == self.col)
-            })
-            .collect()
     }
 
     async fn pending_documents(&self) -> Result<usize> {

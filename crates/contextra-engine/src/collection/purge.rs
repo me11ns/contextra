@@ -1843,17 +1843,9 @@ impl CollectionHandle {
                 outcome.stage = EraseStage::Purging;
             }
         } else {
-            let _run = self.erasure.run.lock().await;
-            let own = self.open_job_manifest_keys();
-            if !own.is_empty() {
-                let (_, failed) = self.drive_open_jobs(Some(&own)).await?;
-                if let Some((_, err)) = failed.into_iter().next() {
-                    return Err(err);
-                }
-                if !self.open_job_manifest_keys().is_empty() {
-                    outcome.stage = EraseStage::Purging;
-                }
-            }
+            // Auch Aufträge ohne Manifestschlüssel: Sie halten alte Fassungen lebender
+            // Dokumente, die das Gate vor dem Scan versteckt (`B-749d`).
+            self.finish_other_jobs(&[]).await?;
         }
         outcome.crypto_erased = all_crypto_erased;
         // Abgelöste Generationen sind jetzt leer; der Index wird beim nächsten Bedarf neu gebaut.
