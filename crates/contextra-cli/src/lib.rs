@@ -720,14 +720,7 @@ fn set_derived(slot: &mut Option<DerivedPolicy>, value: DerivedPolicy) -> Result
 }
 
 fn parse_reason(raw: &str) -> Result<ErasureReason, &'static str> {
-    match raw {
-        "user_request" => Ok(ErasureReason::UserRequest),
-        "legal_request" => Ok(ErasureReason::LegalRequest),
-        "retention_expiry" => Ok(ErasureReason::RetentionExpiry),
-        "operator_action" => Ok(ErasureReason::OperatorAction),
-        "tenant_offboarding" => Ok(ErasureReason::TenantOffboarding),
-        _ => Err(USAGE),
-    }
+    raw.parse::<ErasureReason>().map_err(|_| USAGE)
 }
 
 fn parse_erase(

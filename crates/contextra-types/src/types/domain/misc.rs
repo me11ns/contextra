@@ -13,6 +13,21 @@ use crate::types::domain::{DocId, EntityId, TxId};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// Kodiert eine Bytefolge als kleingeschriebenen Hex-String (ohne Panik- oder Slicing-Pfade).
+pub fn encode_hex(bytes: &[u8]) -> String {
+    const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for &byte in bytes {
+        if let Some(&hi) = HEX_DIGITS.get(usize::from(byte >> 4)) {
+            out.push(char::from(hi));
+        }
+        if let Some(&lo) = HEX_DIGITS.get(usize::from(byte & 0x0f)) {
+            out.push(char::from(lo));
+        }
+    }
+    out
+}
+
 mod hex {
     use serde::{Deserialize, Deserializer, Serializer};
 
@@ -20,14 +35,7 @@ mod hex {
     where
         S: Serializer,
     {
-        let mut hex_str = String::with_capacity(64);
-        for &b in bytes {
-            use std::fmt::Write;
-            if write!(&mut hex_str, "{:02x}", b).is_err() {
-                return Err(serde::ser::Error::custom("formatting hex failed"));
-            }
-        }
-        serializer.serialize_str(&hex_str)
+        serializer.serialize_str(&super::encode_hex(bytes))
     }
 
     pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<[u8; 32], D::Error>

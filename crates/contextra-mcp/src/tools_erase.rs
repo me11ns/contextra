@@ -189,14 +189,8 @@ pub(crate) fn disk_check_label(check: DiskCheck) -> &'static str {
 }
 
 fn parse_reason_str(raw: &str) -> Result<ErasureReason, McpError> {
-    match raw {
-        "user_request" => Ok(ErasureReason::UserRequest),
-        "legal_request" => Ok(ErasureReason::LegalRequest),
-        "retention_expiry" => Ok(ErasureReason::RetentionExpiry),
-        "operator_action" => Ok(ErasureReason::OperatorAction),
-        "tenant_offboarding" => Ok(ErasureReason::TenantOffboarding),
-        _ => Err(McpError::invalid_params("invalid or missing reason")),
-    }
+    raw.parse::<ErasureReason>()
+        .map_err(|_| McpError::invalid_params("invalid or missing reason"))
 }
 
 fn reason(args: &Value) -> Result<ErasureReason, McpError> {

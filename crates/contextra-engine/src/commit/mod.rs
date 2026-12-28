@@ -6,7 +6,7 @@
 pub(crate) mod prepare;
 
 use contextra_ports::{CommitOutcome, CommitRequest};
-use contextra_store::record::{ManifestSource, MetadataScalar, RecordFlags, UpsertPlan};
+use contextra_store::record::{ManifestSource, MetadataScalar, RecordFlags};
 use contextra_types::{CollectionName, CommitSeq, DocKey, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -52,8 +52,6 @@ pub enum WriteOutcome {
 #[derive(Debug)]
 pub(crate) struct PreparedCommit {
     pub(crate) request: CommitRequest,
-    #[allow(dead_code)]
-    pub(crate) plan: UpsertPlan,
     pub(crate) next_version: u64,
 }
 

@@ -48,3 +48,7 @@ S1 `ErasureError::kind()`, S2 Erasure-Pfad ohne Gate, S3 validierende Deserialis
 Geprüft: Crate-Tests (134 + 3 + 144 + 5), `cargo check --workspace --all-targets`, `clippy -D warnings`, Zero-Panic-Lauf, `fmt`, Benches im Testmodus (ohne Messung). Rot-Probe: 8 von 8 Tests in `tests/grenzen_und_redaktion_suite.rs` scheitern ohne die Korrekturen.
 
 Zeilenabdeckung `src/`: 90,48 % auf 97,74 % (90 von 3988 offen, Tests in `src` mitgezählt). Offen sind überwiegend `panic!`-Arme und Meldungstexte der Tests in `src`. In Produktionscode: nicht auslösbare Zweige (`write!` in einen `String` in `types/domain/misc.rs`, `Category::Io` in `json_error_summary`, `ProvenanceSignalKind::EdgeReinforcement.as_str` nur im Sortiergleichstand).
+
+## Erledigt (Audit 2026-12-28)
+
+- `B-115` (Types-Anteil, additiv nach `D-194`): `impl FromStr for ErasureReason` mit `ParseErasureReasonError` (genau die fünf kanonischen Strings aus `cli`/`mcp`) sowie zero-panic `encode_hex(bytes: &[u8]) -> String` in `types/domain/misc.rs` (wird von `mod hex::serialize` genutzt und ersetzt den nicht auslösbaren `write!`-Fehlerpfad). Aufrufer in `cli`, `mcp` und `engine` werden im Folgeschritt umgestellt.

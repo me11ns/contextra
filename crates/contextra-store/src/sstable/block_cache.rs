@@ -12,9 +12,10 @@
 //!   erneuter Zugriff befördert den Block direkt in `Main`.
 
 use bytes::Bytes;
-use contextra_types::{DetMap, DetSet};
+use contextra_types::{DetBuildHasher, DetMap, DetSet};
 use parking_lot::RwLock;
 use std::collections::VecDeque;
+use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
@@ -389,7 +390,6 @@ impl PaddedShard {
 
 pub struct BlockCache {
     shards: Vec<PaddedShard>,
-    hash_builder: ahash::RandomState,
 }
 
 impl BlockCache {
@@ -405,26 +405,12 @@ impl BlockCache {
             .map(|_| PaddedShard::new(cap_shard))
             .collect();
 
-        // P28 / B11: Deterministic documented seeds for BlockCache shard hashing.
-        const BLOCK_CACHE_SEED_0: u64 = 0x9e37_79b9_7f4a_7c15;
-        const BLOCK_CACHE_SEED_1: u64 = 0x243f_6a88_85a3_08d3;
-        const BLOCK_CACHE_SEED_2: u64 = 0x1319_8a2e_0370_7344;
-        const BLOCK_CACHE_SEED_3: u64 = 0xa409_3822_299f_31d0;
-
-        Self {
-            shards,
-            hash_builder: ahash::RandomState::with_seeds(
-                BLOCK_CACHE_SEED_0,
-                BLOCK_CACHE_SEED_1,
-                BLOCK_CACHE_SEED_2,
-                BLOCK_CACHE_SEED_3,
-            ),
-        }
+        Self { shards }
     }
 
     #[inline]
     pub fn shard_idx(&self, file_id: u64, offset: u64) -> usize {
-        let hash = self.hash_builder.hash_one((file_id, offset));
+        let hash = DetBuildHasher.hash_one((file_id, offset));
         crate::util::hash_index(hash, self.shards.len())
     }
 

@@ -272,3 +272,13 @@ fn test_edge_try_new_invalid_inputs() {
         matches!(res_negative, Err(ContextraError::InvalidInput(msg)) if msg.contains("Edge weight must be finite and non-negative"))
     );
 }
+
+#[test]
+/// Prüft `encode_hex` für leeren Slice, typische Bytefolgen und Randwerte (`0x00`, `0xff`).
+fn test_encode_hex() {
+    assert_eq!(encode_hex(&[]), "");
+    assert_eq!(encode_hex(&[0x00]), "00");
+    assert_eq!(encode_hex(&[0xff]), "ff");
+    assert_eq!(encode_hex(&[0x00, 0x0a, 0x1f, 0xab, 0xff]), "000a1fabff");
+    assert_eq!(encode_hex(&[0xde, 0xad, 0xbe, 0xef]), "deadbeef");
+}

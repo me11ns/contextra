@@ -8,7 +8,6 @@
 
 use crate::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::sync::RwLock;
-use ahash::{AHashMap, RandomState};
 use contextra_ports::erasure::{DocScope, KeyPattern, KeyScope, Verdict};
 use contextra_ports::gate::{DiscardRule, GateDecision, RangeGate, ReadGate};
 
@@ -23,28 +22,13 @@ macro_rules! ranked_snap {
         guard
     }};
 }
-use contextra_types::{DocId, ErasureId, Seq, TenantId};
+use contextra_types::{DetMap, DocId, ErasureId, Seq, TenantId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 #[cfg(not(contextra_loom))]
 use std::sync::OnceLock;
 
-const GATE_HASH_SEED_0: u64 = 0x517c_c1b7_2722_0a95;
-const GATE_HASH_SEED_1: u64 = 0x9e37_79b9_7f4a_7c15;
-const GATE_HASH_SEED_2: u64 = 0x243f_6a88_85a3_08d3;
-const GATE_HASH_SEED_3: u64 = 0x1319_8a2e_0370_7344;
-
 const MAX_PREFIX_LENGTHS: usize = 64;
-
-#[inline]
-fn fixed_hasher() -> RandomState {
-    RandomState::with_seeds(
-        GATE_HASH_SEED_0,
-        GATE_HASH_SEED_1,
-        GATE_HASH_SEED_2,
-        GATE_HASH_SEED_3,
-    )
-}
 
 /// Phase eines aktiven Gate-Eintrags (§6.1).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -157,21 +141,11 @@ fn rules_contain(scope: &KeyScope, key: &[u8]) -> bool {
 }
 
 /// O(Präfixlängen)-Schlüsselindex für `KeyScope` (§6.1.1).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct KeyIndex {
-    exact: AHashMap<Box<[u8]>, SmallJobSet, RandomState>,
-    by_len: BTreeMap<usize, AHashMap<Box<[u8]>, SmallJobSet, RandomState>>,
+    exact: DetMap<Box<[u8]>, SmallJobSet>,
+    by_len: BTreeMap<usize, DetMap<Box<[u8]>, SmallJobSet>>,
     fallback_linear: bool,
-}
-
-impl Default for KeyIndex {
-    fn default() -> Self {
-        Self {
-            exact: AHashMap::with_hasher(fixed_hasher()),
-            by_len: BTreeMap::new(),
-            fallback_linear: false,
-        }
-    }
 }
 
 impl KeyIndex {
@@ -190,10 +164,7 @@ impl KeyIndex {
                             .insert(job_idx);
                     }
                     KeyPattern::Prefix(p) => {
-                        let map = idx
-                            .by_len
-                            .entry(p.len())
-                            .or_insert_with(|| AHashMap::with_hasher(fixed_hasher()));
+                        let map = idx.by_len.entry(p.len()).or_default();
                         map.entry(p.clone().into_boxed_slice())
                             .or_default()
                             .insert(job_idx);

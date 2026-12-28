@@ -30,7 +30,7 @@ Thread-Safety: `Send + Sync + 'static` (`Arc<LsmStorage>`). `Drop` ruft aktuell 
 | `fn pressure_receiver(&self) -> watch::Receiver<SystemPressure>` | Lock-freier Klon des `watch::Receiver` | A |
 | `async fn scan_bytes(&self, start: Bound<&[u8]>, end: Bound<&[u8]>, limit: Option<usize>) -> Result<Vec<(Bytes, Bytes)>>` | Zero-Copy-Bereichsscan (`WP-R1`); gibt Leselocks vor SST-I/O frei und nutzt `SstableReader::seek_start_block` | A |
 | `async fn get_tracked(&self, TxId, &[u8])` · `get_at_seq_tracked(..)` · `scan_prefix_tracked(..)` | SSI-Read-Tracking; **SOLL (`S-05`, `F3.5`):** `scan_prefix_tracked` ruft `ReadSet::record_prefix` auf | A |
-| `fn set_metrics_sink(&self, Arc<dyn MetricsSink>)` · `metrics_sink()` · `with_metrics_sink()` · `set_clock()` · `clock()` · `with_clock()` | `parking_lot::RwLock`-Swap ohne `.await` | A (`set_metrics_sink`), B |
+| `fn set_metrics_sink(&self, Arc<dyn MetricsSink>)` · `metrics_sink()` · `set_clock()` · `clock()` · `with_clock()` | `parking_lot::RwLock`-Swap ohne `.await` | A (`set_metrics_sink`), B |
 | `fn register_observer` / `deregister_observer` / `set_max_observer_latency` / `max_observer_latency` / `has_observers` | Nicht-blockierende Post-Commit-Observer mit Circuit-Breaker (`DEFAULT_MAX_OBSERVER_LATENCY = 1 ms`) | B |
 | `fn last_applied_seq(&self) -> u64` · `fn health(&self) -> StorageHealth` · `fn request_flush(&self)` | `StorageHealth::{Healthy, FlushFailing, JournalPoisoned, DiskFull}`; bei mehreren Ursachen gewinnt `JournalPoisoned` vor `DiskFull` vor `FlushFailing` (`SB-34`) | B |
 | `pub snapshot_registry: Arc<SnapshotRegistry>` | **IST** `pub`-Feld; **SOLL (`DEC-20`):** Accessor `snapshot_registry(&self) -> &Arc<SnapshotRegistry>`, danach Feld `pub(crate)` | A |

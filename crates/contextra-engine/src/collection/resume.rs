@@ -21,8 +21,8 @@ use contextra_ports::erasure::{ErasureError, JobView, KeyPattern};
 use contextra_ports::{CommitRequest, StagedOp, StorageEngine};
 use contextra_store::record::{decode_manifest_key, manifest_key};
 use contextra_types::{
-    CatalogColId, ContextraError, DocKey, EraseTarget as PortEraseTarget, ErasureException,
-    ErasureId, ErasurePolicy, ErasureReason, Result, TenantId, TxId,
+    encode_hex, CatalogColId, ContextraError, DocKey, EraseTarget as PortEraseTarget,
+    ErasureException, ErasureId, ErasurePolicy, ErasureReason, Result, TenantId, TxId,
 };
 
 use super::purge::{DocRecords, ErasureMarks, ScanCoverage, MAX_ERASE_BATCH_DOCS};
@@ -299,7 +299,7 @@ impl CollectionHandle {
         };
         for part in kernel::split_patterns(patterns) {
             let id = kernel::erasure_id(&self.install_key, self.tenant, now_ms, &part)?;
-            let target_key = format!("receipt-ttl-{}", hex_id(id));
+            let target_key = format!("receipt-ttl-{}", encode_hex(&id.0));
             let job = || kernel::NewJob {
                 id,
                 target: PortEraseTarget::Document {
@@ -348,7 +348,7 @@ impl CollectionHandle {
             return Ok(None);
         }
         Ok(self.receipt(doc_key).await?.map(|r| ErasureReceipt {
-            erasure_id: hex_id(r.id),
+            erasure_id: encode_hex(&r.id.0),
             completed_at_ms: r.completed_at_ms,
             exceptions: r.exceptions,
             derived_kept: r
@@ -552,7 +552,7 @@ impl CollectionHandle {
             DiskFinding::Open | DiskFinding::NotCheckable => return Ok(ErasureEvidence::Unscanned),
         };
         Ok(ErasureEvidence::Purged {
-            erasure_id: hex_id(receipt.id),
+            erasure_id: encode_hex(&receipt.id.0),
             completed_at_ms: receipt.completed_at_ms,
             basis,
         })
@@ -1076,10 +1076,6 @@ async fn scan(root: std::path::PathBuf, marks: ErasureMarks) -> Result<(ErasureM
         Ok::<_, ContextraError>((marks, hits))
     })
     .await?
-}
-
-fn hex_id(id: ErasureId) -> String {
-    id.0.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Manifestschlüssel im Auftrag.

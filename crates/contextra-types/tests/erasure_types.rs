@@ -851,3 +851,31 @@ fn alte_ausnahmen_bleiben_lesbar_und_hardlink_ueberlebt_den_rundlauf() {
         neu
     );
 }
+
+/// `B-115`: `ErasureReason::from_str` akzeptiert genau die fünf kanonischen Bezeichner.
+#[test]
+fn b115_erasure_reason_from_str() {
+    use contextra_types::{ErasureReason, ParseErasureReasonError};
+    use std::str::FromStr;
+
+    let faelle = [
+        ("user_request", ErasureReason::UserRequest),
+        ("legal_request", ErasureReason::LegalRequest),
+        ("retention_expiry", ErasureReason::RetentionExpiry),
+        ("operator_action", ErasureReason::OperatorAction),
+        ("tenant_offboarding", ErasureReason::TenantOffboarding),
+    ];
+    for (roh, erwartet) in faelle {
+        assert_eq!(ErasureReason::from_str(roh), Ok(erwartet));
+    }
+
+    for ungueltig in ["", "USER_REQUEST", "user-request", " user_request", "other"] {
+        assert_eq!(
+            ErasureReason::from_str(ungueltig),
+            Err(ParseErasureReasonError)
+        );
+    }
+
+    let err: Box<dyn std::error::Error> = Box::new(ParseErasureReasonError);
+    assert_eq!(err.to_string(), "invalid erasure reason");
+}

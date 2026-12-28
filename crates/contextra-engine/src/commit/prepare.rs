@@ -323,7 +323,6 @@ pub(crate) fn prepare_write_with_chunk_offset(
             }];
             Ok(Some(PreparedCommit {
                 request: CommitRequest::SubmitBatch { ops },
-                plan,
                 next_version,
             }))
         }
@@ -389,7 +388,6 @@ pub(crate) fn prepare_write_with_chunk_offset(
 
             Ok(Some(PreparedCommit {
                 request: CommitRequest::SubmitBatch { ops },
-                plan,
                 next_version,
             }))
         }
@@ -483,7 +481,6 @@ pub(crate) fn prepare_sealed_write_with_chunk_offset(
             Ok(Some((
                 PreparedCommit {
                     request: CommitRequest::SubmitBatch { ops },
-                    plan,
                     next_version,
                 },
                 pending,
@@ -566,7 +563,6 @@ pub(crate) fn prepare_sealed_write_with_chunk_offset(
             Ok(Some((
                 PreparedCommit {
                     request: CommitRequest::SubmitBatch { ops },
-                    plan,
                     next_version,
                 },
                 pending,

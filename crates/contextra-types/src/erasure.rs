@@ -261,6 +261,33 @@ pub enum ErasureReason {
     TenantOffboarding,
 }
 
+/// Fehler beim Parsen eines [`ErasureReason`] aus einem Bezeichner-String.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParseErasureReasonError;
+
+impl fmt::Display for ParseErasureReasonError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid erasure reason")
+    }
+}
+
+impl std::error::Error for ParseErasureReasonError {}
+
+impl core::str::FromStr for ErasureReason {
+    type Err = ParseErasureReasonError;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw {
+            "user_request" => Ok(Self::UserRequest),
+            "legal_request" => Ok(Self::LegalRequest),
+            "retention_expiry" => Ok(Self::RetentionExpiry),
+            "operator_action" => Ok(Self::OperatorAction),
+            "tenant_offboarding" => Ok(Self::TenantOffboarding),
+            _ => Err(ParseErasureReasonError),
+        }
+    }
+}
+
 /// Richtlinie zur Behandlung erneuter Einfügungen unter demselben Schlüssel.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Debug, Default)]
 pub enum ReinsertPolicy {

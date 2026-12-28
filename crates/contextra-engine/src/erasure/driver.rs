@@ -303,12 +303,11 @@ fn marker_key(
     doc_hex: &str,
 ) -> Result<Bytes> {
     let mut key = prefix.to_string();
-    for byte in keyed_id(
+    let id = keyed_id(
         install_key,
         &format!("{domain}/{}/{}/{doc_hex}", tenant.as_u64(), col.as_u32()),
-    )? {
-        key.push_str(&format!("{byte:02x}"));
-    }
+    )?;
+    key.push_str(&contextra_types::encode_hex(&id));
     Ok(Bytes::from(key))
 }
 

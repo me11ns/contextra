@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use contextra_crypto::InstallKey;
-use contextra_types::{DegradedSignal, DocKey, Result};
+use contextra_types::{encode_hex, DegradedSignal, DocKey, Result};
 
 /// Eingabekandidat für den Kontext-Packer.
 #[derive(Debug, Clone)]
@@ -172,26 +172,12 @@ pub(crate) fn derive_non_colliding_marker(
             format!("{counter}:{block_text}")
         };
         let bytes = install_key.marker(&input)?;
-        let hex = encode_hex8(&bytes);
+        let hex = encode_hex(&bytes);
         if !block_text.contains(&hex) {
             return Ok(hex);
         }
         counter = counter.saturating_add(1);
     }
-}
-
-fn encode_hex8(bytes: &[u8; 8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(16);
-    for &b in bytes {
-        let hi = usize::from(b >> 4);
-        let lo = usize::from(b & 0x0f);
-        if let (Some(&c1), Some(&c2)) = (HEX.get(hi), HEX.get(lo)) {
-            out.push(c1 as char);
-            out.push(c2 as char);
-        }
-    }
-    out
 }
 
 /// Reine Funktion: packt `candidates` deterministisch unter `opts` und `install_key`.
@@ -408,7 +394,7 @@ mod tests {
     fn marker_in_text_yields_other_marker() {
         let (_dir, key) = test_install_key();
         let base = "Hallo Welt";
-        let m0 = encode_hex8(&key.marker(base).unwrap());
+        let m0 = encode_hex(&key.marker(base).unwrap());
         let text_with_marker = format!("{base} {m0}");
         let m1 = derive_non_colliding_marker(&key, &text_with_marker).unwrap();
         assert!(!text_with_marker.contains(&m1));

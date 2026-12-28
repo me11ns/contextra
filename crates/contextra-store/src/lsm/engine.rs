@@ -1044,12 +1044,6 @@ impl LsmStorage {
         *self.metrics_sink.write() = sink;
     }
 
-    /// Configures the [`contextra_ports::MetricsSink`] fluently.
-    pub fn with_metrics_sink(self, sink: Arc<dyn contextra_ports::MetricsSink>) -> Self {
-        *self.metrics_sink.write() = sink;
-        self
-    }
-
     /// Returns the currently configured clock port.
     pub fn clock(&self) -> Arc<dyn contextra_ports::Clock> {
         self.clock.read().clone()

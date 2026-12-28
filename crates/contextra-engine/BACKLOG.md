@@ -36,6 +36,14 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 | `B-748` | P3 | Verbleibende Designgrenzen zu `B-742`/`B-762` (`retired_uris`-Leak & Wellen-Resume >1024 erledigt und verifiziert): (1) Die URI eines weich gelöschten Dokuments mit eigenem `DocKey` liegt nur im RAM (`retired_uris`); nach Neustart fehlt sie in den Marken (Persistenz wäre selbst ein Rest). (2) Ein Abbruch nach dem Löschlauf und vor dem Scan hinterlässt keine Datensätze mehr; dort bleibt es beim Siegel (`D-226`). | — | `D-222`, `D-226` | Verifiziert |
 | `B-743` | P3 | `src/engine.rs:Engine::quiesce` fragt alle 5 ms ab (`QUIESCE_POLL`), weil Textnachzug, Vektoraufbau und Löschkern kein gemeinsames Fertig-Signal anbieten. Ein `Notify` je Quelle ersetzt die Schleife; Fassade `Contextra::quiesce` (`B-750`) reicht nur durch und bleibt unverändert. | — | `D-207` | Statisch geprüft |
 
+## Audit 2026-12-28
+
+(Keine freie Kennung in `B-700`–`B-749`, daher ohne neue `B-`-Nummer protokolliert.)
+
+- **Erledigt — `PreparedCommit.plan` entfernt (`src/commit/mod.rs`, `src/commit/prepare.rs`):** Das Feld `#[allow(dead_code)] pub(crate) plan: UpsertPlan` wurde im gesamten Crate nirgends gelesen (auch nicht in Tests). Feld und unbenutzter `UpsertPlan`-Import aus `commit/mod.rs` sowie die vier Feldübergaben in `commit/prepare.rs` entfernt; `UpsertPlan` bleibt in `commit/prepare.rs` für die Fallunterscheidung (`NoOp`, `PutManifestOnly`, `ReplaceChunks`) erhalten.
+- **Offen (Notiz) — `src/collection/purge.rs:2214`:** `#[allow(unused_mut)]` auf `let mut parts = kernel::split_patterns(patterns);`, weil `parts` nur im `#[cfg(test)]`-Zweig über den injizierten Test-Hook neu zugewiesen wird (optional über Hilfsfunktion oder `#[cfg(test)]` ohne `allow` auflösbar).
+- **Erledigt (`B-115`) — Hex-Helfer auf `contextra_types::encode_hex` umgestellt (`src/packer/mod.rs`, `src/collection/resume.rs`, `src/erasure/driver.rs`):** Lokales `encode_hex8` (Aufrufer Zeilen 175 und 411) in `packer/mod.rs`, `hex_id` (Aufrufer Zeilen 302, 351, 555) in `collection/resume.rs` sowie die `format!("{byte:02x}")`-Schleife in `erasure/driver.rs:marker_key` durch `contextra_types::encode_hex` ersetzt (identisches kleingeschriebenes Hex-Format).
+
 ## Spezifikationen
 
 ### `B-50b`: Eigener `ComputePool` statt `rayon`-in-`tokio` (P1, Code umgesetzt)
