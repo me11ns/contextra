@@ -116,7 +116,7 @@ async fn may_contain_scope(deps: &StoreDeps, path: &Path, scope: &KeyScope) -> R
                 hit |= scope_contains(scope, key);
                 Ok(!hit)
             });
-            deps.block_cache.evict_file(reader.file_id());
+            deps.block_cache.try_evict_file(reader.file_id())?;
             scanned?;
             Ok(hit)
         }

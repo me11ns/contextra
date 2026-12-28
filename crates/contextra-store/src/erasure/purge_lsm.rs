@@ -121,7 +121,9 @@ pub(crate) async fn commit_swap(
         }
         crate::lsm::ops::read::publish_read_view_sstables(&deps.read_view, &ssts);
     }
-    deps.block_cache.evict_file(old.file_id());
+    deps.block_cache
+        .try_evict_file(old.file_id())
+        .map_err(|e| ErasureError::Io(e.to_string()))?;
     pending.remove_after_commit(&[old_path]).await?;
     Ok(true)
 }

@@ -686,7 +686,7 @@ async fn remove_orphan_stages(
     let mut removed_stage = false;
     for sst in orphan_stages {
         let path = sst.file_path().to_path_buf();
-        ctx.block_cache.evict_file(sst.file_id());
+        ctx.block_cache.try_evict_file(sst.file_id())?;
         drop(sst);
         record_hardlink_if_any(ctx.store_io, ctx.pending, &path).await?;
         match ctx.store_io.remove_file(&path).await {

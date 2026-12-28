@@ -169,7 +169,7 @@ impl CompactionCommit {
         drop(self.catalog_guard);
 
         for old_sst in input_ssts {
-            self.block_cache.evict_file(old_sst.file_id());
+            self.block_cache.try_evict_file(old_sst.file_id())?;
         }
 
         // Delete old SSTable files (WP-4.1 PendingDelete wenn konfiguriert)
