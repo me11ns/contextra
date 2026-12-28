@@ -427,6 +427,10 @@ impl BorrowingScanProbe {
     }
 }
 
+/// Sentinel-Sequenz für den Test-Probe-Scan (`D-94`): liest den neuesten sichtbaren Stand.
+#[cfg(feature = "test-hooks")]
+const LATEST_PROBE_SEQ: u64 = u64::MAX;
+
 #[cfg(feature = "test-hooks")]
 impl LsmStorage {
     /// Öffnet einen Probe-Scan über alle Schlüssel mit `prefix`.
@@ -436,7 +440,7 @@ impl LsmStorage {
             .open_borrowing_scan(
                 Bound::Included(prefix),
                 end.as_deref().map_or(Bound::Unbounded, Bound::Excluded),
-                u64::MAX,
+                LATEST_PROBE_SEQ,
             )
             .await?;
         Ok(BorrowingScanProbe(scan))

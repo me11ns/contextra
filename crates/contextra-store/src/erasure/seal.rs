@@ -14,6 +14,10 @@ use std::sync::Arc;
 
 const WITNESS_ROOT_DOMAIN: &[u8; 19] = b"CTX-WITNESS-ROOT-V4";
 
+/// Sentinel-Wert für fehlende Schicht-Zeugen (`D-94`): kennzeichnet eine nicht
+/// gemessene Restmenge, damit sie im Löschsiegel nie mit einer geprüften `0` verwechselt wird.
+const REMAINING_NOT_MEASURED: u64 = u64::MAX;
+
 /// Aus `KernelState` kopierte Auftragsdaten für `StoreErasureKernel::seal`,
 /// damit die Sperre vor dem I/O-Teil freigegeben werden kann.
 pub(crate) struct SealInput {
@@ -145,7 +149,7 @@ pub(crate) fn evaluate_witnesses(
             witness_leaves.push(WitnessLeaf {
                 layer_tag: tag,
                 technique: encode_scan_technique(&ScanTechnique::NotMeasured(String::new())),
-                remaining: u64::MAX,
+                remaining: REMAINING_NOT_MEASURED,
                 digest: [0u8; 32],
             });
             exceptions.push(ErasureException::NotMeasured {

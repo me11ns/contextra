@@ -40,6 +40,13 @@ use contextra_types::types::{TenantId, TOMBSTONE_BIT};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+/// Sentinel-Wert für „kein aktiver Snapshot“ (`D-94`).
+///
+/// Wird in `min_active_seqno` gespeichert, wenn die Registry leer ist; da alle realen
+/// Datensätze `seq_no < u64::MAX` haben, darf die LSM-Kompaktierung dann alle Tombstones
+/// aufräumen.
+const NO_ACTIVE_SNAPSHOT_SEQ: u64 = u64::MAX;
+
 /// Konfigurationsoptionen für die [`SnapshotRegistry`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SnapshotRegistryConfig {
@@ -221,7 +228,7 @@ impl SnapshotRegistry {
         Self {
             inner: Arc::new(Inner {
                 active: Mutex::new(BTreeMap::new()),
-                min_active_seqno: AtomicU64::new(u64::MAX),
+                min_active_seqno: AtomicU64::new(NO_ACTIVE_SNAPSHOT_SEQ),
                 next_id: AtomicU64::new(1),
                 clock,
                 config: Mutex::new(config),
@@ -415,7 +422,7 @@ impl SnapshotRegistry {
     #[inline]
     pub fn min_read_snapshot(&self) -> Option<u64> {
         let val = self.inner.min_active_seqno.load(Ordering::Acquire);
-        if val == u64::MAX {
+        if val == NO_ACTIVE_SNAPSHOT_SEQ {
             None
         } else {
             Some(val)
@@ -852,7 +859,11 @@ impl Inner {
     // Dadurch darf die LSM-Compaction ALLE Tombstones aufräumen, da alle Datensätze seq_no < u64::MAX haben.
     // Ordering::Release stellt sicher, dass alle Vorab-Änderungen an der Datenstruktur für Leser sichtbar werden.
     fn update_min(&self, active: &BTreeMap<u64, Vec<SnapshotMeta>>) {
-        let min = active.keys().next().copied().unwrap_or(u64::MAX);
+        let min = active
+            .keys()
+            .next()
+            .copied()
+            .unwrap_or(NO_ACTIVE_SNAPSHOT_SEQ);
         self.min_active_seqno.store(min, Ordering::Release);
     }
 }

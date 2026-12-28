@@ -11,9 +11,9 @@
 //! - **Ghost-Queue (nur Schlüssel):** Merkt sich aus `Small` verdrängte Schlüssel; ein
 //!   erneuter Zugriff befördert den Block direkt in `Main`.
 
+use crate::locking::ranked_mutex::{LockScope, RankedRwLock, RANK_BLOCK_CACHE};
 use bytes::Bytes;
-use contextra_types::{DetBuildHasher, DetMap, DetSet};
-use parking_lot::RwLock;
+use contextra_types::{DetBuildHasher, DetMap, DetSet, Result};
 use std::collections::VecDeque;
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
@@ -28,9 +28,10 @@ const S3_FIFO_MAX_FREQ: u8 = 3;
 /// Scan-resistentes S3-FIFO-Backend (`D-196`, `D-185`).
 ///
 /// Lesezugriffe (`get`) nutzen ausschließlich einen geteilten Read-Lock und erhöhen
-/// `freq` atomar bis `S3_FIFO_MAX_FREQ`.
+/// `freq` atomar bis `S3_FIFO_MAX_FREQ`. Die Sperre trägt zur Compile-Zeit den Rang
+/// [`RANK_BLOCK_CACHE`] (`INV-LOCK-1`, `B-533`).
 pub struct S3FifoCacheBackend {
-    state: RwLock<S3FifoState>,
+    state: RankedRwLock<S3FifoState, RANK_BLOCK_CACHE>,
 }
 
 struct S3FifoEntry {
@@ -182,19 +183,15 @@ impl S3FifoState {
     }
 }
 
-impl BlockCacheBackend for S3FifoCacheBackend {
-    fn new(capacity_bytes: usize) -> Self {
-        Self {
-            state: RwLock::new(S3FifoState::new(capacity_bytes)),
-        }
-    }
-
+impl S3FifoCacheBackend {
+    /// Liest einen Block unter einem bereits aktiven `LockScope` (`RANK_BLOCK_CACHE > HELD`).
     #[inline]
-    fn get(&self, key: &(u64, u64)) -> Option<Bytes> {
-        let s = crate::locking::lock_order::ranked(
-            crate::locking::lock_order::RANK_BLOCK_CACHE,
-            || self.state.read(),
-        );
+    pub(crate) fn get_with<const HELD: u8>(
+        &self,
+        key: &(u64, u64),
+        scope: &mut LockScope<HELD>,
+    ) -> Option<Bytes> {
+        let s = self.state.read(scope);
         if let Some(slot) = s.map.get(key) {
             let prev = slot.entry.freq.load(Ordering::Relaxed);
             if prev < S3_FIFO_MAX_FREQ {
@@ -207,13 +204,16 @@ impl BlockCacheBackend for S3FifoCacheBackend {
         None
     }
 
+    /// Fügt einen Block unter einem bereits aktiven `LockScope` (`RANK_BLOCK_CACHE > HELD`) ein.
     #[inline]
-    fn insert(&self, key: (u64, u64), value: Bytes) {
+    pub(crate) fn insert_with<const HELD: u8>(
+        &self,
+        key: (u64, u64),
+        value: Bytes,
+        scope: &mut LockScope<HELD>,
+    ) {
         let val_len = value.len();
-        let mut s = crate::locking::lock_order::ranked(
-            crate::locking::lock_order::RANK_BLOCK_CACHE,
-            || self.state.write(),
-        );
+        let mut s = self.state.write(scope);
 
         let was_present = if let Some(old_slot) = s.map.remove(&key) {
             let old_len = old_slot.entry.value.len();
@@ -281,36 +281,31 @@ impl BlockCacheBackend for S3FifoCacheBackend {
         }
     }
 
+    /// Anzahl der Blöcke unter einem bereits aktiven `LockScope`.
     #[inline]
-    fn len(&self) -> usize {
-        crate::locking::lock_order::ranked(crate::locking::lock_order::RANK_BLOCK_CACHE, || {
-            self.state.read()
-        })
-        .map
-        .len()
+    pub(crate) fn len_with<const HELD: u8>(&self, scope: &mut LockScope<HELD>) -> usize {
+        self.state.read(scope).map.len()
     }
 
+    /// Aktueller Speicherverbrauch in Bytes unter einem bereits aktiven `LockScope`.
     #[inline]
-    fn current_bytes(&self) -> usize {
-        crate::locking::lock_order::ranked(crate::locking::lock_order::RANK_BLOCK_CACHE, || {
-            self.state.read()
-        })
-        .current_bytes()
+    pub(crate) fn current_bytes_with<const HELD: u8>(&self, scope: &mut LockScope<HELD>) -> usize {
+        self.state.read(scope).current_bytes()
     }
 
+    /// Kapazitätsgrenze in Bytes unter einem bereits aktiven `LockScope`.
     #[inline]
-    fn capacity_bytes(&self) -> usize {
-        crate::locking::lock_order::ranked(crate::locking::lock_order::RANK_BLOCK_CACHE, || {
-            self.state.read()
-        })
-        .capacity_bytes
+    pub(crate) fn capacity_bytes_with<const HELD: u8>(&self, scope: &mut LockScope<HELD>) -> usize {
+        self.state.read(scope).capacity_bytes
     }
 
-    fn evict_file(&self, file_id: u64) {
-        let mut s = crate::locking::lock_order::ranked(
-            crate::locking::lock_order::RANK_BLOCK_CACHE,
-            || self.state.write(),
-        );
+    /// Entfernt alle Blöcke von `file_id` unter einem bereits aktiven `LockScope`.
+    pub(crate) fn evict_file_with<const HELD: u8>(
+        &self,
+        file_id: u64,
+        scope: &mut LockScope<HELD>,
+    ) {
+        let mut s = self.state.write(scope);
         let keys_to_remove: Vec<(u64, u64)> = s
             .map
             .keys()
@@ -330,6 +325,90 @@ impl BlockCacheBackend for S3FifoCacheBackend {
         s.main.retain(|n| n.key.0 != file_id);
         s.ghost.retain(|(fid, _)| *fid != file_id);
         s.ghost_set.retain(|(fid, _)| *fid != file_id);
+    }
+}
+
+impl BlockCacheBackend for S3FifoCacheBackend {
+    fn new(capacity_bytes: usize) -> Self {
+        Self {
+            state: RankedRwLock::new(S3FifoState::new(capacity_bytes)),
+        }
+    }
+
+    #[inline]
+    fn get(&self, key: &(u64, u64)) -> Option<Bytes> {
+        match LockScope::with_root(|root| self.get_with(key, root)) {
+            Ok(hit) => hit,
+            Err(err) => {
+                tracing::error!(
+                    error = %err,
+                    "INV-LOCK-1: S3FifoCacheBackend::get unter aktivem LockScope aufgerufen"
+                );
+                None
+            }
+        }
+    }
+
+    #[inline]
+    fn insert(&self, key: (u64, u64), value: Bytes) {
+        if let Err(err) = LockScope::with_root(|root| self.insert_with(key, value, root)) {
+            tracing::error!(
+                error = %err,
+                "INV-LOCK-1: S3FifoCacheBackend::insert unter aktivem LockScope aufgerufen"
+            );
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        match LockScope::with_root(|root| self.len_with(root)) {
+            Ok(n) => n,
+            Err(err) => {
+                tracing::error!(
+                    error = %err,
+                    "INV-LOCK-1: S3FifoCacheBackend::len unter aktivem LockScope aufgerufen"
+                );
+                0
+            }
+        }
+    }
+
+    #[inline]
+    fn current_bytes(&self) -> usize {
+        match LockScope::with_root(|root| self.current_bytes_with(root)) {
+            Ok(n) => n,
+            Err(err) => {
+                tracing::error!(
+                    error = %err,
+                    "INV-LOCK-1: S3FifoCacheBackend::current_bytes unter aktivem LockScope aufgerufen"
+                );
+                0
+            }
+        }
+    }
+
+    #[inline]
+    fn capacity_bytes(&self) -> usize {
+        match LockScope::with_root(|root| self.capacity_bytes_with(root)) {
+            Ok(n) => n,
+            Err(err) => {
+                tracing::error!(
+                    error = %err,
+                    "INV-LOCK-1: S3FifoCacheBackend::capacity_bytes unter aktivem LockScope aufgerufen"
+                );
+                0
+            }
+        }
+    }
+
+    fn evict_file(&self, file_id: u64) {
+        if let Err(err) = LockScope::with_root(|root| self.evict_file_with(file_id, root)) {
+            tracing::error!(
+                file_id,
+                error = %err,
+                "INV-LOCK-1: S3FifoCacheBackend::evict_file fehlgeschlagen (aktiver LockScope) — DSGVO-Invalidierung ausstehend"
+            );
+        }
     }
 }
 
@@ -491,6 +570,27 @@ impl BlockCache {
             shard.backend.evict_file(file_id);
         }
     }
+
+    /// Entfernt alle Blöcke von `file_id` aus allen Shards unter einem aktiven `LockScope`.
+    ///
+    /// Bevorzugter Pfad für DSGVO-Invalidierung unter Compile-Time-Rangprüfung (`D-194`).
+    pub(crate) fn evict_file_with<const HELD: u8>(
+        &self,
+        file_id: u64,
+        scope: &mut LockScope<HELD>,
+    ) {
+        for shard in &self.shards {
+            shard.backend.evict_file_with(file_id, scope);
+        }
+    }
+
+    /// Fallible Cache-Invalidierung für Blatt-Aufrufer ohne aktiven `LockScope` (`D-194`).
+    ///
+    /// # Fehler
+    /// [`ContextraError::Internal`], wenn auf diesem Thread bereits ein `LockScope` offen ist.
+    pub fn try_evict_file(&self, file_id: u64) -> Result<()> {
+        LockScope::with_root(|root| self.evict_file_with(file_id, root))
+    }
 }
 
 /// Binary search for a key index inside a SSTable data block.
@@ -593,5 +693,20 @@ mod tests {
         cache.evict_file(7);
         assert_eq!(cache.len(), 0);
         assert_eq!(cache.current_bytes(), 0);
+    }
+
+    #[test]
+    fn try_evict_file_meldet_verschachtelten_lock_scope_als_fehler() {
+        let cache = BlockCache::new_with_shards(16 * 1024, 4);
+        let block = Bytes::from(vec![0x77u8; 4096]);
+        cache.insert(42, 0, block);
+        assert_eq!(cache.len(), 1);
+
+        let nested = LockScope::with_root(|_| cache.try_evict_file(42).is_err());
+        assert!(matches!(nested, Ok(true)));
+        assert_eq!(cache.len(), 1, "verschachtelter Aufruf darf nicht leeren");
+
+        assert!(cache.try_evict_file(42).is_ok());
+        assert_eq!(cache.len(), 0);
     }
 }

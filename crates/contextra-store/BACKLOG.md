@@ -515,8 +515,9 @@ Nach `R1–R9` (`414c1b037`, `96ee88a61`) liegt `contextra-store/src` bei **41.4
 | `W3` | `W3-I` | `catalog/state.rs`: `apply` ~212→41 Z. (6 Handler ≤53 Z.) + 3 Randfall-Tests | erledigt |
 | `W3` | `W3-J` | `compaction/engine.rs`: `merge_sstables_inner` 197→123 Z., `execute_compaction_for_candidates` 156→83 Z. + 2 Randfall-Tests | erledigt |
 | `W3` | `W3-C` | `compaction/fade.rs` (`B-535`) | offen |
-| `W4` | `W4-A1` | `RankedRwLock::read_all` + `RANK_MEMTABLE_SHARDS = 50` / `RANK_BLOCK_CACHE = 52` in `locking/ranked_mutex.rs` angelegt; `memtable`/`block_cache` brauchen `&mut LockScope`-Signatur (`D-194`) | erledigt (API) |
-| `W4` | `W4-A/B` | Migration `lock_order.rs` (118 Refs) → Compile-Time-`RankedMutex` (`B-533`) | offen |
+| `W4` | `W4-A1` | `RankedRwLock::read_all` + `RANK_MEMTABLE_SHARDS = 50` / `RANK_BLOCK_CACHE = 52` in `locking/ranked_mutex.rs` angelegt | erledigt (API) |
+| `W4` | `W4-B` | `sstable/block_cache.rs`: alle 6 `lock_order::`-Stellen auf Compile-Time-`RankedRwLock<S3FifoState, RANK_BLOCK_CACHE>` migriert (+ `evict_file_with`/`try_evict_file` + Test) | erledigt |
+| `W4` | `W4-A/C/D` | `memtable.rs` (blockiert durch `LsmStorage::state` bis `W5`), `hold_coord.rs`/`gate.rs` (`RANK_HOLD_COORD = 53`), Async-`OrderedMutex`/`OrderedRwLock` (120 Zeilen bis `W5`/`B-541`) | offen |
 | `W5` | `W5-A..E` | `0 tokio` in Ring 1 (`B-541`): synchrone `io_seam`/`sstable`, `CommitActor` (`std::thread`) + `CommitTicket`, `MaintActor` | offen |
 | `W6` | `W6-A` | 6 ungenutzte `pub mod` in `lib.rs` auf `pub(crate)` verengt; `store_budget.py` `#[cfg(all(test, ...))]`-Fix (42.782 nichtleere / 37.548 Prod-Codezeilen, ≥150 Z.: 5) | erledigt |
 | `W6` | `W6-B` | `io_budget` & `locking` auf `pub(crate)` verengt; toter `StoreIoBudget`-Block (`-245 Z.`, 0 Aufrufer) entfernt; komplette `contextra-store --lib` **442/442** grün | erledigt |
