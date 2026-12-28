@@ -37,7 +37,7 @@ Simuliert mit `git merge-tree` am 2026-12-28: in dieser Reihenfolge kein Textkon
 | 10 | `wt/opt-simdsys` | −60 Zeilen, Tests gegen das echte Betriebssystem | AVX-512 und `aarch64` übersetzen, Rot-Probe |
 | 11 | `wt/rf-types` | −1.204 Zeilen | `cargo check --workspace --all-targets`, zuletzt, weil alles neu baut |
 | 12 | `wt/opt-messen` | Messwerkzeuge: rote oder leere Läufe galten als bestanden, behoben; `ctx.py toter-code` zählt jetzt Nutzer im ganzen Workspace | **Verifiziert** (nur Python): 233 Werkzeugtests, Gate-Selbsttests, `ctx.py checks` 6/6. Kann vor allen anderen integriert werden |
-| 13 | `wt/plattenfehler` | Prüfstand für echte Plattenfehler (`B-528`, `B-219`) | Agent schließt noch ab, siehe Zweig |
+| 13 | `wt/plattenfehler` | Prüfstand für echte Plattenfehler (`B-528`, `B-219`), 74 Fälle gegen das Release-Binary: Schreibfehler, verschluckte Schreibvorgänge, unlesbare Blöcke, volle Platte, Stromausfall je Sicherungsgrenze; klar und verschlüsselt | 18 Tests ohne root grün, **noch kein Lauf mit root**. Vor dem ersten root-Lauf die Sicherungen in `geraet.sh` gegenlesen, dann nur `^eio-schreiben-regulaer`, dann alle (grob 1,5 Stunden). Befehle und Bedeutung von UNGÜLTIG: `tools/README.md` auf dem Zweig. Es fehlen LazyFS und echte Stromtrennung |
 
 **Store-Umbau, getrennte Kette** (sammelt sich auf `wt/m4f-null-tokio`, erst nach M-4h auf `main`, sonst blockiert Datei-I/O den Tokio-Executor): `wt/m4f-blaetter` (M-4f-1) (Agent schließt noch ab; bisher `--lib` 483 grün, `core` 438 grün und 1 bekannt rot) → `wt/m4f-actor` (M-4f-2: `ctx-commit`/`ctx-apply` als Threads, ungeprüft; auf M-4f-1 umsetzen, behebt das rote Gate `no_untracked_spawn`) → M-4g → M-4h → M-5. Plan, Maßstab und Abbauliste: Store-Backlog auf `wt/m4f-null-tokio`, Abschnitt „Übernahmen aus Format 9S in die Refaktorisierung“. Die Fixes aus Nr. 1 und 2 nach der Integration dorthin übernehmen.
 
@@ -53,7 +53,8 @@ Simuliert mit `git merge-tree` am 2026-12-28: in dieser Reihenfolge kein Textkon
 7. **Messwerte vor 2026-12-28 nur eingeschränkt verwenden:** `bench_micro` meldete Ziele ohne Criterion als bestanden; Stress, Miri, ASan und TSan mit 0 Tests ebenso; der Nachtbericht nannte Werte aus roten Schritten; `eval_germanquad` konnte ein altes Binary messen; Panik-Zählungen waren zu niedrig. Behoben auf `wt/opt-messen`.
 8. **`B-1083` (P1, offen, Zweig `wt/opt-messen`):** `bench_all.py` klont außerhalb der Repo-Wurzel den Stand von GitHub und misst diesen. Bis dahin nur aus der Repo-Wurzel starten. Ebenfalls offen: Echtheit der Rust-Messprogramme (`B-1084`), testkit (`B-915`), Zerlegung von `bench_all.py` (`B-1085`).
 9. **Toter Code, neue Zählung auf `main`** (ohne Nutzer / nur Tests und Benches / nur Re-Export): store 19/108/4, testkit 11/48/0, types 6/79/4, engine 3/26/1, vector 1/21/1, text 1/15/0, crypto 1/11/0, mcp 1/11/0, sys 0/11/2, infer-http 0/10/0, ports 0/8/1, simd 0/7/0, contextra 0/2/0, cli 0/1/0, ingest 0/1/0. Kandidaten, kein Urteil; nach der Integration neu zählen.
-10. **Besitzer entscheidet:** `export_notebooklm.py` und `tools/baseline` löschen?
+10. **Löschbeleg über MCP-Quelle (Löschkette, im Rauchlauf des Prüfstands beobachtet, Ursache offen):** Nach erfolgreichem `erase` eines per MCP angelegten Dokuments meldet `verify-erased mcp://<id>` Exit 3 (`unknown`), `contextra_erase_status` nach Schlüssel dagegen `purged`. Kein falscher Erfolg, aber der Nachweis über die Quelle fehlt. Mit rotem Test in `contextra` oder `contextra-mcp` nachstellen und dort mit Kennung eintragen.
+11. **Besitzer entscheidet:** `export_notebooklm.py` und `tools/baseline` löschen?
 
 ### Arbeitsweise und Umgebung
 
