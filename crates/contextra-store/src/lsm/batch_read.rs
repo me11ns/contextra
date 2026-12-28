@@ -39,15 +39,14 @@ pub struct BatchReader {
 impl LsmStorage {
     /// Öffnet einen [`BatchReader`] auf dem Stand `max_seq`, höchstens dem sichtbaren.
     pub async fn open_batch_reader(&self, max_seq: u64) -> BatchReader {
-        let state = self.state.read().await;
-        let sstables = self.sstables.read().await;
+        let view = Arc::clone(&self.read_view.read());
         let visible = self.pipeline.visible_seq_u64();
         BatchReader {
-            mems: std::iter::once(&state.memtable)
-                .chain(state.immutable_memtables.iter().rev())
+            mems: std::iter::once(&view.active)
+                .chain(view.immutables.iter())
                 .cloned()
                 .collect(),
-            ssts: sstables.iter().rev().cloned().collect(),
+            ssts: view.sstables.clone(),
             gate: Arc::clone(self.erasure.gate_ref()),
             key_registry: self.key_registry.as_ref().map(|r| r.store()),
             seq: (max_seq & !TOMBSTONE_BIT).min(visible),

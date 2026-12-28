@@ -193,8 +193,8 @@ async fn test_compaction_swap_maintains_shadowing_order_without_restart() {
     .await;
 
     // SSTable list in memory in max_seq ascending order: [A (10), C (15), B (20)]
-    let sstables = Arc::new(crate::lsm::lock_order::OrderedRwLock::new(
-        crate::lsm::lock_order::RANK_SSTABLES_RWLOCK,
+    let sstables = Arc::new(crate::locking::lock_order::OrderedRwLock::new(
+        crate::locking::lock_order::RANK_SSTABLES_RWLOCK,
         vec![Arc::clone(&sst_a), Arc::clone(&sst_c), Arc::clone(&sst_b)],
     ));
 
@@ -316,8 +316,8 @@ async fn test_phantom_data_after_partial_compaction() {
     )
     .await;
 
-    let _sstables = Arc::new(crate::lsm::lock_order::OrderedRwLock::new(
-        crate::lsm::lock_order::RANK_SSTABLES_RWLOCK,
+    let _sstables = Arc::new(crate::locking::lock_order::OrderedRwLock::new(
+        crate::locking::lock_order::RANK_SSTABLES_RWLOCK,
         vec![Arc::clone(&sst1), Arc::clone(&sst2), Arc::clone(&sst3)],
     ));
 
@@ -537,8 +537,8 @@ async fn test_compaction_cancellation() {
         )),
         None,
     ));
-    let sstables = Arc::new(crate::lsm::lock_order::OrderedRwLock::new(
-        crate::lsm::lock_order::RANK_SSTABLES_RWLOCK,
+    let sstables = Arc::new(crate::locking::lock_order::OrderedRwLock::new(
+        crate::locking::lock_order::RANK_SSTABLES_RWLOCK,
         Vec::new(),
     ));
     let tmp = tempfile::TempDir::new().unwrap(); // unwrap
@@ -687,8 +687,8 @@ async fn test_compaction_single_lock_candidate_selection_concurrency() {
         None,
     );
 
-    let sstables = Arc::new(crate::lsm::lock_order::OrderedRwLock::new(
-        crate::lsm::lock_order::RANK_SSTABLES_RWLOCK,
+    let sstables = Arc::new(crate::locking::lock_order::OrderedRwLock::new(
+        crate::locking::lock_order::RANK_SSTABLES_RWLOCK,
         Vec::new(),
     ));
     for i in 0..3u8 {
@@ -894,8 +894,8 @@ async fn test_compaction_concurrent_rollback_flush_no_panic() {
         None,
     ));
 
-    let sstables = Arc::new(crate::lsm::lock_order::OrderedRwLock::new(
-        crate::lsm::lock_order::RANK_SSTABLES_RWLOCK,
+    let sstables = Arc::new(crate::locking::lock_order::OrderedRwLock::new(
+        crate::locking::lock_order::RANK_SSTABLES_RWLOCK,
         Vec::new(),
     ));
     // Populate initial SSTables

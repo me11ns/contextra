@@ -40,17 +40,18 @@ pub(crate) struct StoreDeps {
     pub io: StoreIo,
     pub key_manager: Option<Arc<KeyManager>>,
     pub key_registry: Option<crate::lsm::engine::KeyRegistry>,
-    pub state: Arc<crate::lsm::lock_order::OrderedRwLock<LsmState>>,
-    pub sstables: Arc<crate::lsm::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
+    pub state: Arc<crate::locking::lock_order::OrderedRwLock<LsmState>>,
+    pub sstables: Arc<crate::locking::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
+    pub read_view: crate::lsm::ops::read::ReadViewSlot,
     pub pipeline: crate::lsm::actor::Mfw5PipelineHandle,
     pub snapshot_registry: Arc<SnapshotRegistry>,
     pub manifest: Manifest,
     pub block_cache: Arc<BlockCache>,
     pub budget: Arc<ResourceTracker>,
     /// Wer außerhalb von `flush_mutex` Dateien schreibt, liest; das Siegel schreibt (`B-595`).
-    pub rewrite_gate: Arc<crate::lsm::lock_order::OrderedRwLock<()>>,
-    pub flush_mutex: Arc<crate::lsm::lock_order::OrderedMutex<()>>,
-    pub catalog_mutex: Arc<crate::lsm::lock_order::OrderedMutex<()>>,
+    pub rewrite_gate: Arc<crate::locking::lock_order::OrderedRwLock<()>>,
+    pub flush_mutex: Arc<crate::locking::lock_order::OrderedMutex<()>>,
+    pub catalog_mutex: Arc<crate::locking::lock_order::OrderedMutex<()>>,
     pub sealed_wal_paths: Arc<Mutex<Vec<PathBuf>>>,
     pub wal_anchor: Arc<parking_lot::Mutex<(u32, [u8; 16])>>,
     pub segment_counter: Arc<std::sync::atomic::AtomicU64>,
@@ -118,6 +119,7 @@ pub(crate) async fn commit_swap(
                 ssts.remove(pos);
             }
         }
+        crate::lsm::ops::read::publish_read_view_sstables(&deps.read_view, &ssts);
     }
     deps.block_cache.evict_file(old.file_id());
     pending.remove_after_commit(&[old_path]).await?;
@@ -195,9 +197,9 @@ pub(crate) async fn erase_compact_tick(
     job: CompactTickJob<'_>,
     cx: &PurgeCx<'_>,
     pending: &Arc<PendingDelete>,
-    journal: &crate::lsm::lock_order::OrderedMutex<crate::erasure::KernelState>,
+    journal: &crate::locking::lock_order::OrderedMutex<crate::erasure::KernelState>,
 ) -> Result<(Option<Cursor>, u64, u64), ErasureError> {
-    crate::lsm::lock_order::operation(async move {
+    crate::locking::lock_order::operation(async move {
         let CompactTickJob {
             id,
             scope,
@@ -475,7 +477,7 @@ async fn erase_wal_cut_inner(
     erased: Option<KeyScope>,
     pending: &PendingDelete,
 ) -> Result<(u64, u64), ErasureError> {
-    crate::lsm::lock_order::operation(async move {
+    crate::locking::lock_order::operation(async move {
         let (dropped, freed) = purge_memtables(deps, filter).await;
 
         let _flush_lock = deps.flush_mutex.lock().await;
@@ -620,6 +622,12 @@ async fn erase_wal_cut_inner(
                 ssts.push(reader);
                 ssts.sort_by_key(|s| s.metadata().max_seq & !TOMBSTONE_BIT);
             }
+            crate::lsm::ops::read::publish_read_view(
+                &deps.read_view,
+                &st.memtable,
+                &st.immutable_memtables,
+                &ssts,
+            );
         }
 
         let paths_to_delete: Vec<PathBuf> = deps.sealed_wal_paths.lock().await.drain(..).collect();

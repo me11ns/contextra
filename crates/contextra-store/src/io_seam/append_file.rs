@@ -8,18 +8,43 @@ pub(crate) struct AppendFile {
     poisoned: bool,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub(crate) enum IoFault {
-    #[error("partial append failed after {written} bytes: {source}")]
     PartialWrite { written: usize, source: io::Error },
-    #[error("append ran out of space after {written} bytes")]
     NoSpace { written: usize },
-    #[error("sync failed after append: {0}")]
     SyncFailed(io::Error),
-    #[error("append file handle is poisoned")]
     Poisoned,
-    #[error("append returned zero bytes after {written} bytes")]
     WriteZero { written: usize },
+}
+
+impl std::fmt::Display for IoFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::PartialWrite { written, source } => {
+                write!(f, "partial append failed after {written} bytes: {source}")
+            }
+            Self::NoSpace { written } => {
+                write!(f, "append ran out of space after {written} bytes")
+            }
+            Self::SyncFailed(err) => write!(f, "sync failed after append: {err}"),
+            Self::Poisoned => f.write_str("append file handle is poisoned"),
+            Self::WriteZero { written } => {
+                write!(f, "append returned zero bytes after {written} bytes")
+            }
+        }
+    }
+}
+
+impl std::error::Error for IoFault {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::PartialWrite { source, .. } => Some(source),
+            Self::NoSpace { .. }
+            | Self::SyncFailed(_)
+            | Self::Poisoned
+            | Self::WriteZero { .. } => None,
+        }
+    }
 }
 
 impl AppendFile {

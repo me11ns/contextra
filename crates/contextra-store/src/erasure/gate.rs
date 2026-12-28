@@ -15,8 +15,10 @@ use contextra_ports::gate::{DiscardRule, GateDecision, RangeGate, ReadGate};
 macro_rules! ranked_snap {
     ($acquire:expr) => {{
         #[cfg(not(contextra_loom))]
-        let guard =
-            crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_ERASURE_GATE, || $acquire);
+        let guard = crate::locking::lock_order::ranked(
+            crate::locking::lock_order::RANK_ERASURE_GATE,
+            || $acquire,
+        );
         #[cfg(contextra_loom)]
         let guard = $acquire;
         guard
@@ -607,7 +609,7 @@ impl StoreGate {
             .epoch
             .max(self.epoch.load(Ordering::Acquire))
             .saturating_add(1);
-        #[allow(unused_mut)]
+        #[cfg_attr(contextra_loom, allow(unused_mut))]
         let mut built = build(&guard, next_epoch);
         #[cfg(not(contextra_loom))]
         {

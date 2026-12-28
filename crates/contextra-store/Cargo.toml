@@ -35,7 +35,6 @@ twox-hash = { workspace = true }
 serde = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
-thiserror = { workspace = true }
 
 rand = { workspace = true }
 tokio-util = { version = "0.7.18", features = ["rt"] }

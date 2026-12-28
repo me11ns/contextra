@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use contextra_types::Result;
 
-use crate::lsm::ranked_mutex::{LockScope, RankedMutex, RANK_PENDING_SIGNAL};
+use crate::locking::ranked_mutex::{LockScope, RankedMutex, RANK_PENDING_SIGNAL};
 use crate::sync::Condvar;
 
 #[derive(Debug, Default)]

@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 const DEADLINE: Duration = Duration::from_secs(3_600);
 const KEYS: u8 = 8;
 
-type Tables = Arc<crate::lsm::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>;
+type Tables = Arc<crate::locking::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>;
 
 struct Fixture {
     dir: TempDir,
@@ -53,8 +53,8 @@ impl Fixture {
             registry,
             cache,
             engine,
-            tables: Arc::new(crate::lsm::lock_order::OrderedRwLock::new(
-                crate::lsm::lock_order::RANK_SSTABLES_RWLOCK,
+            tables: Arc::new(crate::locking::lock_order::OrderedRwLock::new(
+                crate::locking::lock_order::RANK_SSTABLES_RWLOCK,
                 Vec::new(),
             )),
             seq: 0,

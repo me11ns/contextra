@@ -245,6 +245,13 @@ pub(crate) fn temp_file_name(final_name: &str) -> String {
     format!("{}.tmp.{}", final_name, std::process::id())
 }
 
+/// Neutrale Startwerte für die laufende Minimum-Bildung über alle hinzugefügten Einträge.
+/// Statt `Option<u64>` bleiben die Felder skalare `u64`, damit der Schreibpfad (`add`)
+/// und das Trailer-Layout ohne Verzweigung/Formatänderung auskommen; bei `key_count == 0`
+/// normalisiert `finish_durable` die zurückgegebene `SstableMetadata` auf `0`.
+const NO_TX_ID: u64 = u64::MAX;
+const NO_SEQ: u64 = u64::MAX;
+
 /// A builder for creating new SSTables.
 ///
 /// Note: Uses a whole-SSTable Bloom filter with a default FPR. The Bloom filter FPR should be
@@ -332,9 +339,9 @@ impl SstableBuilder {
             key_manager: derived_km,
             bloom_pairs: Vec::new(),
             key_count: 0,
-            min_tx_id: u64::MAX,
+            min_tx_id: NO_TX_ID,
             max_tx_id: 0,
-            min_seq: u64::MAX,
+            min_seq: NO_SEQ,
             max_seq: 0,
             max_seq_override: None,
             max_tx_override: None,

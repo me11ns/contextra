@@ -360,7 +360,7 @@ impl KernelState {
 /// Implementiert [`ErasureKernel`].
 pub struct StoreErasureKernel {
     cfg: StoreErasureConfig,
-    health: Arc<crate::lsm::health::HealthState>,
+    health: Arc<crate::health::HealthState>,
     clock: Arc<parking_lot::RwLock<Arc<dyn contextra_ports::Clock>>>,
     deps: OnceLock<StoreDeps>,
     gate: Arc<StoreGate>,
@@ -369,7 +369,7 @@ pub struct StoreErasureKernel {
     hold_coord: Arc<HoldCoordinator>,
     /// `holds.bin` ist unlesbar: Dann ist kein Hold-Stand bekannt (`D-231`).
     holds_unreadable: bool,
-    state: Arc<crate::lsm::lock_order::OrderedMutex<KernelState>>,
+    state: Arc<crate::locking::lock_order::OrderedMutex<KernelState>>,
     /// Synchroner Snapshot für `open_jobs()` und `status()` ohne `.await` auf Rang 150.
     status_cache: Arc<parking_lot::RwLock<BTreeMap<ErasureId, ErasureStatus>>>,
     open_views_cache: Arc<parking_lot::RwLock<Vec<JobView>>>,
@@ -532,7 +532,7 @@ impl StoreErasureKernel {
         cfg: StoreErasureConfig,
         data_dir: PathBuf,
         io: crate::io_seam::StoreIo,
-        health: Arc<crate::lsm::health::HealthState>,
+        health: Arc<crate::health::HealthState>,
         clock: Arc<parking_lot::RwLock<Arc<dyn contextra_ports::Clock>>>,
     ) -> Result<(Self, BootReport, Vec<PathBuf>), ErasureError> {
         Self::open_early_with_key(cfg, data_dir, io, health, clock, None).await
@@ -553,7 +553,7 @@ impl StoreErasureKernel {
         cfg: StoreErasureConfig,
         data_dir: PathBuf,
         io: crate::io_seam::StoreIo,
-        health: Arc<crate::lsm::health::HealthState>,
+        health: Arc<crate::health::HealthState>,
         clock: Arc<parking_lot::RwLock<Arc<dyn contextra_ports::Clock>>>,
         key_manager: Option<Arc<contextra_crypto::KeyManager>>,
     ) -> Result<(Self, BootReport, Vec<PathBuf>), ErasureError> {
@@ -625,8 +625,8 @@ impl StoreErasureKernel {
                 holds: Arc::new(tokio::sync::Mutex::new(holds_open.store)),
                 hold_coord,
                 holds_unreadable: holds_open.corrupt,
-                state: Arc::new(crate::lsm::lock_order::OrderedMutex::new(
-                    crate::lsm::lock_order::RANK_ERASURE_KERNEL,
+                state: Arc::new(crate::locking::lock_order::OrderedMutex::new(
+                    crate::locking::lock_order::RANK_ERASURE_KERNEL,
                     ks,
                 )),
                 status_cache: Arc::new(parking_lot::RwLock::new(BTreeMap::new())),
@@ -747,8 +747,8 @@ impl StoreErasureKernel {
             holds: Arc::new(tokio::sync::Mutex::new(holds_open.store)),
             hold_coord,
             holds_unreadable: false,
-            state: Arc::new(crate::lsm::lock_order::OrderedMutex::new(
-                crate::lsm::lock_order::RANK_ERASURE_KERNEL,
+            state: Arc::new(crate::locking::lock_order::OrderedMutex::new(
+                crate::locking::lock_order::RANK_ERASURE_KERNEL,
                 ks,
             )),
             status_cache: Arc::new(parking_lot::RwLock::new(status_map)),
@@ -822,7 +822,7 @@ impl StoreErasureKernel {
     }
 
     /// Kernel-Sperre, unter der Holds gesetzt, aufgehoben und Aufträge angenommen werden.
-    pub(crate) fn state_ref(&self) -> &crate::lsm::lock_order::OrderedMutex<KernelState> {
+    pub(crate) fn state_ref(&self) -> &crate::locking::lock_order::OrderedMutex<KernelState> {
         &self.state
     }
 
@@ -1278,59 +1278,6 @@ impl StoreErasureKernel {
         Arc::clone(&self.global_collapse)
     }
 
-    /// Registriert Version-Collapse-Einträge (A-1) durabel im Journal und RAM (§7.2).
-    ///
-    /// # Fehler
-    /// Liefert [`ErasureError::JournalPoisoned`], [`ErasureError::NotFound`] oder
-    /// [`ErasureError::InvalidTransition`] bzw. [`ErasureError::Io`] bei Schreibfehlern.
-    /// # Crash
-    /// Write-Ahead-Protokollierung; unvollständige Batches bleiben ohne RAM-Übernahme.
-    pub async fn register_collapse(
-        &self,
-        id: ErasureId,
-        entries: Vec<(Vec<u8>, u64)>,
-    ) -> Result<(), ErasureError> {
-        if entries.is_empty() {
-            return Ok(());
-        }
-        let mut ks = self.state.lock().await;
-        if ks.journal.is_poisoned() {
-            return Err(ErasureError::JournalPoisoned);
-        }
-        let job = ks.jobs.get(&id).ok_or(ErasureError::NotFound)?;
-        if job.state.is_terminal() {
-            return Err(ErasureError::InvalidTransition);
-        }
-
-        for chunk in entries.chunks(1024) {
-            let rec = JournalRecord::CollapseKeys {
-                id,
-                entries: chunk.to_vec(),
-            };
-            if let Err(e) = ks.journal.append_batch(std::slice::from_ref(&rec)).await {
-                self.health.poison_journal();
-                return Err(e);
-            }
-            if let Some(job_mut) = ks.jobs.get_mut(&id) {
-                for (k, keep_from) in chunk {
-                    job_mut
-                        .collapse
-                        .entry(k.clone())
-                        .and_modify(|s| {
-                            if Seq(*keep_from) > *s {
-                                *s = Seq(*keep_from);
-                            }
-                        })
-                        .or_insert(Seq(*keep_from));
-                }
-                job_mut.raw_records.push(rec);
-            }
-        }
-        let new_collapse = ks.rebuild_collapse_map();
-        *self.global_collapse.write() = new_collapse;
-        Ok(())
-    }
-
     fn refresh_caches(&self, ks: &KernelState) {
         let mut status_map = self.status_cache.write();
         *status_map = ks.completed_summaries.clone();
@@ -1380,7 +1327,7 @@ impl ErasureKernel for StoreErasureKernel {
         plan: &'a ResolvedScope,
         targets: &'a [KeyRevocationTarget],
     ) -> BoxFuture<'a, Result<AcceptReceipt, ErasureError>> {
-        Box::pin(crate::lsm::lock_order::operation(async move {
+        Box::pin(crate::locking::lock_order::operation(async move {
             req.target.validate()?;
             if targets.len() > MAX_KEY_REVOCATION_TARGETS {
                 return Err(ErasureError::InvalidTarget(
@@ -1552,7 +1499,7 @@ impl ErasureKernel for StoreErasureKernel {
     }
 
     fn destroy_keys<'a>(&'a self, id: ErasureId) -> BoxFuture<'a, Result<u64, ErasureError>> {
-        Box::pin(crate::lsm::lock_order::operation(async move {
+        Box::pin(crate::locking::lock_order::operation(async move {
             let deps = self.deps_ref()?;
 
             // Phase 0 (`AP4`, `D-222` Nr. 12): Fail-Closed-Vorprüfung gegen persistente Legal
@@ -1682,7 +1629,7 @@ impl ErasureKernel for StoreErasureKernel {
         &'a self,
         id: ErasureId,
     ) -> BoxFuture<'a, Result<GateReceipt, ErasureError>> {
-        Box::pin(crate::lsm::lock_order::operation(async move {
+        Box::pin(crate::locking::lock_order::operation(async move {
             let mut ks = self.state.lock().await;
             if ks.journal.is_poisoned() {
                 return Err(ErasureError::JournalPoisoned);
@@ -1786,7 +1733,7 @@ impl ErasureKernel for StoreErasureKernel {
     }
 
     fn begin_purge<'a>(&'a self, id: ErasureId) -> BoxFuture<'a, Result<(), ErasureError>> {
-        Box::pin(crate::lsm::lock_order::operation(async move {
+        Box::pin(crate::locking::lock_order::operation(async move {
             self.begin_purge_inner(id).await.map(|_| ())
         }))
     }
@@ -1796,7 +1743,7 @@ impl ErasureKernel for StoreErasureKernel {
         id: ErasureId,
         cx: &'a PurgeCx<'a>,
     ) -> BoxFuture<'a, Result<PurgeOutcome, ErasureError>> {
-        Box::pin(crate::lsm::lock_order::operation(async move {
+        Box::pin(crate::locking::lock_order::operation(async move {
             if cx.cancel.is_cancelled() {
                 return Err(ErasureError::Cancelled);
             }
@@ -1868,7 +1815,7 @@ impl ErasureKernel for StoreErasureKernel {
         layer: &'a WitnessLayer,
         p: &'a LayerProgress,
     ) -> BoxFuture<'a, Result<(), ErasureError>> {
-        Box::pin(crate::lsm::lock_order::operation(async move {
+        Box::pin(crate::locking::lock_order::operation(async move {
             let mut ks = self.state.lock().await;
             if ks.journal.is_poisoned() {
                 return Err(ErasureError::JournalPoisoned);
@@ -1912,7 +1859,7 @@ impl ErasureKernel for StoreErasureKernel {
         id: ErasureId,
         w: &'a [LayerWitness],
     ) -> BoxFuture<'a, Result<SealReceipt, ErasureError>> {
-        Box::pin(crate::lsm::lock_order::operation(async move {
+        Box::pin(crate::locking::lock_order::operation(async move {
             let input = {
                 let ks = self.state.lock().await;
                 if ks.journal.is_poisoned() {
@@ -2170,7 +2117,7 @@ impl ErasureKernel for StoreErasureKernel {
     }
 
     fn complete<'a>(&'a self, id: ErasureId) -> BoxFuture<'a, Result<(), ErasureError>> {
-        Box::pin(crate::lsm::lock_order::operation(async move {
+        Box::pin(crate::locking::lock_order::operation(async move {
             let deps = self.deps_ref()?;
             let mut ks = self.state.lock().await;
             if ks.journal.is_poisoned() {
@@ -2251,7 +2198,7 @@ impl ErasureKernel for StoreErasureKernel {
         layer: Option<&'a WitnessLayer>,
         kind: LayerErrorKind,
     ) -> BoxFuture<'a, Result<ErasureState, ErasureError>> {
-        Box::pin(crate::lsm::lock_order::operation(async move {
+        Box::pin(crate::locking::lock_order::operation(async move {
             let mut ks = self.state.lock().await;
             if ks.journal.is_poisoned() {
                 return Err(ErasureError::JournalPoisoned);
@@ -2505,7 +2452,7 @@ impl StoreErasureKernel {
     /// # Fehler
     /// Journal- und I/O-Fehler; die Pläne bleiben dann bis zum nächsten Aufruf stehen.
     pub(crate) async fn forget_completed(&self) -> Result<(), ErasureError> {
-        crate::lsm::lock_order::operation(async move {
+        crate::locking::lock_order::operation(async move {
             let mut ks = self.state.lock().await;
             if ks.journal.is_poisoned() {
                 return Err(ErasureError::JournalPoisoned);
@@ -3139,7 +3086,7 @@ mod unfinished_tests {
         let clock: Arc<dyn contextra_ports::Clock> =
             Arc::new(contextra_ports::clock::SystemClock::new());
         let clock_lock = Arc::new(parking_lot::RwLock::new(Arc::clone(&clock)));
-        let health = Arc::new(crate::lsm::health::HealthState::default());
+        let health = Arc::new(crate::health::HealthState::default());
 
         let (kernel, report, _) = StoreErasureKernel::open_early(
             StoreErasureConfig::for_data_dir(dir_kernel.path()),
@@ -3226,7 +3173,7 @@ mod unfinished_tests {
         let clock: Arc<dyn contextra_ports::Clock> =
             Arc::new(contextra_ports::clock::SystemClock::new());
         let clock_lock = Arc::new(parking_lot::RwLock::new(Arc::clone(&clock)));
-        let health = Arc::new(crate::lsm::health::HealthState::default());
+        let health = Arc::new(crate::health::HealthState::default());
 
         let (kernel, report, _) = StoreErasureKernel::open_early(
             StoreErasureConfig::for_data_dir(dir_kernel.path()),
@@ -3304,7 +3251,7 @@ mod unfinished_tests {
         let clock: Arc<dyn contextra_ports::Clock> =
             Arc::new(contextra_ports::clock::SystemClock::new());
         let clock_lock = Arc::new(parking_lot::RwLock::new(Arc::clone(&clock)));
-        let health = Arc::new(crate::lsm::health::HealthState::default());
+        let health = Arc::new(crate::health::HealthState::default());
 
         let (kernel, report, _) = StoreErasureKernel::open_early(
             StoreErasureConfig::for_data_dir(dir_kernel.path()),

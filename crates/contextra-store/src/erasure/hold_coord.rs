@@ -26,7 +26,9 @@ macro_rules! ranked_hold {
     ($acquire:expr) => {{
         #[cfg(not(contextra_loom))]
         let guard =
-            crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_HOLD_COORD, || $acquire);
+            crate::locking::lock_order::ranked(crate::locking::lock_order::RANK_HOLD_COORD, || {
+                $acquire
+            });
         #[cfg(contextra_loom)]
         let guard = $acquire;
         guard
@@ -301,7 +303,7 @@ impl HoldCoordinator {
     /// oder `abort_hold` beendet wurde.
     pub fn wait_while_rekeying(&self, doc_key: &[u8]) {
         #[cfg(not(contextra_loom))]
-        let _held = crate::lsm::lock_order::enter(crate::lsm::lock_order::RANK_HOLD_COORD);
+        let _held = crate::locking::lock_order::enter(crate::locking::lock_order::RANK_HOLD_COORD);
         let mut guard = self.state.lock();
         while matches!(
             guard.docs.get(doc_key),

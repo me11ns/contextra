@@ -11,7 +11,7 @@ use contextra_types::{ContextraError, Result};
 use std::path::Path;
 
 #[cfg(not(contextra_loom))]
-use crate::lsm::config::DurabilityMode;
+use crate::config::DurabilityMode;
 
 /// Sperre des Datenverzeichnisses.
 ///

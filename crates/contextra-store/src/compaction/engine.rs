@@ -99,12 +99,13 @@ struct MergeOutput {
 
 /// Besitz aller Teile, die der Commit-Abschnitt einer Kompaktierung gemeinsam ändert.
 struct CompactionCommit {
-    catalog_guard: crate::lsm::lock_order::Ranked<tokio::sync::OwnedMutexGuard<()>>,
+    catalog_guard: crate::locking::lock_order::Ranked<tokio::sync::OwnedMutexGuard<()>>,
     /// Ohne Store gibt es kein `MANIFEST` (nur Tests und Messungen).
     manifest: Option<crate::manifest::Manifest>,
     witness: DurableFileWitness,
     output_guard: OutputGuard,
-    sstables: Arc<crate::lsm::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
+    sstables: Arc<crate::locking::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
+    read_view: Option<crate::lsm::ops::read::ReadViewSlot>,
     new_reader: Arc<SstableReader>,
     input_ssts: Vec<Arc<SstableReader>>,
     old_paths: Vec<PathBuf>,
@@ -120,9 +121,9 @@ struct CompactionCommit {
 /// vorgemerkt sind.
 struct CompactionPermit {
     /// Bis dahin entscheidet kein Siegel (`B-595`).
-    _rewrite: crate::lsm::lock_order::Ranked<tokio::sync::OwnedRwLockReadGuard<()>>,
+    _rewrite: crate::locking::lock_order::Ranked<tokio::sync::OwnedRwLockReadGuard<()>>,
     /// Bis dahin beginnt keine zweite Verdichtung und kein Fristlauf meldet Erfolg (`L-4`).
-    _single: crate::lsm::lock_order::Ranked<tokio::sync::OwnedMutexGuard<()>>,
+    _single: crate::locking::lock_order::Ranked<tokio::sync::OwnedMutexGuard<()>>,
 }
 
 impl CompactionCommit {
@@ -161,6 +162,9 @@ impl CompactionCommit {
             }),
             "SSTable list must be sorted by max_seq in ascending order after compaction swap"
         );
+        if let Some(ref read_view) = self.read_view {
+            crate::lsm::ops::read::publish_read_view_sstables(read_view, &ssts);
+        }
         drop(ssts);
         drop(self.catalog_guard);
 
@@ -516,13 +520,15 @@ pub struct CompactionEngine {
     /// Aktive Generation und letzte `cutover_seq` je Collection (`B-599`). Reine Blattsperre,
     /// wird vor dem Merge einmal geklont und nie über `.await` gehalten.
     active_generations: ActiveGenerations,
-    catalog_mutex: Arc<crate::lsm::lock_order::OrderedMutex<()>>,
+    catalog_mutex: Arc<crate::locking::lock_order::OrderedMutex<()>>,
     /// Gesetzt für die Engine eines Stores: trägt den Commit-Abschnitt (WP-T2).
     spawner: Option<crate::lsm::lifetime::StoreSpawner>,
-    rewrite_gate: Arc<crate::lsm::lock_order::OrderedRwLock<()>>,
+    rewrite_gate: Arc<crate::locking::lock_order::OrderedRwLock<()>>,
+    /// Atomarer Lesepfad-Slot (`E-1`); `None` in isolierten Compaction-Tests.
+    read_view: Option<crate::lsm::ops::read::ReadViewSlot>,
     /// Höchstens eine Verdichtung je Engine: Zwei wählten dieselben Eingaben, und die
     /// Verliererin meldete „nichts zu tun“, bevor die Gewinnerin die Dateien entfernt hat.
-    single_flight: Arc<crate::lsm::lock_order::OrderedMutex<()>>,
+    single_flight: Arc<crate::locking::lock_order::OrderedMutex<()>>,
 }
 
 impl CompactionEngine {
@@ -554,17 +560,18 @@ impl CompactionEngine {
             active_generations: Arc::new(parking_lot::RwLock::new(
                 std::collections::BTreeMap::new(),
             )),
-            catalog_mutex: Arc::new(crate::lsm::lock_order::OrderedMutex::new(
-                crate::lsm::lock_order::RANK_CATALOG_MUTEX,
+            catalog_mutex: Arc::new(crate::locking::lock_order::OrderedMutex::new(
+                crate::locking::lock_order::RANK_CATALOG_MUTEX,
                 (),
             )),
             spawner: None,
-            rewrite_gate: Arc::new(crate::lsm::lock_order::OrderedRwLock::new(
-                crate::lsm::lock_order::RANK_REWRITE_GATE,
+            rewrite_gate: Arc::new(crate::locking::lock_order::OrderedRwLock::new(
+                crate::locking::lock_order::RANK_REWRITE_GATE,
                 (),
             )),
-            single_flight: Arc::new(crate::lsm::lock_order::OrderedMutex::new(
-                crate::lsm::lock_order::RANK_COMPACTION_GATE,
+            read_view: None,
+            single_flight: Arc::new(crate::locking::lock_order::OrderedMutex::new(
+                crate::locking::lock_order::RANK_COMPACTION_GATE,
                 (),
             )),
         }
@@ -581,7 +588,7 @@ impl CompactionEngine {
     /// Shares the store's serialized catalog-publication lock.
     pub(crate) fn with_catalog_mutex(
         mut self,
-        mutex: Arc<crate::lsm::lock_order::OrderedMutex<()>>,
+        mutex: Arc<crate::locking::lock_order::OrderedMutex<()>>,
     ) -> Self {
         self.catalog_mutex = mutex;
         self
@@ -590,9 +597,15 @@ impl CompactionEngine {
     /// Teilt die Sperre, über die das Siegel laufende Umschreibungen abwartet (`B-595`).
     pub(crate) fn with_rewrite_gate(
         mut self,
-        gate: Arc<crate::lsm::lock_order::OrderedRwLock<()>>,
+        gate: Arc<crate::locking::lock_order::OrderedRwLock<()>>,
     ) -> Self {
         self.rewrite_gate = gate;
+        self
+    }
+
+    /// Verknüpft den atomaren Lesepfad-Slot (`ReadView`, `E-1`).
+    pub(crate) fn with_read_view(mut self, read_view: crate::lsm::ops::read::ReadViewSlot) -> Self {
+        self.read_view = Some(read_view);
         self
     }
 
@@ -678,7 +691,7 @@ impl CompactionEngine {
     // AI-TAG[SMELL][RESOLVED] audit-H-3: LsmStorage hält eine persistente CompactionEngine-Instanz (LsmStorage.compaction_engine), wodurch Compaction-State & Zähler erhalten bleiben.
     pub async fn maybe_compact(
         &self,
-        sstables: &Arc<crate::lsm::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
+        sstables: &Arc<crate::locking::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
         data_path: &std::path::Path,
     ) -> Result<bool> {
         self.maybe_compact_with_cancel(sstables, data_path, None)
@@ -688,7 +701,7 @@ impl CompactionEngine {
     /// Evaluates whether compaction should run and performs it with an optional cancellation token.
     pub async fn maybe_compact_with_cancel(
         &self,
-        sstables: &Arc<crate::lsm::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
+        sstables: &Arc<crate::locking::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
         data_path: &std::path::Path,
         cancel_token: Option<&tokio_util::sync::CancellationToken>,
     ) -> Result<bool> {
@@ -701,7 +714,7 @@ impl CompactionEngine {
     /// oder wählbar, und keine frühere Verdichtung hat noch Dateien zu entfernen.
     pub(crate) async fn compact_expired(
         &self,
-        sstables: &Arc<crate::lsm::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
+        sstables: &Arc<crate::locking::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
         data_path: &std::path::Path,
     ) -> Result<bool> {
         let permit = self.permit().await;
@@ -715,7 +728,7 @@ impl CompactionEngine {
 
     async fn compact_selected(
         &self,
-        sstables: &Arc<crate::lsm::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
+        sstables: &Arc<crate::locking::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
         data_path: &std::path::Path,
         cancel_token: Option<&tokio_util::sync::CancellationToken>,
         permit: CompactionPermit,
@@ -761,7 +774,7 @@ impl CompactionEngine {
     /// consolidated SSTable, evaluating tombstones against the active snapshot watermark.
     pub async fn compact_all(
         &self,
-        sstables: &Arc<crate::lsm::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
+        sstables: &Arc<crate::locking::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
         data_path: &std::path::Path,
     ) -> Result<bool> {
         let permit = self.permit().await;
@@ -787,7 +800,7 @@ impl CompactionEngine {
     pub async fn compact_range(
         &self,
         range: std::ops::RangeInclusive<&[u8]>,
-        sstables: &Arc<crate::lsm::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
+        sstables: &Arc<crate::locking::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
         data_path: &std::path::Path,
     ) -> Result<bool> {
         let permit = self.permit().await;
@@ -831,12 +844,12 @@ impl CompactionEngine {
         &self,
         input_ssts: Vec<Arc<SstableReader>>,
         is_full_compaction: bool,
-        sstables: &Arc<crate::lsm::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
+        sstables: &Arc<crate::locking::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
         data_path: &std::path::Path,
         cancel_token: Option<&tokio_util::sync::CancellationToken>,
         permit: CompactionPermit,
     ) -> Result<bool> {
-        crate::lsm::lock_order::operation(async move {
+        crate::locking::lock_order::operation(async move {
         // WPS-10: Eine gestagete SST bleibt bis zur Entscheidung über den Cutover eigenständig,
         // damit eine Abweisung sie als Ganzes austragen kann. Die Runde fällt dann aus.
         if let Some(staged) = &self.staged_ssts {
@@ -949,6 +962,7 @@ impl CompactionEngine {
             witness: merged.witness,
             output_guard,
             sstables: Arc::clone(sstables),
+            read_view: self.read_view.clone(),
             new_reader,
             input_ssts,
             old_paths,
@@ -1414,7 +1428,7 @@ impl CompactionEngine {
     /// Designed to be spawned via `tokio::spawn`.
     pub async fn run_loop(
         self: Arc<Self>,
-        sstables: Arc<crate::lsm::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
+        sstables: Arc<crate::locking::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
         data_path: PathBuf,
         shutdown: tokio_util::sync::CancellationToken,
     ) {

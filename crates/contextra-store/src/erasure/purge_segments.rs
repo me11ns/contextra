@@ -204,7 +204,7 @@ pub(crate) async fn erase_segments_cost(
     keys: &KeyScope,
     gate: &GateSnapshot,
 ) -> u64 {
-    crate::lsm::lock_order::operation(async move {
+    crate::locking::lock_order::operation(async move {
         // Synchronisiert gegen `segment_merge` und `flush`, damit keine zwischenzeitlich
         // abgelösten Segmente mitgezählt werden (`B-56b`).
         let _flush_lock = deps.flush_mutex.lock().await;
@@ -352,7 +352,7 @@ async fn erase_segments_inner(
     reserve_bytes: u64,
 ) -> std::result::Result<(u64, u64), ErasureError> {
     let swap_err = |e| stage_error(contextra_types::ErasureIoStage::Swap, &e);
-    crate::lsm::lock_order::operation(async move {
+    crate::locking::lock_order::operation(async move {
         // Kein Flush darf die Kette zwischen Planung und Manifest ändern.
         let _flush_lock = deps.flush_mutex.lock().await;
         let state = deps.manifest.state();

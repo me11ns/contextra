@@ -78,6 +78,15 @@ const SHARD_COUNT: usize = 16;
 
 const _: () = assert!(SHARD_COUNT.is_power_of_two());
 
+/// Neutrales Start- und Leer-Sentinel für die kleinste gesehene Transaktions-ID.
+/// Erlaubt lockfreies `AtomicU64`-Minimum im Schreibpfad (`put`) und bleibt kompatibel
+/// zur bestehenden `tx_range()`-Semantik `(u64::MAX, 0)` für leere MemTables.
+const NO_TX_ID: u64 = u64::MAX;
+
+/// Sentinel für einen noch unbekannten Entstehungszeitpunkt (`born_ms`), sodass
+/// `fetch_min` im Schreibpfad den ältesten Zeitstempel lockfrei ermittelt.
+const UNKNOWN_BORN_MS: u64 = u64::MAX;
+
 /// Maximum number of keys an async caller should collect per [`MemTable::next_batch`] call.
 pub const MEMTABLE_SCAN_BATCH: usize = 256;
 
@@ -178,9 +187,9 @@ impl MemTable {
                 entries: RwLock::new(BTreeMap::new()),
             }),
             size: AtomicUsize::new(0),
-            min_tx: AtomicU64::new(u64::MAX),
+            min_tx: AtomicU64::new(NO_TX_ID),
             max_tx: AtomicU64::new(0),
-            born_ms: AtomicU64::new(u64::MAX),
+            born_ms: AtomicU64::new(UNKNOWN_BORN_MS),
         }
     }
 
@@ -192,7 +201,7 @@ impl MemTable {
     /// Entstehung des ältesten Eintrags, 0 wenn unbekannt.
     pub(crate) fn born_ms(&self) -> u64 {
         match self.born_ms.load(Ordering::Acquire) {
-            u64::MAX => 0,
+            UNKNOWN_BORN_MS => 0,
             ms => ms,
         }
     }
@@ -226,9 +235,10 @@ impl MemTable {
     /// path which is a rare, single-threaded check.
     pub fn is_empty(&self) -> bool {
         self.shards.iter().all(|s| {
-            crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_MEMTABLE_SHARDS, || {
-                s.entries.read()
-            })
+            crate::locking::lock_order::ranked(
+                crate::locking::lock_order::RANK_MEMTABLE_SHARDS,
+                || s.entries.read(),
+            )
             .is_empty()
         })
     }
@@ -237,9 +247,10 @@ impl MemTable {
     #[doc(hidden)]
     pub fn shard_entry_counts(&self) -> [usize; SHARD_COUNT] {
         std::array::from_fn(|i| {
-            crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_MEMTABLE_SHARDS, || {
-                self.shard_at(i).entries.read()
-            })
+            crate::locking::lock_order::ranked(
+                crate::locking::lock_order::RANK_MEMTABLE_SHARDS,
+                || self.shard_at(i).entries.read(),
+            )
             .len()
         })
     }
@@ -285,10 +296,10 @@ impl MemTable {
     pub fn put(&self, key: Bytes, value: Bytes, seq_no: u64, tx_id: u64) {
         let additional_size = key.len() + value.len() + STAGING_ENTRY_OVERHEAD_BYTES;
         let shard_idx = Self::shard_for(&key);
-        let mut entries =
-            crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_MEMTABLE_SHARDS, || {
-                self.shard_at(shard_idx).entries.write()
-            });
+        let mut entries = crate::locking::lock_order::ranked(
+            crate::locking::lock_order::RANK_MEMTABLE_SHARDS,
+            || self.shard_at(shard_idx).entries.write(),
+        );
 
         let versions = entries.entry(key).or_insert_with(|| Vec::with_capacity(2));
         let raw_seq = seq_no & !TOMBSTONE_BIT;
@@ -372,13 +383,13 @@ impl MemTable {
     {
         let mut dropped_count = 0u64;
         let mut total_freed_size = 0usize;
-        let mut new_min_tx = u64::MAX;
+        let mut new_min_tx = NO_TX_ID;
         let mut new_max_tx = 0u64;
         let mut has_entries = false;
 
         for shard in &self.shards {
-            let mut entries = crate::lsm::lock_order::ranked(
-                crate::lsm::lock_order::RANK_MEMTABLE_SHARDS,
+            let mut entries = crate::locking::lock_order::ranked(
+                crate::locking::lock_order::RANK_MEMTABLE_SHARDS,
                 || shard.entries.write(),
             );
             entries.retain(|key, versions| {
@@ -413,7 +424,7 @@ impl MemTable {
         }
 
         if !has_entries {
-            self.min_tx.store(u64::MAX, Ordering::Release);
+            self.min_tx.store(NO_TX_ID, Ordering::Release);
             self.max_tx.store(0, Ordering::Release);
         } else {
             self.min_tx.store(new_min_tx, Ordering::Release);
@@ -432,10 +443,10 @@ impl MemTable {
     /// Retrieves the latest value and sequence number by key.
     pub fn get(&self, key: &[u8]) -> Option<(Bytes, u64)> {
         let shard_idx = Self::shard_for(key);
-        let entries =
-            crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_MEMTABLE_SHARDS, || {
-                self.shard_at(shard_idx).entries.read()
-            });
+        let entries = crate::locking::lock_order::ranked(
+            crate::locking::lock_order::RANK_MEMTABLE_SHARDS,
+            || self.shard_at(shard_idx).entries.read(),
+        );
         entries
             .get(key)
             .and_then(|versions| versions.last().map(|(seq, val, _tx)| (val.clone(), *seq)))
@@ -445,10 +456,10 @@ impl MemTable {
     /// and bounded by maximum transaction ID for Snapshot Isolation.
     pub fn get_at_seq(&self, key: &[u8], seq_no: u64, max_tx: u64) -> Option<(Bytes, u64, u64)> {
         let shard_idx = Self::shard_for(key);
-        let entries =
-            crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_MEMTABLE_SHARDS, || {
-                self.shard_at(shard_idx).entries.read()
-            });
+        let entries = crate::locking::lock_order::ranked(
+            crate::locking::lock_order::RANK_MEMTABLE_SHARDS,
+            || self.shard_at(shard_idx).entries.read(),
+        );
         let versions = entries.get(key)?;
 
         let target_raw_seq = seq_no & !TOMBSTONE_BIT;
@@ -502,9 +513,10 @@ impl MemTable {
             return;
         }
         let guards: [_; SHARD_COUNT] = std::array::from_fn(|i| {
-            crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_MEMTABLE_SHARDS, || {
-                self.shard_at(i).entries.read()
-            })
+            crate::locking::lock_order::ranked(
+                crate::locking::lock_order::RANK_MEMTABLE_SHARDS,
+                || self.shard_at(i).entries.read(),
+            )
         });
         let mut heap = BinaryHeap::with_capacity(SHARD_COUNT);
         for guard in &guards {
@@ -581,9 +593,10 @@ impl MemTable {
             .shards
             .iter()
             .map(|s| {
-                crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_MEMTABLE_SHARDS, || {
-                    s.entries.read()
-                })
+                crate::locking::lock_order::ranked(
+                    crate::locking::lock_order::RANK_MEMTABLE_SHARDS,
+                    || s.entries.read(),
+                )
                 .len()
             })
             .sum();
@@ -641,8 +654,8 @@ impl MemTable {
         let max_seq = seq_no & !TOMBSTONE_BIT;
 
         for shard in &self.shards {
-            let entries = crate::lsm::lock_order::ranked(
-                crate::lsm::lock_order::RANK_MEMTABLE_SHARDS,
+            let entries = crate::locking::lock_order::ranked(
+                crate::locking::lock_order::RANK_MEMTABLE_SHARDS,
                 || shard.entries.read(),
             );
             for (k, versions) in
@@ -690,8 +703,8 @@ impl MemTable {
         let max_seq = seq_no & !TOMBSTONE_BIT;
 
         for shard in &self.shards {
-            let entries = crate::lsm::lock_order::ranked(
-                crate::lsm::lock_order::RANK_MEMTABLE_SHARDS,
+            let entries = crate::locking::lock_order::ranked(
+                crate::locking::lock_order::RANK_MEMTABLE_SHARDS,
                 || shard.entries.read(),
             );
             for (k, versions) in entries.range::<[u8], _>((start, end)) {

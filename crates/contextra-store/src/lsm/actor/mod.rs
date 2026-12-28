@@ -110,6 +110,8 @@ pub struct ActorInit {
     pub entropy: Arc<dyn crate::key_source::KeyMaterialSource>,
     pub applier: Arc<dyn CommitApplier>,
     pub state: Arc<OrderedRwLock<LsmState>>,
+    /// Atomare Schnappschuss-Sicht des Lesepfads (`E-1`); `None` in isolierten Actor-Tests.
+    pub(crate) read_view: Option<crate::lsm::ops::read::ReadViewSlot>,
     pub snapshots: Arc<SnapshotRegistry>,
     pub budget: Arc<BudgetLedger>,
     pub initial_seq: CommitSeq,
@@ -358,6 +360,7 @@ impl Mfw5PipelineHandle {
         // Starte Applier-Task (einziger Schreiber für MemTable, TimeIndex, CommitApplier, visible_seq).
         let applier_task_ctx = ApplierTaskCtx {
             state: Arc::clone(&init.state),
+            read_view: init.read_view.clone(),
             time_index: Arc::clone(&time_index),
             applier: Arc::clone(&init.applier),
             active_generations: init.active_generations,
@@ -1052,6 +1055,7 @@ mod tests {
             entropy: Arc::new(crate::key_source::OsKeyMaterialSource),
             applier,
             state,
+            read_view: None,
             snapshots: Arc::new(SnapshotRegistry::new()),
             budget: Arc::new(BudgetLedger::new(64 * 1024 * 1024)),
             initial_seq: CommitSeq::ZERO,

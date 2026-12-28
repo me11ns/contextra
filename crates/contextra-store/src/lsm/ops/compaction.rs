@@ -705,6 +705,7 @@ async fn build_and_commit_flush_sstable(
         output_guard: built.output_guard,
         state: Arc::clone(&storage.state),
         sstables: Arc::clone(&storage.sstables),
+        read_view: Arc::clone(&storage.read_view),
         reader: built.reader,
         sealed_wal_paths: Arc::clone(&storage.sealed_wal_paths),
         wal_anchor: Arc::clone(&storage.wal_anchor),
@@ -760,6 +761,7 @@ struct FlushCommit {
     output_guard: OutputGuard,
     state: Arc<crate::lsm::lock_order::OrderedRwLock<LsmState>>,
     sstables: Arc<crate::lsm::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
+    read_view: crate::lsm::ops::read::ReadViewSlot,
     reader: Arc<SstableReader>,
     sealed_wal_paths: Arc<Mutex<Vec<PathBuf>>>,
     wal_anchor: Arc<parking_lot::Mutex<(u32, [u8; 16])>>,
@@ -791,6 +793,12 @@ impl FlushCommit {
 
         sstables.push(Arc::clone(&self.reader));
         sstables.sort_by_key(|sst| sst.metadata().max_seq & !TOMBSTONE_BIT);
+        crate::lsm::ops::read::publish_read_view(
+            &self.read_view,
+            &state.memtable,
+            &state.immutable_memtables,
+            &sstables,
+        );
 
         drop(sstables);
         drop(state);

@@ -1635,6 +1635,15 @@ impl LsmStorage {
             crate::lsm::lock_order::RANK_REWRITE_GATE,
             (),
         ));
+        let initial_memtable = Arc::new(replay_memtable);
+        let read_view: super::ops::read::ReadViewSlot = {
+            let initial_sstables = sstables.read().await;
+            Arc::new(parking_lot::RwLock::new(super::ops::read::build_read_view(
+                &initial_memtable,
+                &[],
+                &initial_sstables,
+            )))
+        };
         let mut compaction_engine_builder = CompactionEngine::new(
             config.compaction.clone(),
             Arc::clone(&snapshot_registry),
@@ -1645,6 +1654,7 @@ impl LsmStorage {
         )
         .with_catalog_mutex(Arc::clone(&catalog_mutex))
         .with_rewrite_gate(Arc::clone(&rewrite_gate))
+        .with_read_view(Arc::clone(&read_view))
         .with_spawner(lifetime.spawner())
         .with_pressure_rx(pressure_rx.clone())
         .with_vfs(Arc::clone(&vfs))
@@ -1682,7 +1692,7 @@ impl LsmStorage {
         let state = Arc::new(crate::lsm::lock_order::OrderedRwLock::new(
             crate::lsm::lock_order::RANK_STATE_RWLOCK,
             LsmState {
-                memtable: Arc::new(replay_memtable),
+                memtable: initial_memtable,
                 immutable_memtables: Vec::new(),
             },
         ));
@@ -1739,6 +1749,7 @@ impl LsmStorage {
             entropy: Arc::clone(&config.env.entropy),
             applier,
             state: Arc::clone(&state),
+            read_view: Some(Arc::clone(&read_view)),
             snapshots: Arc::clone(&snapshot_registry),
             budget: Arc::clone(&budget_ledger),
             initial_seq: highest_seq,
@@ -1789,6 +1800,7 @@ impl LsmStorage {
             key_registry: key_registry.clone(),
             state: Arc::clone(&state),
             sstables: Arc::clone(&sstables),
+            read_view: Arc::clone(&read_view),
             pipeline: pipeline.clone(),
             snapshot_registry: Arc::clone(&snapshot_registry),
             manifest: manifest.clone(),
@@ -1821,6 +1833,7 @@ impl LsmStorage {
             config,
             state,
             sstables,
+            read_view,
             tx_buffer,
             budget: resource_tracker,
             pipeline,

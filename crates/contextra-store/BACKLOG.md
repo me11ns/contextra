@@ -487,3 +487,25 @@ Die Änderungen aus `wt/prod-store` (`a2bdbc532`) wurden in den Hauptarbeitsbaum
 
 - `wt/ap3-abschluss` übernommen (`344568512`): `LsmConfig::seal_documents_internal` entfernt (Schnittstellenänderung), verschlüsselte Löschketten-Tests schreiben versiegelt (`tests/support/versiegelt.rs`), neu `tests/fault/versiegelt_absturz.rs`. Belege und Rot-Proben in `D-229` „Abnahme der Teilschritte 4 bis 8“.
 - Verifiziert unter Linux: Fault-Suite 115 von 115, `loom_gate` 5 von 5, `cargo test -p contextra-store` ohne Fehlschlag, Clippy (`-D warnings`, mit `fault-injection`, Zero-Panic `--lib --bins`), `tests/arch`, `check_release_without_fault_code.sh`.
+
+## Refaktorisierungsplan `W0–W6` (Basis: HEAD `96ee88a61`, 2026-12-28)
+
+Nach `R1–R9` (`414c1b037`, `96ee88a61`) liegt `contextra-store/src` bei **41.428 nichtleeren Prod-Zeilen / 36.275 reinen Codezeilen** (101 Dateien). Verbindliches Ziel bleibt `Single-Truth-8R` (`D-211`, `docs/SPEC-IMPL-8R.md`). Vollständige Analyse im Sitzungs-Artefakt `store_refaktorisierungsplan.md`.
+
+| Welle | Schnitt | Inhalt (disjunkt) | Status |
+| --- | --- | --- | --- |
+| `W0` | `W0-A` | `tools/checks/store_budget.py` (einzige Zählregel: Code vs. Kommentare, Funktionslängen, Aufwärtskanten) | erledigt |
+| `W0` | `W0-B` | `thiserror` aus `contextra-store` entfernt (`rand` belassen: CSPRNG in `crypto` privat, `sys` ohne Export) | erledigt |
+| `W0` | `W0-C` | Totcode entfernen: `register_erasure_collapse` (+ `register_collapse`), `record_erase_io`, `#[cfg_attr(contextra_loom, allow(unused_mut))]` in `gate.rs:610` | erledigt |
+| `W0` | `W0-D` | `allow(unwrap/expect/panic)` in `txn/{pins,buffer}.rs` nur unter `cfg(test)`; `u64::MAX` in `memtable.rs`/`sstable/builder.rs` als benannte Konstanten | erledigt |
+| `W1` | `W1-A` | `config`, `health`, `locking` (`lock_order`/`ranked_mutex`) aus `lsm/` nach unten verschoben (`manifest/mod.rs:21` inkl.; Aufwärtskanten 9/109 → 7/43) | erledigt |
+| `W1` | `W1-B` | **`ReadView` (`parking_lot::RwLock<Arc<ReadView>>`)**: 0 `Vec`-Klone / 0 `tokio::RwLock`-Kette pro Point-Read (`INV-DELETE-2` live, alle 6 Mutationsstellen verdrahtet) | erledigt |
+| `W1` | `W1-C` | `catalog/` aus `catalog_key`, `lsm/catalog_kv`, `lsm/catalog_state` (Loom-fähig) | offen |
+| `W1` | `W1-D` | `LsmStorage` intern in `ReadSide`, `WriteSide`, `Maintenance` gliedern | offen |
+| `W2` | `W2-A/B/C` | `CSG2` (`B-536`), `TxBuffer`/`StorageEngineHandle` (`B-153`), Legacy-SSTable `V0`–`V4` nach Formatentscheid | blockiert (`B-536`/`B-153`) |
+| `W3` | `W3-A/B/C` | `erasure/journal/` (Codec/Store), `erasure/` (Golden-Tabelle + Entscheidungskern), `compaction/fade.rs` (`B-535`) | offen (nach `AP5`/`AP8`) |
+| `W4` | `W4-A/B` | Migration `lock_order.rs` (119 Refs) → Compile-Time-`RankedMutex` (`B-533`) | offen |
+| `W5` | `W5-A..E` | `0 tokio` in Ring 1 (`B-541`): synchrone `io_seam`/`sstable`, `CommitActor` (`std::thread`) + `CommitTicket`, `MaintActor` | offen |
+| `W6` | `W6-A..C` | 19 ungenutzte `pub mod` auf `pub(crate)`, Test-Helfer gaten, Endabnahme `B-539` | offen |
+
+**Hinweis AP8-E2E (`task-191`, 2026-12-28):** `acceptance_t01_t12` **7/7**, `e2e.rs` **7/7**, `b1003_cli_encrypted_erase_survives_sigkill` **ok**, `b1003_cli_erase_leaves_no_canary` **ok**. `b1003_cli_erase_survives_sigkill` hing > 40 min und wurde abgebrochen (Ursache separat untersuchen!).

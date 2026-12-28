@@ -578,8 +578,8 @@ async fn test_maybe_compact_full_cycle() {
     );
 
     // Create 3 small SSTables of similar size
-    let sstables = Arc::new(crate::lsm::lock_order::OrderedRwLock::new(
-        crate::lsm::lock_order::RANK_SSTABLES_RWLOCK,
+    let sstables = Arc::new(crate::locking::lock_order::OrderedRwLock::new(
+        crate::locking::lock_order::RANK_SSTABLES_RWLOCK,
         Vec::new(),
     ));
     for i in 0..3u8 {
@@ -650,8 +650,8 @@ async fn test_no_compaction_below_threshold() {
         None,
     );
 
-    let sstables = Arc::new(crate::lsm::lock_order::OrderedRwLock::new(
-        crate::lsm::lock_order::RANK_SSTABLES_RWLOCK,
+    let sstables = Arc::new(crate::locking::lock_order::OrderedRwLock::new(
+        crate::locking::lock_order::RANK_SSTABLES_RWLOCK,
         Vec::new(),
     ));
     for i in 0..2u8 {
@@ -697,8 +697,8 @@ async fn test_compaction_aborts_on_concurrent_modification() {
         None,
     );
 
-    let sstables = Arc::new(crate::lsm::lock_order::OrderedRwLock::new(
-        crate::lsm::lock_order::RANK_SSTABLES_RWLOCK,
+    let sstables = Arc::new(crate::locking::lock_order::OrderedRwLock::new(
+        crate::locking::lock_order::RANK_SSTABLES_RWLOCK,
         Vec::new(),
     ));
     for i in 0..2u8 {
@@ -779,8 +779,8 @@ async fn test_compaction_swap_restores_shadowing_order_without_restart() {
     }
     let sst_c = create_test_sstable(tmp.path(), "sst_c.sst", &entries_c, Arc::clone(&bc)).await;
 
-    let sstables = Arc::new(crate::lsm::lock_order::OrderedRwLock::new(
-        crate::lsm::lock_order::RANK_SSTABLES_RWLOCK,
+    let sstables = Arc::new(crate::locking::lock_order::OrderedRwLock::new(
+        crate::locking::lock_order::RANK_SSTABLES_RWLOCK,
         vec![Arc::clone(&sst_a), Arc::clone(&sst_b), Arc::clone(&sst_c)],
     ));
 
@@ -881,8 +881,8 @@ async fn test_compaction_aborts_when_peak_memory_exceeds_limit() {
         None,
     );
 
-    let sstables = Arc::new(crate::lsm::lock_order::OrderedRwLock::new(
-        crate::lsm::lock_order::RANK_SSTABLES_RWLOCK,
+    let sstables = Arc::new(crate::locking::lock_order::OrderedRwLock::new(
+        crate::locking::lock_order::RANK_SSTABLES_RWLOCK,
         Vec::new(),
     ));
     for i in 0..2u8 {
@@ -949,8 +949,8 @@ async fn test_compaction_succeeds_when_peak_memory_within_limit() {
         None,
     );
 
-    let sstables = Arc::new(crate::lsm::lock_order::OrderedRwLock::new(
-        crate::lsm::lock_order::RANK_SSTABLES_RWLOCK,
+    let sstables = Arc::new(crate::locking::lock_order::OrderedRwLock::new(
+        crate::locking::lock_order::RANK_SSTABLES_RWLOCK,
         Vec::new(),
     ));
     for i in 0..2u8 {
@@ -1082,8 +1082,8 @@ async fn test_compact_all_and_compact_range_neutral_maintenance() {
             .expect("open sst3"),
     );
 
-    let sstables = Arc::new(crate::lsm::lock_order::OrderedRwLock::new(
-        crate::lsm::lock_order::RANK_SSTABLES_RWLOCK,
+    let sstables = Arc::new(crate::locking::lock_order::OrderedRwLock::new(
+        crate::locking::lock_order::RANK_SSTABLES_RWLOCK,
         vec![r1, r2, r3],
     ));
 
@@ -1146,8 +1146,8 @@ async fn test_compaction_peak_limit_allows_inputs_larger_than_the_limit() {
         )),
         None,
     );
-    let sstables = Arc::new(crate::lsm::lock_order::OrderedRwLock::new(
-        crate::lsm::lock_order::RANK_SSTABLES_RWLOCK,
+    let sstables = Arc::new(crate::locking::lock_order::OrderedRwLock::new(
+        crate::locking::lock_order::RANK_SSTABLES_RWLOCK,
         Vec::new(),
     ));
     let value = vec![7u8; 64 * 1024];

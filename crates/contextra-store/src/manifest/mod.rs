@@ -18,7 +18,7 @@ use std::sync::{Arc, OnceLock};
 use contextra_types::{CommitSeq, ContextraError, PoisonCauseKind, ProfileId, Result};
 
 use crate::io_seam::StoreIo;
-use crate::lsm::lock_order::{OrderedMutex, RANK_MANIFEST_MUTEX};
+use crate::locking::lock_order::{OrderedMutex, RANK_MANIFEST_MUTEX};
 use crate::wal::mfw5::WalCheckpoint;
 
 pub use artifacts::{FusedFlushArtifacts, SegmentRef};

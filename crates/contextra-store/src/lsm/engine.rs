@@ -50,6 +50,8 @@ pub struct LsmStorage {
     pub(super) state: Arc<crate::lsm::lock_order::OrderedRwLock<LsmState>>,
     /// SSTables stored separately for shared access with compaction engine.
     pub(super) sstables: Arc<crate::lsm::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
+    /// Atomare Schnappschuss-Sicht für sperrfreie Lesezugriffe (`E-1`).
+    pub(super) read_view: super::ops::read::ReadViewSlot,
     pub(super) tx_buffer: TxBuffer<(Vec<u8>, Vec<u8>)>,
     pub(super) budget: Arc<ResourceTracker>,
     pub(super) pipeline: Mfw5PipelineHandle,
@@ -771,15 +773,6 @@ impl LsmStorage {
         self.erasure
             .gate_ref()
             .install_snapshot(|s, ep| s.without_restriction(ep, gate_id, hash));
-    }
-
-    /// Registriert Version-Collapse-Einträge im Erasure-Kernel.
-    pub async fn register_erasure_collapse(
-        &self,
-        id: contextra_types::ErasureId,
-        entries: Vec<(Vec<u8>, u64)>,
-    ) -> std::result::Result<(), contextra_types::ErasureError> {
-        self.erasure.register_collapse(id, entries).await
     }
 
     /// Register der Sicherungs-Leases (`W-90`). Eine Sicherung hält je gelesener Datei einen

@@ -462,6 +462,7 @@ impl CutoverJob {
         let mut ssts = deps.sstables.write().await;
         ssts.push(Arc::clone(&reader));
         ssts.sort_by_key(|s| s.metadata().max_seq & !TOMBSTONE_BIT);
+        crate::lsm::ops::read::publish_read_view_sstables(&deps.read_view, &ssts);
         Ok(reader)
     }
 }

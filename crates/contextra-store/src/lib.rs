@@ -64,6 +64,8 @@ pub(crate) mod catalog_key;
 // `csg2` in `DR1-18` entfernen.
 #[cfg(not(contextra_loom))]
 pub mod compaction;
+#[cfg(not(contextra_loom))]
+pub mod config;
 /// Segmentcontainer `CSG2` (`WPS-02`): Schreiber und reiner Dekoder.
 pub mod csg2;
 #[cfg(not(contextra_loom))]
@@ -73,10 +75,13 @@ pub mod file_lease;
 #[cfg(all(not(contextra_loom), any(test, feature = "test-hooks")))]
 pub mod file_ledger;
 #[cfg(not(contextra_loom))]
+pub(crate) mod health;
+#[cfg(not(contextra_loom))]
 pub mod io_budget;
 pub mod key_source;
 
 mod limits;
+pub mod locking;
 #[cfg(not(contextra_loom))]
 pub mod lsm;
 #[cfg(not(contextra_loom))]
@@ -102,10 +107,7 @@ pub mod vis_table;
 /// Unter Loom gibt es vom LSM nur das Sperrenregister (`wal` braucht es).
 #[cfg(contextra_loom)]
 pub mod lsm {
-    #[path = "lock_order.rs"]
-    pub mod lock_order;
-    #[path = "ranked_mutex.rs"]
-    pub mod ranked_mutex;
+    pub use crate::locking::{lock_order, ranked_mutex};
 }
 
 /// Loom-Modell des Stoppsignals: bindet nur `erasure/pending_signal.rs` ein.

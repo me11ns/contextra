@@ -191,9 +191,10 @@ impl BlockCacheBackend for S3FifoCacheBackend {
 
     #[inline]
     fn get(&self, key: &(u64, u64)) -> Option<Bytes> {
-        let s = crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_BLOCK_CACHE, || {
-            self.state.read()
-        });
+        let s = crate::locking::lock_order::ranked(
+            crate::locking::lock_order::RANK_BLOCK_CACHE,
+            || self.state.read(),
+        );
         if let Some(slot) = s.map.get(key) {
             let prev = slot.entry.freq.load(Ordering::Relaxed);
             if prev < S3_FIFO_MAX_FREQ {
@@ -209,10 +210,10 @@ impl BlockCacheBackend for S3FifoCacheBackend {
     #[inline]
     fn insert(&self, key: (u64, u64), value: Bytes) {
         let val_len = value.len();
-        let mut s =
-            crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_BLOCK_CACHE, || {
-                self.state.write()
-            });
+        let mut s = crate::locking::lock_order::ranked(
+            crate::locking::lock_order::RANK_BLOCK_CACHE,
+            || self.state.write(),
+        );
 
         let was_present = if let Some(old_slot) = s.map.remove(&key) {
             let old_len = old_slot.entry.value.len();
@@ -282,7 +283,7 @@ impl BlockCacheBackend for S3FifoCacheBackend {
 
     #[inline]
     fn len(&self) -> usize {
-        crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_BLOCK_CACHE, || {
+        crate::locking::lock_order::ranked(crate::locking::lock_order::RANK_BLOCK_CACHE, || {
             self.state.read()
         })
         .map
@@ -291,7 +292,7 @@ impl BlockCacheBackend for S3FifoCacheBackend {
 
     #[inline]
     fn current_bytes(&self) -> usize {
-        crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_BLOCK_CACHE, || {
+        crate::locking::lock_order::ranked(crate::locking::lock_order::RANK_BLOCK_CACHE, || {
             self.state.read()
         })
         .current_bytes()
@@ -299,17 +300,17 @@ impl BlockCacheBackend for S3FifoCacheBackend {
 
     #[inline]
     fn capacity_bytes(&self) -> usize {
-        crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_BLOCK_CACHE, || {
+        crate::locking::lock_order::ranked(crate::locking::lock_order::RANK_BLOCK_CACHE, || {
             self.state.read()
         })
         .capacity_bytes
     }
 
     fn evict_file(&self, file_id: u64) {
-        let mut s =
-            crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_BLOCK_CACHE, || {
-                self.state.write()
-            });
+        let mut s = crate::locking::lock_order::ranked(
+            crate::locking::lock_order::RANK_BLOCK_CACHE,
+            || self.state.write(),
+        );
         let keys_to_remove: Vec<(u64, u64)> = s
             .map
             .keys()

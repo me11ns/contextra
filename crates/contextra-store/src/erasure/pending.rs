@@ -19,7 +19,7 @@ const PDL_MAGIC: &[u8; 8] = b"CTXPDL01";
 const PDL_MAGIC_V2: &[u8; 8] = b"CTXPDL02";
 use crate::erasure::pending_signal::PendingSignal;
 use crate::file_lease::{FileLeaseRegistry, LeaseCheck};
-use crate::lsm::ranked_mutex::{LockScope, RankedMutex, RANK_PENDING_DEL, RANK_PENDING_IO};
+use crate::locking::ranked_mutex::{LockScope, RankedMutex, RANK_PENDING_DEL, RANK_PENDING_IO};
 
 const PDL_FILE_NAME: &str = "pending-delete.list";
 

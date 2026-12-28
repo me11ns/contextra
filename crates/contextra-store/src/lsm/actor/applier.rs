@@ -19,6 +19,7 @@ use tokio::sync::{mpsc, watch};
 
 pub(super) struct ApplierTaskCtx {
     pub(super) state: Arc<OrderedRwLock<LsmState>>,
+    pub(super) read_view: Option<crate::lsm::ops::read::ReadViewSlot>,
     pub(super) time_index: Arc<parking_lot::RwLock<TimeIndex>>,
     pub(super) applier: Arc<dyn CommitApplier>,
     pub(super) active_generations: ActiveGenerations,
@@ -74,6 +75,13 @@ pub(super) async fn run_applier_task(mut rx: mpsc::Receiver<ApplierMsg>, mut ctx
                         let old = Arc::clone(&guard.memtable);
                         guard.immutable_memtables.push(Arc::clone(&old));
                         guard.memtable = Arc::new(MemTable::new());
+                        if let Some(ref read_view) = ctx.read_view {
+                            crate::lsm::ops::read::publish_read_view_mems(
+                                read_view,
+                                &guard.memtable,
+                                &guard.immutable_memtables,
+                            );
+                        }
                         Some(old)
                     } else {
                         None

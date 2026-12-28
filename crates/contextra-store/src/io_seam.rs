@@ -537,16 +537,6 @@ impl IoWriteStats {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Addiert gelesene und geschriebene Bytes beim Segment-Löschen (S-04).
-    pub fn record_erase_io(&self, bytes_read: u64, bytes_written: u64) {
-        use std::sync::atomic::Ordering;
-        self.erase_bytes_read
-            .fetch_add(bytes_read, Ordering::Relaxed);
-        self.erase_bytes_written
-            .fetch_add(bytes_written, Ordering::Relaxed);
-        self.erase_bytes.fetch_add(bytes_written, Ordering::Relaxed);
-    }
-
     /// Zählt einen synchronen Inline-Prezero-Rückfall im WAL-Commit-Pfad (S-05).
     pub fn record_wal_inline_prezero(&self) {
         self.wal_inline_prezero_total
