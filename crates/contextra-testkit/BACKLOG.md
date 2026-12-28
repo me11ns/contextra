@@ -10,6 +10,7 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
+| `B-1264` | P3 | Nicht begonnen (Auftrag OPT-Messen): Verhalten der In-Memory-Doubles und Mocks gegen die echten Gegenstücke vergleichen und angleichen; ungenutzte Hilfen löschen. `ctx.py toter-code` (Stand `main`): 11 ohne Nutzer (9x `contract::conformance::assert_*`, bleiben laut `B-905`; `ReferenceModel::commit_batch`, `scan_prefix_latest`), 48 nur in Tests genutzt (erwartet). | — | — | Statisch geprüft |
 | `B-900` | P2 | Erasure-Conformance-Suite (`c1_idempotence` bis `c7_gate_respect`) für neue/wiederhergestellte Layer (`RelationIndex`, `GraphErasure`, `Checkpoints`) sowie Positiv-Kontroll-Test für zweistufiges `verify-erased` bereitstellen. | — | `D-200`, `D-203` | Soll |
 | `B-903` | P3 | 3-Backend-Concurrency-Facade (`std` / `contextra_loom` / `contextra_shuttle` mit `compile_error!` gegen Doppelaktivierung, `SHARD_COUNT = 2`, `STRIPES = 4`) für `memtable`, `block_cache`, `actor` und `ViewSlot` sowie Shuttle-PCT-, `Kani ≥ 6` Codec-Proofs, `cargo-mutants ≥ 85 %` und VOPR-DST-Suites ergänzen (Phase 3 / Release 1.1). | `B-901` | `D-208` | Soll |
 | `B-906` | P2 | `FaultVfs::set_link_count` und `CrashVfs::set_link_count` / `link_count` für Hardlink-Tests (`D-222` Nr. 6). Code aus `wt/prod-testkit` (`bd9520850`) übernommen; wartet auf zentrale `cargo test`/`clippy`-Prüfung (inkl. `store`/`engine`/`crypto`). | — | `D-222` | Statisch geprüft |
