@@ -24,6 +24,25 @@ type EraseFilter = (
     Arc<parking_lot::RwLock<Arc<crate::erase_filter::CollapseMap>>>,
 );
 
+/// Feste Wartezeit zwischen zwei Backpressure- oder Critical-Pressure-Prüfungen.
+const BACKPRESSURE_SLEEP: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Prüft eine bereits ausgewertete Abbruchbedingung (`0-tokio`) und liefert den
+/// einheitlichen Abbruchfehler für den jeweiligen Kompaktierungsabschnitt.
+fn check_cancelled(cancelled: bool, phase: &'static str) -> Result<()> {
+    if cancelled {
+        return Err(contextra_types::ContextraError::Internal(
+            format!("Compaction cancelled during {phase}").into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Liest das optionale Tokio-Abbruchtoken in einen `bool` für die `0-tokio`-Helfer.
+fn is_cancel_requested(cancel_token: Option<&tokio_util::sync::CancellationToken>) -> bool {
+    cancel_token.is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+}
+
 /// Panikfreier Zugriff auf einen Merge-Eingabestrom (`source_idx` stammt aus dem Heap).
 fn stream_at(
     streams: &mut [crate::sstable::SstableStream],
@@ -1220,52 +1239,68 @@ impl CompactionEngine {
         merge_res
     }
 
+    /// Prüft den Systemdruck und liefert die empfohlene Wartezeit (`0-tokio`).
+    fn pressure_delay(&self) -> Option<std::time::Duration> {
+        let pressure_rx = self.pressure_rx.as_ref()?;
+        let level = pressure_rx.borrow().pressure_level;
+        if level == crate::system_pressure::PressureLevel::Critical {
+            tracing::warn!("Compaction merge delayed due to Critical system pressure.");
+            Some(BACKPRESSURE_SLEEP)
+        } else {
+            if level == crate::system_pressure::PressureLevel::Elevated {
+                tracing::debug!("Compaction merge active under Elevated system pressure.");
+            }
+            None
+        }
+    }
+
+    /// Bewertet einen einzelnen Backpressure-Warteschritt bei erschöpftem Speicherbudget (`0-tokio`).
+    ///
+    /// Gibt die Wartezeit zurück oder bricht bei Fristablauf bzw. Abbruchsignal mit Fehler ab.
+    fn backpressure_step(
+        &self,
+        wait_start_nanos: u64,
+        cancelled: bool,
+    ) -> Result<std::time::Duration> {
+        let max_wait_nanos =
+            u64::try_from(self.config.max_backpressure_wait.as_nanos()).unwrap_or(u64::MAX);
+        let wait_elapsed_nanos = self
+            .clock
+            .monotonic_nanos()
+            .saturating_sub(wait_start_nanos);
+        if wait_elapsed_nanos >= max_wait_nanos {
+            let limit_bytes = self.config.max_memory_bytes.unwrap_or(128 * 1024 * 1024);
+            let used_mb = limit_bytes.div_ceil(1024 * 1024);
+            let limit_mb = limit_bytes.div_ceil(1024 * 1024);
+            tracing::error!(
+                "Compaction aborted: backpressure wait timeout exceeded ({:?}) while memory budget exhausted",
+                self.config.max_backpressure_wait
+            );
+            return Err(contextra_types::ContextraError::MemoryBudgetExceeded {
+                used_mb,
+                limit_mb,
+            });
+        }
+        check_cancelled(cancelled, "memory budget wait")?;
+        tracing::warn!("Compaction engine paused due to memory budget exhaustion.");
+        Ok(BACKPRESSURE_SLEEP)
+    }
+
     /// Prüft Abbruch, Systemdruck und Speicherbudget an Batch-Grenzen der Merge-Schleife.
     async fn check_pressure_and_budget(
         &self,
         cancel_token: Option<&tokio_util::sync::CancellationToken>,
     ) -> Result<()> {
-        if let Some(ref pressure_rx) = self.pressure_rx {
-            let level = pressure_rx.borrow().pressure_level;
-            if level == crate::system_pressure::PressureLevel::Critical {
-                tracing::warn!("Compaction merge delayed due to Critical system pressure.");
-                tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
-            } else if level == crate::system_pressure::PressureLevel::Elevated {
-                tracing::debug!("Compaction merge active under Elevated system pressure.");
-            }
+        if let Some(delay) = self.pressure_delay() {
+            tokio::time::sleep(delay).await;
         }
 
         if !self.budget.has_memory_capacity() {
             let wait_start_nanos = self.clock.monotonic_nanos();
-            let max_wait_nanos =
-                u64::try_from(self.config.max_backpressure_wait.as_nanos()).unwrap_or(u64::MAX);
             while !self.budget.has_memory_capacity() {
-                let wait_elapsed_nanos = self
-                    .clock
-                    .monotonic_nanos()
-                    .saturating_sub(wait_start_nanos);
-                if wait_elapsed_nanos >= max_wait_nanos {
-                    let limit_bytes = self.config.max_memory_bytes.unwrap_or(128 * 1024 * 1024);
-                    let used_mb = limit_bytes.div_ceil(1024 * 1024);
-                    let limit_mb = limit_bytes.div_ceil(1024 * 1024);
-                    tracing::error!(
-                        "Compaction aborted: backpressure wait timeout exceeded ({:?}) while memory budget exhausted",
-                        self.config.max_backpressure_wait
-                    );
-                    return Err(contextra_types::ContextraError::MemoryBudgetExceeded {
-                        used_mb,
-                        limit_mb,
-                    });
-                }
-                if let Some(ct) = cancel_token {
-                    if ct.is_cancelled() {
-                        return Err(contextra_types::ContextraError::Internal(
-                            "Compaction cancelled during memory budget wait".into(),
-                        ));
-                    }
-                }
-                tracing::warn!("Compaction engine paused due to memory budget exhaustion.");
-                tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
+                let delay =
+                    self.backpressure_step(wait_start_nanos, is_cancel_requested(cancel_token))?;
+                tokio::time::sleep(delay).await;
             }
             tokio::task::yield_now().await;
         }
@@ -1440,11 +1475,7 @@ impl CompactionEngine {
         let mut processed_count = 0usize;
 
         while let Some(item) = cursor.pop() {
-            if cancel_token.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
-                return Err(contextra_types::ContextraError::Internal(
-                    "Compaction cancelled during merge stream processing".into(),
-                ));
-            }
+            check_cancelled(is_cancel_requested(cancel_token), "merge stream processing")?;
             processed_count += 1;
             if processed_count % self.config.yield_threshold == 0 {
                 self.check_pressure_and_budget(cancel_token).await?;
@@ -1534,6 +1565,47 @@ impl CompactionEngine {
         Ok(data_path.join(sst_file_name(next)))
     }
 
+    fn log_cycle_outcome(outcome: Result<bool>) {
+        match outcome {
+            Ok(true) => {
+                tracing::debug!("Background compaction cycle completed successfully");
+            }
+            Ok(false) => {
+                tracing::trace!("No compaction needed");
+            }
+            Err(e) => {
+                tracing::error!("Background compaction failed: {}", e);
+            }
+        }
+    }
+
+    /// Synchroner `check_interval`-Takt auf Basis von [`crate::lifetime::SyncCancel`] (`0-tokio`).
+    ///
+    /// Führt vor dem ersten Warten `run_cycle` aus, wenn `initial_overdue` gesetzt ist, und
+    /// wiederholt den Zyklus danach im Abstand `self.config.check_interval`, bis `shutdown`
+    /// signalisiert wird.
+    // Übergangspfad D-194: wird in M-4c zusammen mit `lsm/recovery.rs` aktiviert.
+    #[allow(dead_code)]
+    pub(crate) fn run_sync_loop(
+        &self,
+        shutdown: &crate::lifetime::SyncCancel,
+        initial_overdue: bool,
+        mut run_cycle: impl FnMut() -> Result<bool>,
+    ) {
+        if initial_overdue {
+            if let Err(error) = run_cycle() {
+                tracing::error!(%error, "Fristverdichtung beim Start fehlgeschlagen");
+            }
+        }
+        while !shutdown.is_cancelled() {
+            if shutdown.wait_timeout(self.config.check_interval) {
+                tracing::info!("Compaction engine shutting down via signal");
+                break;
+            }
+            Self::log_cycle_outcome(run_cycle());
+        }
+    }
+
     /// Runs the background compaction loop.
     ///
     /// Periodically checks if compaction is needed and performs it.
@@ -1564,17 +1636,9 @@ impl CompactionEngine {
             // Wait for interval OR shutdown signal
             tokio::select! {
                 _ = tokio::time::sleep(self.config.check_interval) => {
-                    match self.maybe_compact_with_cancel(&sstables, &data_path, Some(&shutdown)).await {
-                        Ok(true) => {
-                            tracing::debug!("Background compaction cycle completed successfully");
-                        }
-                        Ok(false) => {
-                            tracing::trace!("No compaction needed");
-                        }
-                        Err(e) => {
-                            tracing::error!("Background compaction failed: {}", e);
-                        }
-                    }
+                    Self::log_cycle_outcome(
+                        self.maybe_compact_with_cancel(&sstables, &data_path, Some(&shutdown)).await,
+                    );
                 }
                 _ = shutdown.cancelled() => {
                     tracing::info!("Compaction engine shutting down via signal");
@@ -1842,5 +1906,70 @@ mod b599_tests {
                 raise_history_floor: Some(15),
             }
         );
+    }
+
+    #[test]
+    fn check_cancelled_und_backpressure_step_ohne_tokio() {
+        assert!(check_cancelled(false, "phase").is_ok());
+        let err = check_cancelled(true, "merge stream processing").unwrap_err();
+        assert!(err.to_string().contains("merge stream processing"));
+
+        let engine = CompactionEngine::new(
+            CompactionConfig {
+                max_backpressure_wait: std::time::Duration::from_millis(20),
+                check_interval: std::time::Duration::from_millis(5),
+                ..CompactionConfig::default()
+            },
+            Arc::new(SnapshotRegistry::new()),
+            crate::sstable::create_block_cache(1),
+            None,
+            Arc::new(contextra_ports::ResourceTracker::new(
+                contextra_ports::ResourceBudget {
+                    memory_limit: 1024 * 1024,
+                },
+            )),
+            None,
+        );
+        let now = engine.clock.monotonic_nanos();
+        assert_eq!(
+            engine.backpressure_step(now, false).unwrap(),
+            BACKPRESSURE_SLEEP
+        );
+        assert!(engine.backpressure_step(now, true).is_err());
+
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        assert!(matches!(
+            engine.backpressure_step(now, false),
+            Err(contextra_types::ContextraError::MemoryBudgetExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn run_sync_loop_fuehrt_initial_und_stoppt_bei_sync_cancel() {
+        let engine = CompactionEngine::new(
+            CompactionConfig {
+                check_interval: std::time::Duration::from_millis(5),
+                ..CompactionConfig::default()
+            },
+            Arc::new(SnapshotRegistry::new()),
+            crate::sstable::create_block_cache(1),
+            None,
+            Arc::new(contextra_ports::ResourceTracker::new(
+                contextra_ports::ResourceBudget {
+                    memory_limit: 1024 * 1024,
+                },
+            )),
+            None,
+        );
+        let shutdown = crate::lifetime::SyncCancel::new();
+        let mut calls = 0usize;
+        engine.run_sync_loop(&shutdown, true, || {
+            calls += 1;
+            if calls >= 2 {
+                shutdown.cancel();
+            }
+            Ok(true)
+        });
+        assert_eq!(calls, 2);
     }
 }

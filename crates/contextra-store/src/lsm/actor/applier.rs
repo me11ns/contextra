@@ -5,6 +5,7 @@ use super::{
     ViewFreeze,
 };
 use crate::budget::{BudgetLedger, BudgetReservation};
+use crate::commit_ticket::CommitCompleter;
 use crate::lsm::catalog_kv::ChangedRow;
 use crate::lsm::catalog_state::{sync_active_generations, ActiveGenerations, GenerationSnapshot};
 use crate::lsm::guard::LsmState;
@@ -83,7 +84,7 @@ pub(super) async fn run_applier_task(mut rx: mpsc::Receiver<ApplierMsg>, mut ctx
             ApplierMsg::Batch {
                 batch,
                 reservation,
-                reply,
+                completer,
             } => {
                 handle_commit_batch(
                     &ctx,
@@ -91,7 +92,7 @@ pub(super) async fn run_applier_task(mut rx: mpsc::Receiver<ApplierMsg>, mut ctx
                     &mut bytes_since_flush,
                     batch,
                     reservation,
-                    reply,
+                    completer,
                 )
                 .await;
             }
@@ -199,15 +200,12 @@ async fn handle_commit_batch(
     bytes_since_flush: &mut u64,
     batch: Arc<DurableBatch>,
     reservation: BudgetReservation,
-    reply: oneshot::Sender<CommitOutcome>,
+    completer: CommitCompleter,
 ) {
     if *apply_broken {
-        send_reply(
-            reply,
-            CommitOutcome::DurabilityOutcomeUnknown {
-                reason: "applier state broken by an earlier batch".into(),
-            },
-        );
+        completer.complete(CommitOutcome::DurabilityOutcomeUnknown {
+            reason: "applier state broken by an earlier batch".into(),
+        });
         return;
     }
 
@@ -240,28 +238,22 @@ async fn handle_commit_batch(
     {
         poison_once(&ctx.poisoned_code, PoisonCauseKind::ApplyInvariantViolated);
         *apply_broken = true;
-        send_reply(
-            reply,
-            CommitOutcome::DurabilityOutcomeUnknown {
-                reason: format!("TimeIndex invariant violation: {e}").into_boxed_str(),
-            },
-        );
+        completer.complete(CommitOutcome::DurabilityOutcomeUnknown {
+            reason: format!("TimeIndex invariant violation: {e}").into_boxed_str(),
+        });
         return;
     }
     // Schritt 3b (`I-5`, `D-90`): CommitApplier::apply_batch synchron aufrufen.
     if let Err(violation) = ctx.applier.apply_batch(&batch) {
         poison_once(&ctx.poisoned_code, PoisonCauseKind::ApplyInvariantViolated);
         *apply_broken = true;
-        send_reply(
-            reply,
-            CommitOutcome::DurabilityOutcomeUnknown {
-                reason: format!(
-                    "apply_batch invariant violation at seq {} op {}: {}",
-                    violation.seq, violation.op_index, violation.reason
-                )
-                .into_boxed_str(),
-            },
-        );
+        completer.complete(CommitOutcome::DurabilityOutcomeUnknown {
+            reason: format!(
+                "apply_batch invariant violation at seq {} op {}: {}",
+                violation.seq, violation.op_index, violation.reason
+            )
+            .into_boxed_str(),
+        });
         return;
     }
 
@@ -279,13 +271,10 @@ async fn handle_commit_batch(
             _ => None,
         })
         .collect();
-    send_reply(
-        reply,
-        CommitOutcome::Committed(contextra_ports::CommitReceipt {
-            seq: batch.commit_seq,
-            slots,
-        }),
-    );
+    completer.complete(CommitOutcome::Committed(contextra_ports::CommitReceipt {
+        seq: batch.commit_seq,
+        slots,
+    }));
 }
 
 /// Wendet einen validierten [`DurableBatch`] deterministisch auf eine [`MemTable`] an.

@@ -71,19 +71,9 @@ impl WalWriterActorCtx {
         let target = WAL_PREZERO_CHUNK_BYTES.min(self.max_segment_bytes);
         let io = self.io.clone();
         let data_dir = self.data_dir.clone();
-        let handle = self.spawner.spawn_blocking(move || {
-            let file =
-                open_segment(&io, &next_path).map_err(|e| PrezeroError::Write(into_io(e)))?;
-            prezero_sync_and_advise(file.as_ref(), 0, target)?;
-            io.vfs()
-                .sync_dir(&data_dir)
-                .map_err(|e| PrezeroError::Sync(into_io(e)))?;
-            io.write_stats()
-                .record_write(crate::io_seam::IoWriteCategory::Wal, target);
-            io.write_stats().record_sync_written(true);
-            io.write_stats().record_sync_dir();
-            Ok((file, target))
-        });
+        let handle = self
+            .spawner
+            .spawn_blocking(move || prewarm_segment_sync(&io, &data_dir, &next_path, target));
         self.next_prewarmed = Some((next_id, handle));
     }
 
@@ -117,18 +107,9 @@ impl WalWriterActorCtx {
         let seg_id = self.seg_id;
         let io = self.io.clone();
         let path = self.seg_path.clone();
-        let handle = self.spawner.spawn_blocking(move || {
-            // Eigenes Handle: Linux meldet einen Write-back-Fehler je geöffneter Datei nur
-            // einmal. Über ein geteiltes Handle nähme dieser `fsync` dem Commit den Fehler weg.
-            let file = open_segment(&io, &path).map_err(|e| PrezeroError::Write(into_io(e)))?;
-            prezero_sync_and_advise(file.as_ref(), from, target)?;
-            io.write_stats().record_write(
-                crate::io_seam::IoWriteCategory::Wal,
-                target.saturating_sub(from),
-            );
-            io.write_stats().record_sync_written(true);
-            Ok(())
-        });
+        let handle = self
+            .spawner
+            .spawn_blocking(move || prezero_active_segment_sync(&io, &path, from, target));
         self.bg_prezero = Some((seg_id, target, handle));
     }
 
@@ -266,21 +247,11 @@ impl WalWriterActorCtx {
         let target = prefill_target(self.preallocated_len, need, self.max_segment_bytes);
         let (io, path) = (self.io.clone(), self.seg_path.clone());
         let (cached, from) = (self.seg_file.take(), self.preallocated_len);
-        let file = tokio::task::spawn_blocking(move || {
-            let file = match cached {
-                Some(file) => file,
-                None => open_segment(&io, &path).map_err(into_io)?,
-            };
-            prezero(file.as_ref(), from, target)?;
-            io.write_stats().record_wal_inline_prezero();
-            io.write_stats().record_write(
-                crate::io_seam::IoWriteCategory::Wal,
-                target.saturating_sub(from),
-            );
-            Ok::<_, std::io::Error>(file)
-        })
-        .await
-        .map_err(std::io::Error::other)??;
+        let file = self
+            .spawner
+            .spawn_blocking(move || prefill_wal_sync(&io, &path, cached, from, target))
+            .await
+            .map_err(std::io::Error::other)??;
         self.seg_file = Some(file);
         self.preallocated_len = target;
         Ok(())
@@ -331,6 +302,66 @@ impl WalWriterActorCtx {
             cause: PoisonCauseKind::WriteFailed,
         })
     }
+}
+
+/// Synchroner Kern für das Pre-Warming des nächsten WAL-Segments (`0 tokio`, `M-4c`).
+fn prewarm_segment_sync(
+    io: &crate::io_seam::StoreIo,
+    data_dir: &std::path::Path,
+    next_path: &std::path::Path,
+    target: u64,
+) -> std::result::Result<(Arc<dyn contextra_ports::VfsFile>, u64), PrezeroError> {
+    let file = open_segment(io, next_path).map_err(|e| PrezeroError::Write(into_io(e)))?;
+    prezero_sync_and_advise(file.as_ref(), 0, target)?;
+    io.vfs()
+        .sync_dir(data_dir)
+        .map_err(|e| PrezeroError::Sync(into_io(e)))?;
+    io.write_stats()
+        .record_write(crate::io_seam::IoWriteCategory::Wal, target);
+    io.write_stats().record_sync_written(true);
+    io.write_stats().record_sync_dir();
+    Ok((file, target))
+}
+
+/// Synchroner Kern für die Hintergrund-Vornullung des aktiven Segments (`0 tokio`, `M-4c`).
+///
+/// Öffnet ein eigenes Handle: Linux meldet einen Write-back-Fehler je geöffneter Datei nur
+/// einmal. Über ein geteiltes Handle nähme dieser `fsync` dem Commit den Fehler weg.
+fn prezero_active_segment_sync(
+    io: &crate::io_seam::StoreIo,
+    path: &std::path::Path,
+    from: u64,
+    target: u64,
+) -> std::result::Result<(), PrezeroError> {
+    let file = open_segment(io, path).map_err(|e| PrezeroError::Write(into_io(e)))?;
+    prezero_sync_and_advise(file.as_ref(), from, target)?;
+    io.write_stats().record_write(
+        crate::io_seam::IoWriteCategory::Wal,
+        target.saturating_sub(from),
+    );
+    io.write_stats().record_sync_written(true);
+    Ok(())
+}
+
+/// Synchroner Kern für das Inline-Vorabfüllen eines aktiven Segments (`0 tokio`, `M-4c`).
+fn prefill_wal_sync(
+    io: &crate::io_seam::StoreIo,
+    path: &std::path::Path,
+    cached: Option<Arc<dyn contextra_ports::VfsFile>>,
+    from: u64,
+    target: u64,
+) -> std::io::Result<Arc<dyn contextra_ports::VfsFile>> {
+    let file = match cached {
+        Some(file) => file,
+        None => open_segment(io, path).map_err(into_io)?,
+    };
+    prezero(file.as_ref(), from, target)?;
+    io.write_stats().record_wal_inline_prezero();
+    io.write_stats().record_write(
+        crate::io_seam::IoWriteCategory::Wal,
+        target.saturating_sub(from),
+    );
+    Ok(file)
 }
 
 fn into_io(error: ContextraError) -> std::io::Error {

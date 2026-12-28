@@ -21,6 +21,7 @@ use segment::{PrewarmHandle, PrezeroHandle};
 use writer::run_wal_writer_actor;
 
 use crate::budget::{BudgetLedger, BudgetReservation};
+use crate::commit_ticket::{CommitCompleter, CommitTicket};
 use crate::erasure::gate::StoreGate;
 use crate::lsm::catalog_kv::ChangedRow;
 use crate::lsm::catalog_state::{ActiveGenerations, CatalogState, DocState, GenerationSnapshot};
@@ -139,7 +140,8 @@ pub(super) enum WriterCmd {
         req: CommitRequest,
         /// Vorab reserviertes Schreibbudget; Ablehnung oder Abbruch geben es per `Drop` frei.
         reservation: BudgetReservation,
-        reply: oneshot::Sender<CommitOutcome>,
+        /// `0-tokio`-Abschlusssignal (`B-541`); Drop ohne Abschluss meldet fail-closed `DurabilityOutcomeUnknown`.
+        completer: CommitCompleter,
     },
     FlushBarrier {
         views: ViewFreeze,
@@ -189,7 +191,7 @@ pub(super) enum ApplierMsg {
     Batch {
         batch: Arc<DurableBatch>,
         reservation: BudgetReservation,
-        reply: oneshot::Sender<CommitOutcome>,
+        completer: CommitCompleter,
     },
     FlushBarrier {
         cut_seq: CommitSeq,
@@ -462,13 +464,13 @@ impl Mfw5PipelineHandle {
             Ok(reservation) => reservation,
             Err(err) => return CommitOutcome::Rejected(err),
         };
-        let (reply_tx, reply_rx) = oneshot::channel();
+        let (ticket, completer) = CommitTicket::pair();
         if self
             .tx
             .send(WriterCmd::Commit {
                 req,
                 reservation,
-                reply: reply_tx,
+                completer,
             })
             .await
             .is_err()
@@ -477,12 +479,7 @@ impl Mfw5PipelineHandle {
                 cause: decode_poison_code(self.poisoned_code.load(Ordering::Acquire)),
             });
         }
-        match reply_rx.await {
-            Ok(outcome) => outcome,
-            Err(_) => CommitOutcome::DurabilityOutcomeUnknown {
-                reason: "WAL writer/applier response channel closed".into(),
-            },
-        }
+        ticket.await
     }
 
     /// Backpressure (`D-90`, SPEC §9.1, `SB-32`): reserviert das Schreibbudget **außerhalb**
@@ -921,12 +918,17 @@ impl WalWriterActorCtx {
     }
 }
 
+/// Synchrone Freigabe der `RESERVE`-Datei für `0-tokio`-Pfade (`M-4c`).
+pub(super) fn release_reserve_sync(reserve: &crate::lsm::reserve::EraseReserve) {
+    if let Err(error) = reserve.release() {
+        tracing::warn!(%error, "RESERVE nicht freigebbar");
+    }
+}
+
 pub(super) async fn release_reserve(reserve: &Arc<crate::lsm::reserve::EraseReserve>) {
     let reserve = Arc::clone(reserve);
-    match tokio::task::spawn_blocking(move || reserve.release()).await {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => tracing::warn!(%error, "RESERVE nicht freigebbar"),
-        Err(error) => tracing::warn!(%error, "Freigabe der RESERVE abgebrochen"),
+    if let Err(error) = tokio::task::spawn_blocking(move || release_reserve_sync(&reserve)).await {
+        tracing::warn!(%error, "Freigabe der RESERVE abgebrochen");
     }
 }
 
@@ -1322,7 +1324,7 @@ mod tests {
         // I-6 / T-OUT-4: Abbruch der Aufrufer-Future nach Einreihen bricht Commit nicht ab!
         let mut watch = handle.watch_visible();
         let target_before = *watch.borrow();
-        let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+        let (ticket, completer) = CommitTicket::pair();
         let reservation = handle.budget.try_reserve_write(64, 25).unwrap();
         handle
             .tx
@@ -1334,11 +1336,11 @@ mod tests {
                         value: Bytes::from_static(b"v_cancel"),
                     }],
                 },
-                reply: reply_tx,
+                completer,
             })
             .await
             .expect("enqueue commit before caller drops handle");
-        drop(reply_rx);
+        drop(ticket);
 
         tokio::time::timeout(
             std::time::Duration::from_secs(5),

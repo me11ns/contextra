@@ -7,6 +7,7 @@ use super::{
     MAX_BATCH_COMMITS,
 };
 use crate::budget::BudgetReservation;
+use crate::commit_ticket::CommitCompleter;
 use crate::manifest::WalPosition;
 use crate::wal::mfw5::{
     encode_frame, FrameSite, Mfw5Header, WalCheckpoint, MFW5_FLAG_DERIVED_WAL_KEY,
@@ -21,17 +22,9 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use tokio::sync::oneshot;
 
-type QueuedCommit = (
-    CommitRequest,
-    BudgetReservation,
-    oneshot::Sender<CommitOutcome>,
-);
+type QueuedCommit = (CommitRequest, BudgetReservation, CommitCompleter);
 
-type AdmittedCommit = (
-    DurableBatch,
-    BudgetReservation,
-    oneshot::Sender<CommitOutcome>,
-);
+type AdmittedCommit = (DurableBatch, BudgetReservation, CommitCompleter);
 
 /// Position und Kettenzustand nach der Kodierung eines Batches.
 struct EncodedBatchMeta {
@@ -124,9 +117,10 @@ pub(super) async fn run_wal_writer_actor(mut ctx: WalWriterActorCtx) {
             WriterCmd::Commit {
                 req,
                 reservation,
-                reply,
+                completer,
             } => {
-                if !handle_commit_group(&mut ctx, (req, reservation, reply), &mut pending_cmd).await
+                if !handle_commit_group(&mut ctx, (req, reservation, completer), &mut pending_cmd)
+                    .await
                 {
                     return;
                 }
@@ -264,11 +258,8 @@ async fn handle_commit_group(
     // Falls bereits vergiftet: sofort alle Anfragen mit Rejected(Poisoned) abweisen (`D-89`).
     if ctx.is_poisoned() {
         let cause = decode_poison_code(ctx.poisoned_code.load(Ordering::Acquire));
-        for (_, _, rep) in group {
-            send_reply(
-                rep,
-                CommitOutcome::Rejected(ContextraError::Poisoned { cause }),
-            );
+        for (_, _, completer) in group {
+            completer.complete(CommitOutcome::Rejected(ContextraError::Poisoned { cause }));
         }
         return true;
     }
@@ -290,23 +281,23 @@ async fn handle_commit_group(
         .saturating_add(crate::wal::mfw5::MFW5_WRITE_ALIGN);
     if let Err(err) = ctx.ensure_wal_space(bound).await {
         let cause = decode_poison_code(ctx.poisoned_code.load(Ordering::Acquire));
-        for (_, _res, rep) in group {
+        for (_, _res, completer) in group {
             let err = match err {
                 ContextraError::ReadOnlyDegraded => ContextraError::ReadOnlyDegraded,
                 _ => ContextraError::Poisoned { cause },
             };
-            send_reply(rep, CommitOutcome::Rejected(err));
+            completer.complete(CommitOutcome::Rejected(err));
         }
         return true;
     }
 
     // Schritt 2a: Vor dem Schreibpuffer validieren & Budget reservieren (`D-89`, `D-90`).
     let mut admitted = Vec::with_capacity(group.len());
-    for (req, reservation, rep) in group {
+    for (req, reservation, completer) in group {
         match ctx.admit_request(req) {
-            Ok(batch) => admitted.push((batch, reservation, rep)),
+            Ok(batch) => admitted.push((batch, reservation, completer)),
             Err(err) => {
-                send_reply(rep, CommitOutcome::Rejected(err));
+                completer.complete(CommitOutcome::Rejected(err));
             }
         }
     }
@@ -320,13 +311,10 @@ async fn handle_commit_group(
         Ok(res) => res,
         Err(err) => {
             ctx.poison(PoisonCauseKind::WriteFailed);
-            for (_, _res, rep) in admitted {
-                send_reply(
-                    rep,
-                    CommitOutcome::DurabilityOutcomeUnknown {
-                        reason: err.to_string().into_boxed_str(),
-                    },
-                );
+            for (_, _res, completer) in admitted {
+                completer.complete(CommitOutcome::DurabilityOutcomeUnknown {
+                    reason: err.to_string().into_boxed_str(),
+                });
             }
             return true;
         }
@@ -339,20 +327,17 @@ async fn handle_commit_group(
             FlushStatus::Failed { cause, reason } => {
                 ctx.poison(cause);
                 // Alle Anfragen im betroffenen Schreibpuffer erhalten DurabilityOutcomeUnknown (`D-89`).
-                for (_, _res, rep) in admitted {
-                    send_reply(
-                        rep,
-                        CommitOutcome::DurabilityOutcomeUnknown {
-                            reason: reason.clone().into_boxed_str(),
-                        },
-                    );
+                for (_, _res, completer) in admitted {
+                    completer.complete(CommitOutcome::DurabilityOutcomeUnknown {
+                        reason: reason.clone().into_boxed_str(),
+                    });
                 }
                 drain_poisoned_channel(ctx, cause, pending_cmd);
                 return true;
             }
             #[cfg(feature = "fault-injection")]
             FlushStatus::DropAfterSync => {
-                // T-OUT-1: Task endet nach fsync ohne ack; receiver liefert DurabilityOutcomeUnknown.
+                // T-OUT-1: Task endet nach fsync ohne ack; Drop des CommitCompleter liefert DurabilityOutcomeUnknown.
                 drop(admitted);
                 return false;
             }
@@ -362,14 +347,14 @@ async fn handle_commit_group(
     }
 
     // Schritt 2c: an Applier-Task in strenger CommitSeq-Reihenfolge übergeben (`I-5`).
-    for (batch, reservation, reply) in admitted {
+    for (batch, reservation, completer) in admitted {
         let batch = Arc::new(batch);
         if ctx
             .apply_tx
             .send(ApplierMsg::Batch {
                 batch,
                 reservation,
-                reply,
+                completer,
             })
             .await
             .is_err()
@@ -403,10 +388,10 @@ async fn collect_commit_group(
                     WriterCmd::Commit {
                         req,
                         reservation,
-                        reply,
+                        completer,
                     } => {
                         group_bytes = group_bytes.saturating_add(estimate_request_bytes(&req));
-                        group.push((req, reservation, reply));
+                        group.push((req, reservation, completer));
                         drain_ready_commits(ctx, &mut group, &mut group_bytes, pending_cmd);
                     }
                     other => *pending_cmd = Some(other),
@@ -428,10 +413,10 @@ fn drain_ready_commits(
             Ok(WriterCmd::Commit {
                 req,
                 reservation,
-                reply,
+                completer,
             }) => {
                 *group_bytes = group_bytes.saturating_add(estimate_request_bytes(&req));
-                group.push((req, reservation, reply));
+                group.push((req, reservation, completer));
             }
             Ok(other) => {
                 *pending_cmd = Some(other);
@@ -624,21 +609,52 @@ async fn flush_wal_buffer(
             )
         })
     };
+    if let Err(reason) = apply_wal_flush_outcome(
+        ctx,
+        io_res,
+        returned_buf,
+        meta,
+        do_sync,
+        sync_start_ns,
+        group_bytes,
+    ) {
+        return FlushStatus::Failed {
+            cause: reason.0,
+            reason: reason.1,
+        };
+    }
+    ctx.maybe_spawn_bg_prezero();
+    ctx.maybe_spawn_prewarm();
+
+    #[cfg(feature = "fault-injection")]
+    if ctx.faults.take_drop_after_sync() {
+        return FlushStatus::DropAfterSync;
+    }
+    FlushStatus::Ok
+}
+
+/// Übernimmt Ergebnis und Puffer eines abgeschlossenen `write_wal_batch`-Laufs (`0 tokio`).
+fn apply_wal_flush_outcome(
+    ctx: &mut WalWriterActorCtx,
+    io_res: std::result::Result<
+        (Arc<dyn contextra_ports::VfsFile>, u64),
+        (PoisonCauseKind, String),
+    >,
+    returned_buf: Option<Vec<u8>>,
+    meta: EncodedBatchMeta,
+    do_sync: bool,
+    sync_start_ns: u64,
+    group_bytes: u64,
+) -> std::result::Result<(), (PoisonCauseKind, String)> {
     if let Some(mut buf) = returned_buf {
         shrink_write_buf(&mut buf);
         ctx.write_buf = buf;
     }
-    match io_res {
-        Ok((file, new_prealloc)) => {
-            ctx.seg_file = Some(file);
-            ctx.preallocated_len = new_prealloc;
-            if do_sync {
-                ctx.synced_prealloc = new_prealloc;
-            }
-        }
-        Err((cause, reason)) => {
-            return FlushStatus::Failed { cause, reason };
-        }
+    let (file, new_prealloc) = io_res?;
+    ctx.seg_file = Some(file);
+    ctx.preallocated_len = new_prealloc;
+    if do_sync {
+        ctx.synced_prealloc = new_prealloc;
     }
 
     if meta.need_header {
@@ -659,14 +675,7 @@ async fn flush_wal_buffer(
     }
     ctx.prev_tag = meta.working_tag;
     ctx.frame_counter = meta.working_counter;
-    ctx.maybe_spawn_bg_prezero();
-    ctx.maybe_spawn_prewarm();
-
-    #[cfg(feature = "fault-injection")]
-    if ctx.faults.take_drop_after_sync() {
-        return FlushStatus::DropAfterSync;
-    }
-    FlushStatus::Ok
+    Ok(())
 }
 
 /// Beantwortet alle noch im Eingangskanal liegenden Kommandos nach einem Schreibfehler
@@ -678,10 +687,9 @@ fn drain_poisoned_channel(
     pending_cmd: &mut Option<WriterCmd>,
 ) {
     match pending_cmd.take() {
-        Some(WriterCmd::Commit { reply, .. }) => send_reply(
-            reply,
-            CommitOutcome::Rejected(ContextraError::Poisoned { cause }),
-        ),
+        Some(WriterCmd::Commit { completer, .. }) => {
+            completer.complete(CommitOutcome::Rejected(ContextraError::Poisoned { cause }));
+        }
         other => *pending_cmd = other,
     }
     while !matches!(pending_cmd, Some(WriterCmd::Shutdown { .. })) {
@@ -689,11 +697,8 @@ fn drain_poisoned_channel(
             break;
         };
         match cmd {
-            WriterCmd::Commit { reply, .. } => {
-                send_reply(
-                    reply,
-                    CommitOutcome::Rejected(ContextraError::Poisoned { cause }),
-                );
+            WriterCmd::Commit { completer, .. } => {
+                completer.complete(CommitOutcome::Rejected(ContextraError::Poisoned { cause }));
             }
             WriterCmd::FlushBarrier { reply, .. } => {
                 send_reply(reply, Err(ContextraError::Poisoned { cause }));
