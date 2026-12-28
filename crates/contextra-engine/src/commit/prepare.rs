@@ -187,13 +187,6 @@ fn build_chunk_records(doc_key: &DocKey, chunks: &[IngestChunk]) -> Vec<ChunkRec
         .collect()
 }
 
-fn encode_chunks(doc_key: &DocKey, chunks: &[IngestChunk]) -> Result<Vec<Vec<u8>>> {
-    build_chunk_records(doc_key, chunks)
-        .iter()
-        .map(ChunkRecord::encode)
-        .collect()
-}
-
 fn check_fcw_expected(
     expected: ExpectedVersion,
     existing: Option<&DocumentManifest>,
@@ -240,6 +233,112 @@ pub(crate) struct WriteTarget<'a> {
     pub dim: u32,
 }
 
+/// Wie ein vorbereiteter Commit seine Nutzdaten ablegt. Bewusst ohne `Default`: Jeder Aufrufer
+/// benennt den Weg, ein versiegelter Store fällt nie stillschweigend auf Klartext zurück.
+#[derive(Clone, Copy)]
+enum Sealing<'a> {
+    Plain,
+    /// Geschlüsselt unter dem Dokument-DEK (`D-229`).
+    Sealed(&'a DocumentCrypto<'a>),
+}
+
+impl Sealing<'_> {
+    /// Der versiegelte Hash ist geschlüsselt, damit er nichts über den Inhalt verrät.
+    fn content_hash(
+        self,
+        tenant: TenantId,
+        col: CatalogColId,
+        doc_key: &DocKey,
+        encoded_chunks: &[Vec<u8>],
+    ) -> Result<[u8; 32]> {
+        match self {
+            Self::Plain => Ok(compute_content_hash(encoded_chunks)),
+            Self::Sealed(crypto) => {
+                let slices: Vec<&[u8]> = encoded_chunks.iter().map(Vec::as_slice).collect();
+                crypto.content_hash(tenant, col, doc_key, &slices)
+            }
+        }
+    }
+
+    /// Legt-Op eines neuen Chunks. `max_sealed_bytes` gilt nur versiegelt, weil erst hier die
+    /// Größe samt Umschlag feststeht; den Klartext prüft der Aufrufer an der fertigen Op.
+    fn chunk_op(
+        self,
+        target: WriteTarget<'_>,
+        record: ChunkRecord,
+        encoded: Vec<u8>,
+        vector: Option<&Vec<f32>>,
+        max_sealed_bytes: usize,
+        pending: &mut PendingSealed,
+    ) -> Result<StagedOp> {
+        let WriteTarget {
+            tenant, col, dim, ..
+        } = target;
+        let Self::Sealed(crypto) = self else {
+            return Ok(StagedOp::PutChunk {
+                tenant,
+                col,
+                record_bytes: Bytes::from(encoded),
+                vector: vector.map(|v| (dim, v.clone())),
+            });
+        };
+        let sealed_rec = crypto.seal_record(tenant, col, &record)?;
+        if sealed_rec.len() > max_sealed_bytes {
+            return Err(ContextraError::InvalidInput(
+                format!(
+                    "Versiegelter Chunk-Record ({} B) überschreitet MAX_RECORD_BYTES ({max_sealed_bytes} B)",
+                    sealed_rec.len()
+                )
+                .into(),
+            ));
+        }
+        let sealed_vec = match vector {
+            Some(values) => {
+                let sealed = crypto.seal_vector(tenant, col, &record.doc_key, values)?;
+                pending.vectors.push((sealed.clone(), values.clone()));
+                Some((dim, sealed))
+            }
+            None => None,
+        };
+        pending.records.push((sealed_rec.clone(), record));
+        Ok(StagedOp::PutSealedChunk {
+            tenant,
+            col,
+            record_bytes: sealed_rec,
+            vector: sealed_vec,
+        })
+    }
+
+    /// Kodiert das Manifest; versiegelt ersetzt ein Umschlag URI und MIME der Quelle.
+    fn manifest_bytes(
+        self,
+        tenant: TenantId,
+        col: CatalogColId,
+        doc_key: &DocKey,
+        staged: StagedDocumentManifest,
+        pending: &mut PendingSealed,
+    ) -> Result<Bytes> {
+        let Self::Sealed(crypto) = self else {
+            return Ok(Bytes::from(staged.encode()?));
+        };
+        let sealed_source = crypto.seal_source(tenant, col, doc_key, &staged.source)?;
+        let sealed = StagedSealedDocumentManifest {
+            content_hash: staged.content_hash,
+            chunk_slots: staged.chunk_slots,
+            sealed_source: sealed_source.clone(),
+            pages: staged.source.pages,
+            acl_labels: staged.acl_labels,
+            embedding_fingerprint: staged.embedding_fingerprint,
+            ingested_at_ms: staged.ingested_at_ms,
+            version: staged.version,
+        };
+        pending
+            .manifests
+            .push((Bytes::from(sealed_source), staged.source));
+        Ok(Bytes::from(sealed.encode()?))
+    }
+}
+
 /// Bereitet ein `insert` oder `upsert` als einzelnen [`PreparedCommit`] vor (`D-88`).
 ///
 /// `existing` ist das unter Pin gelesene aktuelle Manifest (falls vorhanden).
@@ -261,6 +360,51 @@ pub(crate) fn prepare_write_with_chunk_offset(
     vectors_changed: bool,
     chunk_offset: u32,
 ) -> Result<Option<PreparedCommit>> {
+    let prepared = prepare_document(
+        Sealing::Plain,
+        target,
+        write,
+        existing,
+        vectors_changed,
+        chunk_offset,
+        usize::MAX,
+    )?;
+    Ok(prepared.map(|(commit, _)| commit))
+}
+
+/// Versiegelte Variante von [`prepare_write_with_chunk_offset`] (`D-229` Teilschritt 5): prüft
+/// zusätzlich die versiegelte Record-Größe gegen `max_record_bytes` und liefert alle Klartexte
+/// für `EngineApplier::expect_sealed*` mit zurück.
+pub(crate) fn prepare_sealed_write_with_chunk_offset(
+    crypto: &DocumentCrypto<'_>,
+    target: WriteTarget<'_>,
+    write: &DocumentWrite,
+    existing: Option<&DocumentManifest>,
+    vectors_changed: bool,
+    chunk_offset: u32,
+    max_record_bytes: usize,
+) -> Result<Option<(PreparedCommit, PendingSealed)>> {
+    prepare_document(
+        Sealing::Sealed(crypto),
+        target,
+        write,
+        existing,
+        vectors_changed,
+        chunk_offset,
+        max_record_bytes,
+    )
+}
+
+/// Gemeinsamer Vorbereitungsweg beider Ablageformen; sie unterscheiden sich nur in [`Sealing`].
+fn prepare_document(
+    sealing: Sealing<'_>,
+    target: WriteTarget<'_>,
+    write: &DocumentWrite,
+    existing: Option<&DocumentManifest>,
+    vectors_changed: bool,
+    chunk_offset: u32,
+    max_sealed_bytes: usize,
+) -> Result<Option<(PreparedCommit, PendingSealed)>> {
     let WriteTarget {
         tenant,
         col,
@@ -279,8 +423,12 @@ pub(crate) fn prepare_write_with_chunk_offset(
     // FCW-Vorprüfung gegen ExpectedVersion
     let fcw_expected = check_fcw_expected(write.expected_version, existing)?;
 
-    let encoded_chunks = encode_chunks(&write.doc_key, &write.chunks)?;
-    let content_hash = compute_content_hash(&encoded_chunks);
+    let records = build_chunk_records(&write.doc_key, &write.chunks);
+    let encoded_chunks: Vec<Vec<u8>> = records
+        .iter()
+        .map(ChunkRecord::encode)
+        .collect::<Result<_>>()?;
+    let content_hash = sealing.content_hash(tenant, col, &write.doc_key, &encoded_chunks)?;
 
     let plan = match existing {
         None => UpsertPlan::ReplaceChunks,
@@ -293,38 +441,20 @@ pub(crate) fn prepare_write_with_chunk_offset(
         ),
     };
 
-    match plan {
-        UpsertPlan::NoOp { .. } => Ok(None),
+    let mut pending = PendingSealed::default();
+    let (mut ops, chunk_slots, next_version) = match plan {
+        UpsertPlan::NoOp { .. } => return Ok(None),
         UpsertPlan::PutManifestOnly => {
             let prev = existing.ok_or_else(|| {
                 ContextraError::Internal("PutManifestOnly ohne bestehendes Manifest".into())
             })?;
-            let next_version = prev.version.saturating_add(1);
-            let staged = StagedDocumentManifest {
-                content_hash,
-                chunk_slots: prev
-                    .chunk_slots
-                    .iter()
-                    .copied()
-                    .map(ChunkSlotRef::Existing)
-                    .collect(),
-                source: write.source.clone(),
-                acl_labels: acl_set,
-                embedding_fingerprint: write.embedding_fingerprint.clone(),
-                ingested_at_ms: write.ingested_at_ms,
-                version: next_version,
-            };
-            let ops = vec![StagedOp::PutManifest {
-                tenant,
-                col,
-                expected_version: fcw_expected,
-                doc_key: write.doc_key.clone(),
-                manifest_bytes: Bytes::from(staged.encode()?),
-            }];
-            Ok(Some(PreparedCommit {
-                request: CommitRequest::SubmitBatch { ops },
-                next_version,
-            }))
+            let kept = prev
+                .chunk_slots
+                .iter()
+                .copied()
+                .map(ChunkSlotRef::Existing)
+                .collect();
+            (Vec::new(), kept, prev.version.saturating_add(1))
         }
         UpsertPlan::ReplaceChunks => {
             let next_version = existing.map_or(1, |m| m.version.saturating_add(1));
@@ -334,10 +464,11 @@ pub(crate) fn prepare_write_with_chunk_offset(
 
             // Neue Chunks anlegen
             let mut slot_refs = Vec::with_capacity(write.chunks.len());
-            for (idx, (chunk, rec_bytes)) in write
+            for (idx, ((chunk, record), encoded)) in write
                 .chunks
                 .iter()
-                .zip(encoded_chunks.into_iter())
+                .zip(records)
+                .zip(encoded_chunks)
                 .enumerate()
             {
                 let idx_u32 = u32::try_from(idx).map_err(|_| {
@@ -346,229 +477,63 @@ pub(crate) fn prepare_write_with_chunk_offset(
                 let batch_slot_idx = chunk_offset.checked_add(idx_u32).ok_or_else(|| {
                     ContextraError::InvalidInput("Batch-Chunk-Anzahl überschreitet u32".into())
                 })?;
-                let vector = chunk.vector.as_ref().map(|v| (dim, v.clone()));
-                ops.push(StagedOp::PutChunk {
-                    tenant,
-                    col,
-                    record_bytes: Bytes::from(rec_bytes),
-                    vector,
-                });
+                ops.push(sealing.chunk_op(
+                    target,
+                    record,
+                    encoded,
+                    chunk.vector.as_ref(),
+                    max_sealed_bytes,
+                    &mut pending,
+                )?);
                 slot_refs.push(ChunkSlotRef::New(batch_slot_idx));
             }
-
-            let staged = StagedDocumentManifest {
-                content_hash,
-                chunk_slots: slot_refs,
-                source: write.source.clone(),
-                acl_labels: acl_set,
-                embedding_fingerprint: write.embedding_fingerprint.clone(),
-                ingested_at_ms: write.ingested_at_ms,
-                version: next_version,
-            };
-            ops.push(StagedOp::PutManifest {
-                tenant,
-                col,
-                expected_version: fcw_expected,
-                doc_key: write.doc_key.clone(),
-                manifest_bytes: Bytes::from(staged.encode()?),
-            });
-            // Alte Slots erst nach dem Manifest retiren: Der Store prüft die Ops der Reihe
-            // nach, so entscheidet die FCW-Bedingung zuerst und ein verlorenes Rennen endet
-            // als `Conflict` statt als `InvalidInput` für einen schon retirten Slot (ST-36).
-            if let Some(prev) = existing {
-                for &old_slot in &prev.chunk_slots {
-                    ops.push(StagedOp::Retire {
-                        tenant,
-                        col,
-                        gen,
-                        slot: old_slot,
-                    });
-                }
-            }
-
-            Ok(Some(PreparedCommit {
-                request: CommitRequest::SubmitBatch { ops },
-                next_version,
-            }))
+            (ops, slot_refs, next_version)
         }
-    }
-}
-
-/// Versiegelte Variante von [`prepare_write_with_chunk_offset`] (`D-229` Teilschritt 5).
-///
-/// Berechnet den geschlüsselten `content_hash` unter dem Dokument-DEK, versiegelt Chunk-Records
-/// (`0x81`), Vektoren (`0x81`) und Quelle (`0x83` → `0x82`), prüft die versiegelte Record-Größe
-/// gegen `max_record_bytes` (inkl. 81-B-Umschlag) und liefert alle Klartexte für
-/// `EngineApplier::expect_sealed*` mit zurück.
-pub(crate) fn prepare_sealed_write_with_chunk_offset(
-    crypto: &DocumentCrypto<'_>,
-    target: WriteTarget<'_>,
-    write: &DocumentWrite,
-    existing: Option<&DocumentManifest>,
-    vectors_changed: bool,
-    chunk_offset: u32,
-    max_record_bytes: usize,
-) -> Result<Option<(PreparedCommit, PendingSealed)>> {
-    let WriteTarget {
-        tenant,
-        col,
-        gen,
-        name,
-        dim,
-    } = target;
-    validate_write(write, name, dim)?;
-
-    let acl_set: BTreeSet<String> = write
-        .acl_labels
-        .iter()
-        .map(|s| s.as_ref().to_string())
-        .collect();
-    let fcw_expected = check_fcw_expected(write.expected_version, existing)?;
-
-    let records = build_chunk_records(&write.doc_key, &write.chunks);
-    let encoded_chunks: Vec<Vec<u8>> = records
-        .iter()
-        .map(ChunkRecord::encode)
-        .collect::<Result<_>>()?;
-    let chunk_slices: Vec<&[u8]> = encoded_chunks.iter().map(Vec::as_slice).collect();
-    let content_hash = crypto.content_hash(tenant, col, &write.doc_key, &chunk_slices)?;
-
-    let plan = match existing {
-        None => UpsertPlan::ReplaceChunks,
-        Some(_) if vectors_changed => UpsertPlan::ReplaceChunks,
-        Some(m) => m.classify_upsert(
-            content_hash,
-            &write.embedding_fingerprint,
-            &write.source,
-            &acl_set,
-        ),
     };
 
-    match plan {
-        UpsertPlan::NoOp { .. } => Ok(None),
-        UpsertPlan::PutManifestOnly => {
-            let prev = existing.ok_or_else(|| {
-                ContextraError::Internal("PutManifestOnly ohne bestehendes Manifest".into())
-            })?;
-            let next_version = prev.version.saturating_add(1);
-            let sealed_source = crypto.seal_source(tenant, col, &write.doc_key, &write.source)?;
-            let staged = StagedSealedDocumentManifest {
-                content_hash,
-                chunk_slots: prev
-                    .chunk_slots
-                    .iter()
-                    .copied()
-                    .map(ChunkSlotRef::Existing)
-                    .collect(),
-                sealed_source: sealed_source.clone(),
-                pages: write.source.pages,
-                acl_labels: acl_set,
-                embedding_fingerprint: write.embedding_fingerprint.clone(),
-                ingested_at_ms: write.ingested_at_ms,
-                version: next_version,
-            };
-            let mut pending = PendingSealed::default();
-            pending
-                .manifests
-                .push((Bytes::from(sealed_source), write.source.clone()));
-            let ops = vec![StagedOp::PutManifest {
+    let staged = StagedDocumentManifest {
+        content_hash,
+        chunk_slots,
+        source: write.source.clone(),
+        acl_labels: acl_set,
+        embedding_fingerprint: write.embedding_fingerprint.clone(),
+        ingested_at_ms: write.ingested_at_ms,
+        version: next_version,
+    };
+    ops.push(StagedOp::PutManifest {
+        tenant,
+        col,
+        expected_version: fcw_expected,
+        doc_key: write.doc_key.clone(),
+        manifest_bytes: sealing.manifest_bytes(
+            tenant,
+            col,
+            &write.doc_key,
+            staged,
+            &mut pending,
+        )?,
+    });
+    // Alte Slots erst nach dem Manifest retiren: Der Store prüft die Ops der Reihe
+    // nach, so entscheidet die FCW-Bedingung zuerst und ein verlorenes Rennen endet
+    // als `Conflict` statt als `InvalidInput` für einen schon retirten Slot (ST-36).
+    if let (UpsertPlan::ReplaceChunks, Some(prev)) = (plan, existing) {
+        for &old_slot in &prev.chunk_slots {
+            ops.push(StagedOp::Retire {
                 tenant,
                 col,
-                expected_version: fcw_expected,
-                doc_key: write.doc_key.clone(),
-                manifest_bytes: Bytes::from(staged.encode()?),
-            }];
-            Ok(Some((
-                PreparedCommit {
-                    request: CommitRequest::SubmitBatch { ops },
-                    next_version,
-                },
-                pending,
-            )))
-        }
-        UpsertPlan::ReplaceChunks => {
-            let next_version = existing.map_or(1, |m| m.version.saturating_add(1));
-            let mut ops = Vec::with_capacity(
-                write.chunks.len() + existing.map_or(0, |m| m.chunk_slots.len()) + 1,
-            );
-            let mut pending = PendingSealed::default();
-            let mut slot_refs = Vec::with_capacity(write.chunks.len());
-
-            for (idx, (chunk, rec)) in write.chunks.iter().zip(records).enumerate() {
-                let idx_u32 = u32::try_from(idx).map_err(|_| {
-                    ContextraError::InvalidInput("Chunk-Anzahl überschreitet u32".into())
-                })?;
-                let batch_slot_idx = chunk_offset.checked_add(idx_u32).ok_or_else(|| {
-                    ContextraError::InvalidInput("Batch-Chunk-Anzahl überschreitet u32".into())
-                })?;
-                let sealed_rec = crypto.seal_record(tenant, col, &rec)?;
-                if sealed_rec.len() > max_record_bytes {
-                    return Err(ContextraError::InvalidInput(
-                        format!(
-                            "Versiegelter Chunk-Record ({} B) überschreitet MAX_RECORD_BYTES ({max_record_bytes} B)",
-                            sealed_rec.len()
-                        )
-                        .into(),
-                    ));
-                }
-                pending.records.push((sealed_rec.clone(), rec));
-                let sealed_vec = match &chunk.vector {
-                    Some(vals) => {
-                        let sv = crypto.seal_vector(tenant, col, &write.doc_key, vals)?;
-                        pending.vectors.push((sv.clone(), vals.clone()));
-                        Some((dim, sv))
-                    }
-                    None => None,
-                };
-                ops.push(StagedOp::PutSealedChunk {
-                    tenant,
-                    col,
-                    record_bytes: sealed_rec,
-                    vector: sealed_vec,
-                });
-                slot_refs.push(ChunkSlotRef::New(batch_slot_idx));
-            }
-
-            let sealed_source = crypto.seal_source(tenant, col, &write.doc_key, &write.source)?;
-            let staged = StagedSealedDocumentManifest {
-                content_hash,
-                chunk_slots: slot_refs,
-                sealed_source: sealed_source.clone(),
-                pages: write.source.pages,
-                acl_labels: acl_set,
-                embedding_fingerprint: write.embedding_fingerprint.clone(),
-                ingested_at_ms: write.ingested_at_ms,
-                version: next_version,
-            };
-            pending
-                .manifests
-                .push((Bytes::from(sealed_source), write.source.clone()));
-            ops.push(StagedOp::PutManifest {
-                tenant,
-                col,
-                expected_version: fcw_expected,
-                doc_key: write.doc_key.clone(),
-                manifest_bytes: Bytes::from(staged.encode()?),
+                gen,
+                slot: old_slot,
             });
-            if let Some(prev) = existing {
-                for &old_slot in &prev.chunk_slots {
-                    ops.push(StagedOp::Retire {
-                        tenant,
-                        col,
-                        gen,
-                        slot: old_slot,
-                    });
-                }
-            }
-            Ok(Some((
-                PreparedCommit {
-                    request: CommitRequest::SubmitBatch { ops },
-                    next_version,
-                },
-                pending,
-            )))
         }
     }
+
+    Ok(Some((
+        PreparedCommit {
+            request: CommitRequest::SubmitBatch { ops },
+            next_version,
+        },
+        pending,
+    )))
 }
 
 /// Bereitet ein atomares `delete` eines Dokuments vor: `DeleteManifest` + `Retire` für alle Chunks (`SPEC §5.2`).
@@ -612,45 +577,31 @@ pub(crate) fn prepare_manifest_without(
     existing: &DocumentManifest,
     erased: &BTreeSet<ChunkSlot>,
 ) -> Result<Option<StagedOp>> {
-    let remaining: Vec<ChunkSlotRef> = existing
-        .chunk_slots
-        .iter()
-        .filter(|s| !erased.contains(s))
-        .copied()
-        .map(ChunkSlotRef::Existing)
-        .collect();
-    if remaining.len() == existing.chunk_slots.len() {
-        return Ok(None);
-    }
-    if remaining.is_empty() {
-        return Ok(Some(StagedOp::DeleteManifest {
-            tenant,
-            col,
-            expected_version: existing.version,
-            doc_key,
-        }));
-    }
-    let staged = StagedDocumentManifest {
-        content_hash: PARTIALLY_ERASED,
-        chunk_slots: remaining,
-        source: existing.source.clone(),
-        acl_labels: existing.acl_labels.clone(),
-        embedding_fingerprint: existing.embedding_fingerprint.clone(),
-        ingested_at_ms: existing.ingested_at_ms,
-        version: existing.version.saturating_add(1),
-    };
-    Ok(Some(StagedOp::PutManifest {
-        tenant,
-        col,
-        expected_version: Some(existing.version),
-        doc_key,
-        manifest_bytes: Bytes::from(staged.encode()?),
-    }))
+    let prepared = manifest_without(Sealing::Plain, tenant, col, doc_key, existing, erased)?;
+    Ok(prepared.map(|(op, _)| op))
 }
 
 /// Versiegelte Variante von [`prepare_manifest_without`] für `erase(Slots)` (`D-229`).
 pub(crate) fn prepare_sealed_manifest_without(
     crypto: &DocumentCrypto<'_>,
+    tenant: TenantId,
+    col: CatalogColId,
+    doc_key: DocKey,
+    existing: &DocumentManifest,
+    erased: &BTreeSet<ChunkSlot>,
+) -> Result<Option<(StagedOp, PendingSealed)>> {
+    manifest_without(
+        Sealing::Sealed(crypto),
+        tenant,
+        col,
+        doc_key,
+        existing,
+        erased,
+    )
+}
+
+fn manifest_without(
+    sealing: Sealing<'_>,
     tenant: TenantId,
     col: CatalogColId,
     doc_key: DocKey,
@@ -667,42 +618,34 @@ pub(crate) fn prepare_sealed_manifest_without(
     if remaining.len() == existing.chunk_slots.len() {
         return Ok(None);
     }
+    let mut pending = PendingSealed::default();
     if remaining.is_empty() {
-        return Ok(Some((
-            StagedOp::DeleteManifest {
-                tenant,
-                col,
-                expected_version: existing.version,
-                doc_key,
-            },
-            PendingSealed::default(),
-        )));
+        let op = StagedOp::DeleteManifest {
+            tenant,
+            col,
+            expected_version: existing.version,
+            doc_key,
+        };
+        return Ok(Some((op, pending)));
     }
-    let sealed_source = crypto.seal_source(tenant, col, &doc_key, &existing.source)?;
-    let staged = StagedSealedDocumentManifest {
+    let staged = StagedDocumentManifest {
         content_hash: PARTIALLY_ERASED,
         chunk_slots: remaining,
-        sealed_source: sealed_source.clone(),
-        pages: existing.source.pages,
+        source: existing.source.clone(),
         acl_labels: existing.acl_labels.clone(),
         embedding_fingerprint: existing.embedding_fingerprint.clone(),
         ingested_at_ms: existing.ingested_at_ms,
         version: existing.version.saturating_add(1),
     };
-    let mut pending = PendingSealed::default();
-    pending
-        .manifests
-        .push((Bytes::from(sealed_source), existing.source.clone()));
-    Ok(Some((
-        StagedOp::PutManifest {
-            tenant,
-            col,
-            expected_version: Some(existing.version),
-            doc_key,
-            manifest_bytes: Bytes::from(staged.encode()?),
-        },
-        pending,
-    )))
+    let manifest_bytes = sealing.manifest_bytes(tenant, col, &doc_key, staged, &mut pending)?;
+    let op = StagedOp::PutManifest {
+        tenant,
+        col,
+        expected_version: Some(existing.version),
+        doc_key,
+        manifest_bytes,
+    };
+    Ok(Some((op, pending)))
 }
 
 #[cfg(test)]
@@ -844,7 +787,10 @@ mod tests {
     fn prepare_write_handles_fcw_noop_and_manifest_only() {
         let col = CollectionName::try_new("default").unwrap();
         let mut w = sample_write();
-        let encoded = encode_chunks(&w.doc_key, &w.chunks).unwrap();
+        let encoded: Vec<Vec<u8>> = build_chunk_records(&w.doc_key, &w.chunks)
+            .iter()
+            .map(|r| r.encode().unwrap())
+            .collect();
         let hash = compute_content_hash(&encoded);
         let existing = DocumentManifest {
             content_hash: hash,
@@ -900,5 +846,216 @@ mod tests {
         )
         .unwrap()
         .is_none());
+    }
+
+    /// Zwei Chunks ersetzen bei vorhandenem Manifest, danach einen Slot löschen: hält die
+    /// Manifest-Bytes und die Reihenfolge der Ops fest.
+    fn replace_and_erase_fixture() -> (DocumentWrite, DocumentManifest, BTreeSet<ChunkSlot>) {
+        let mut write = sample_write();
+        let mut second = write.chunks[0].clone();
+        second.chunk_index = 1;
+        second.vector = None;
+        write.chunks.push(second);
+        write.acl_labels = BTreeSet::from([Box::from("team-a")]);
+        let existing = DocumentManifest {
+            content_hash: [7; 32],
+            chunk_count: 2,
+            chunk_slots: vec![ChunkSlot(4), ChunkSlot(5)],
+            source: write.source.clone(),
+            acl_labels: BTreeSet::new(),
+            embedding_fingerprint: write.embedding_fingerprint.clone(),
+            ingested_at_ms: 50,
+            version: 3,
+            gen: GenerationId(0),
+        };
+        (write, existing, BTreeSet::from([ChunkSlot(4)]))
+    }
+
+    fn replaced(write: &DocumentWrite, content_hash: [u8; 32]) -> StagedDocumentManifest {
+        StagedDocumentManifest {
+            content_hash,
+            chunk_slots: vec![ChunkSlotRef::New(3), ChunkSlotRef::New(4)],
+            source: write.source.clone(),
+            acl_labels: BTreeSet::from(["team-a".to_string()]),
+            embedding_fingerprint: write.embedding_fingerprint.clone(),
+            ingested_at_ms: 100,
+            version: 4,
+        }
+    }
+
+    fn partially_erased(existing: &DocumentManifest) -> StagedDocumentManifest {
+        StagedDocumentManifest {
+            content_hash: PARTIALLY_ERASED,
+            chunk_slots: vec![ChunkSlotRef::Existing(ChunkSlot(5))],
+            source: existing.source.clone(),
+            acl_labels: BTreeSet::new(),
+            embedding_fingerprint: existing.embedding_fingerprint.clone(),
+            ingested_at_ms: 50,
+            version: 4,
+        }
+    }
+
+    fn sealed_bytes(staged: StagedDocumentManifest, sealed_source: &Bytes) -> Bytes {
+        let sealed = StagedSealedDocumentManifest {
+            content_hash: staged.content_hash,
+            chunk_slots: staged.chunk_slots,
+            sealed_source: sealed_source.to_vec(),
+            pages: staged.source.pages,
+            acl_labels: staged.acl_labels,
+            embedding_fingerprint: staged.embedding_fingerprint,
+            ingested_at_ms: staged.ingested_at_ms,
+            version: staged.version,
+        };
+        Bytes::from(sealed.encode().unwrap())
+    }
+
+    fn put_manifest(doc_key: &DocKey, manifest_bytes: Bytes) -> StagedOp {
+        StagedOp::PutManifest {
+            tenant: TenantId::SYSTEM,
+            col: CatalogColId(1),
+            expected_version: Some(3),
+            doc_key: doc_key.clone(),
+            manifest_bytes,
+        }
+    }
+
+    fn retires() -> [StagedOp; 2] {
+        [4, 5].map(|slot| StagedOp::Retire {
+            tenant: TenantId::SYSTEM,
+            col: CatalogColId(1),
+            gen: GenerationId(0),
+            slot: ChunkSlot(slot),
+        })
+    }
+
+    #[test]
+    fn klartext_ops_sind_bytegleich_festgeschrieben() {
+        let name = CollectionName::try_new("default").unwrap();
+        let (write, existing, erased) = replace_and_erase_fixture();
+        let prepared =
+            prepare_write_with_chunk_offset(target(&name), &write, Some(&existing), true, 3)
+                .unwrap()
+                .unwrap();
+        let records = build_chunk_records(&write.doc_key, &write.chunks);
+        let encoded: Vec<Vec<u8>> = records.iter().map(|r| r.encode().unwrap()).collect();
+        let hash = compute_content_hash(&encoded);
+        let mut expected: Vec<StagedOp> = write
+            .chunks
+            .iter()
+            .zip(encoded)
+            .map(|(chunk, bytes)| StagedOp::PutChunk {
+                tenant: TenantId::SYSTEM,
+                col: CatalogColId(1),
+                record_bytes: Bytes::from(bytes),
+                vector: chunk.vector.clone().map(|v| (2, v)),
+            })
+            .collect();
+        let manifest = Bytes::from(replaced(&write, hash).encode().unwrap());
+        expected.push(put_manifest(&write.doc_key, manifest));
+        expected.extend(retires());
+        let CommitRequest::SubmitBatch { ops } = prepared.request else {
+            panic!("SubmitBatch erwartet");
+        };
+        assert!(ops == expected);
+
+        let op = prepare_manifest_without(
+            TenantId::SYSTEM,
+            CatalogColId(1),
+            write.doc_key.clone(),
+            &existing,
+            &erased,
+        )
+        .unwrap()
+        .unwrap();
+        let manifest = Bytes::from(partially_erased(&existing).encode().unwrap());
+        assert!(op == put_manifest(&write.doc_key, manifest));
+    }
+
+    #[tokio::test]
+    async fn versiegelte_ops_tragen_nur_umschlaege_in_gleicher_reihenfolge() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = contextra_store::LsmStorage::open(contextra_store::LsmConfig {
+            path: dir.path().to_path_buf(),
+            encryption_passphrase: Some(std::sync::Arc::new(contextra_crypto::SecretString::new(
+                "test-passphrase".to_string(),
+            ))),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let (write, existing, erased) = replace_and_erase_fixture();
+        storage
+            .ensure_document_keys(
+                TenantId::SYSTEM,
+                CatalogColId(1),
+                std::slice::from_ref(&write.doc_key),
+            )
+            .await
+            .unwrap();
+        storage
+            .with_document_crypto(move |crypto| {
+                let (tenant, col) = (TenantId::SYSTEM, CatalogColId(1));
+                let name = CollectionName::try_new("default").unwrap();
+                let (prepared, pending) = prepare_sealed_write_with_chunk_offset(
+                    crypto,
+                    target(&name),
+                    &write,
+                    Some(&existing),
+                    true,
+                    3,
+                    usize::MAX,
+                )?
+                .unwrap();
+                let records = build_chunk_records(&write.doc_key, &write.chunks);
+                let encoded: Vec<Vec<u8>> = records.iter().map(|r| r.encode().unwrap()).collect();
+                let slices: Vec<&[u8]> = encoded.iter().map(Vec::as_slice).collect();
+                let hash = crypto.content_hash(tenant, col, &write.doc_key, &slices)?;
+
+                assert_eq!(pending.records.len(), 2);
+                assert_eq!(pending.vectors.len(), 1);
+                assert_eq!(pending.manifests.len(), 1);
+                assert!(pending.records.iter().map(|(_, r)| r).eq(records.iter()));
+                assert!(pending
+                    .records
+                    .iter()
+                    .all(|(s, _)| crate::sealed::is_sealed(s)));
+                assert_eq!(pending.vectors[0].1, vec![1.0, 0.0]);
+                assert_eq!(pending.manifests[0].1, write.source);
+
+                let mut expected: Vec<StagedOp> = pending
+                    .records
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (sealed, _))| StagedOp::PutSealedChunk {
+                        tenant,
+                        col,
+                        record_bytes: sealed.clone(),
+                        vector: (i == 0).then(|| (2, pending.vectors[0].0.clone())),
+                    })
+                    .collect();
+                let manifest = sealed_bytes(replaced(&write, hash), &pending.manifests[0].0);
+                expected.push(put_manifest(&write.doc_key, manifest));
+                expected.extend(retires());
+                let CommitRequest::SubmitBatch { ops } = prepared.request else {
+                    panic!("SubmitBatch erwartet");
+                };
+                assert!(ops == expected);
+
+                let (op, pending) = prepare_sealed_manifest_without(
+                    crypto,
+                    tenant,
+                    col,
+                    write.doc_key.clone(),
+                    &existing,
+                    &erased,
+                )?
+                .unwrap();
+                let manifest = sealed_bytes(partially_erased(&existing), &pending.manifests[0].0);
+                assert!(op == put_manifest(&write.doc_key, manifest));
+                Ok(())
+            })
+            .await
+            .unwrap();
+        storage.close().await.unwrap();
     }
 }
