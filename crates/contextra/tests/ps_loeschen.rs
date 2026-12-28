@@ -1706,6 +1706,14 @@ async fn lege_unter_schluessel_an(db: &contextra::Contextra, key: &str, uri: &st
     .unwrap();
 }
 
+async fn oeffne_mit(data: &Path, passphrase: Option<&str>) -> contextra::Contextra {
+    let mut builder = contextra::builder(data);
+    if let Some(passphrase) = passphrase {
+        builder = builder.with_encryption_passphrase(passphrase);
+    }
+    builder.build().await.unwrap()
+}
+
 /// `B-776`: Die von MCP vergebene Quellen-URI `mcp://<id>` trifft das Dokument unter dem
 /// Schlüssel `<id>`, lebend wie ausgeblendet, und der Beleg bleibt über sie auffindbar.
 #[tokio::test]
@@ -1720,14 +1728,7 @@ async fn mcp_uri_findet_das_dokument_auch_nach_dem_purge() {
                     passphrase.is_some()
                 );
                 let data = tempfile::tempdir().unwrap();
-                let oeffne = || async {
-                    let mut builder = contextra::builder(data.path());
-                    if let Some(passphrase) = passphrase {
-                        builder = builder.with_encryption_passphrase(passphrase);
-                    }
-                    builder.build().await.unwrap()
-                };
-                let mut db = oeffne().await;
+                let mut db = oeffne_mit(data.path(), passphrase).await;
                 db.create_collection(name(), 0, b"").await.unwrap();
                 let text = format!("Akte mit {CANARY} im Text.");
                 lege_unter_schluessel_an(&db, "m1", "mcp://m1", &text).await;
@@ -1742,7 +1743,7 @@ async fn mcp_uri_findet_das_dokument_auch_nach_dem_purge() {
                 }
                 if neustart {
                     db.close().await.unwrap();
-                    db = oeffne().await;
+                    db = oeffne_mit(data.path(), passphrase).await;
                 }
 
                 let report = db
