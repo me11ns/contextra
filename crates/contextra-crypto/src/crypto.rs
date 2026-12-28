@@ -14,7 +14,9 @@
 //!
 //! ## Invarianten
 //! - Schlüssel liegen in `Zeroizing` und werden beim `Drop` genullt; `Debug` schwärzt sie.
-//! - Kein I/O, keine Locks, kein Panic im Produktionspfad.
+//! - Diese Datei führt kein I/O aus und hält keine Sperre; `keys_file.rs` ergänzt [`KeyManager`]
+//!   um Datei-I/O und eine statische Sperre.
+//! - Kein Panic im Produktionspfad.
 
 #![forbid(unsafe_code)]
 
@@ -35,7 +37,7 @@ const FILE_KEY_INFO: &[u8] = b"contextra-file-key-v1:";
 const PASSPHRASE_KEY_INFO: &[u8] = b"contextra-aes-256-gcm-key";
 
 /// HKDF-SHA256 expand helper.
-pub fn hkdf_expand(prk: &[u8], info: &[u8], out: &mut [u8]) -> Result<()> {
+pub(crate) fn hkdf_expand(prk: &[u8], info: &[u8], out: &mut [u8]) -> Result<()> {
     let hk = Hkdf::<Sha256>::from_prk(prk)
         .map_err(|_| CryptoError::Crypto("hkdf from_prk failed".into()))?;
     hk.expand(info, out)
@@ -44,9 +46,6 @@ pub fn hkdf_expand(prk: &[u8], info: &[u8], out: &mut [u8]) -> Result<()> {
 }
 
 /// Parameter der Passphrase-Ableitung (AU-S01), im Klartext in `keys.hdr` abgelegt (I-CRY-4).
-///
-/// Format (20 Byte): `b"CKDF"`, Version `1`, Algorithmus `1` (Argon2id), 2 Byte reserviert (0),
-/// danach `m_kib`, `t_cost`, `p_cost` je als `u32` little-endian.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KdfParams {
     /// Speicherkosten in KiB.
@@ -58,11 +57,6 @@ pub struct KdfParams {
 }
 
 impl KdfParams {
-    /// Kodierte Länge der Datei `KDF`.
-    pub const ENCODED_LEN: usize = 20;
-    const MAGIC: [u8; 4] = *b"CKDF";
-    const VERSION: u8 = 1;
-    const ALG_ARGON2ID: u8 = 1;
     const M_KIB_RANGE: std::ops::RangeInclusive<u32> = (8 * 1024)..=(1024 * 1024);
     const T_COST_RANGE: std::ops::RangeInclusive<u32> = 1..=16;
     const P_COST_RANGE: std::ops::RangeInclusive<u32> = 1..=8;
@@ -119,47 +113,12 @@ impl KdfParams {
             )))
         }
     }
-
-    /// Kodiert die Parameter für die Datei `KDF`.
-    pub fn encode(&self) -> [u8; Self::ENCODED_LEN] {
-        let mut out = [0u8; Self::ENCODED_LEN];
-        let fields = Self::MAGIC
-            .into_iter()
-            .chain([Self::VERSION, Self::ALG_ARGON2ID, 0, 0])
-            .chain(self.m_kib.to_le_bytes())
-            .chain(self.t_cost.to_le_bytes())
-            .chain(self.p_cost.to_le_bytes());
-        for (slot, byte) in out.iter_mut().zip(fields) {
-            *slot = byte;
-        }
-        out
-    }
-
-    /// Dekodiert und prüft den Inhalt der Datei `KDF`.
-    pub fn decode(bytes: &[u8]) -> Result<Self> {
-        let bad = |what: &str| CryptoError::InvalidInput(format!("KDF file invalid: {what}"));
-        let arr: &[u8; Self::ENCODED_LEN] = bytes.try_into().map_err(|_| bad("length"))?;
-        let [m0, m1, m2, m3, v, alg, r0, r1, a0, a1, a2, a3, b0, b1, b2, b3, c0, c1, c2, c3] = *arr;
-        if [m0, m1, m2, m3] != Self::MAGIC {
-            return Err(bad("magic"));
-        }
-        if v != Self::VERSION {
-            return Err(bad("unsupported version"));
-        }
-        if alg != Self::ALG_ARGON2ID || r0 != 0 || r1 != 0 {
-            return Err(bad("unsupported algorithm"));
-        }
-        let params = Self {
-            m_kib: u32::from_le_bytes([a0, a1, a2, a3]),
-            t_cost: u32::from_le_bytes([b0, b1, b2, b3]),
-            p_cost: u32::from_le_bytes([c0, c1, c2, c3]),
-        };
-        params.validate()?;
-        Ok(params)
-    }
 }
 
 /// Argon2id (RFC 9106) über `passphrase` und `salt` zu einem 32-Byte-Schlüssel (`D-63`).
+///
+/// Die Kosten kommen aus `keys.hdr`; sie werden vorher auf feste Grenzen geprüft, damit eine
+/// manipulierte Datei keinen Speicher-DoS auslöst.
 pub(crate) fn derive_argon2id_key(
     passphrase: &str,
     salt: &[u8],
@@ -214,17 +173,6 @@ impl std::fmt::Debug for SecretString {
     }
 }
 
-/// Ableitungsparameter einer Passphrase: Salt und Argon2id-Kosten (`I-CRY-4`).
-///
-/// Reine Rechengröße im Speicher; das Plattenformat von `keys.hdr` liegt in `keys_file.rs`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeysHeader {
-    /// Zufälliges Salt (16 bis 10000 Byte, siehe [`KeyManager::open`]).
-    pub salt: Vec<u8>,
-    /// Argon2id-Kosten.
-    pub params: KdfParams,
-}
-
 /// Zentraler Schlüsselmanager für symmetrische Verschlüsselung.
 ///
 /// Hält einen 32-Byte-Schlüssel im RAM, leitet per HKDF-Expand datei- und zweckgebundene
@@ -236,8 +184,6 @@ pub struct KeyManager {
     /// Zufallsbasis der Nonces (96 Bit, Bits 96..128 bleiben 0), CG-01.
     pub(crate) nonce_base: u128,
     pub(crate) nonce_counter: AtomicU64,
-    /// Domäne eines Teilschlüssels; nur ein solcher darf `seal`/`open` (AP2, F3).
-    pub(crate) domain: Option<crate::aead::Domain>,
 }
 
 impl std::fmt::Debug for KeyManager {
@@ -250,26 +196,10 @@ impl std::fmt::Debug for KeyManager {
 }
 
 impl KeyManager {
-    /// Öffnet den Schlüssel aus Passphrase und Ableitungskopf (Argon2id).
-    ///
-    /// Die Passphrase wird nur als [`SecretString`] angenommen; ein bloßer `String` kompiliert nicht:
-    ///
-    /// ```compile_fail
-    /// use contextra_crypto::{KdfParams, KeyManager, KeysHeader};
-    /// let hdr = KeysHeader { salt: vec![0; 32], params: KdfParams::DEFAULT };
-    /// let _ = KeyManager::open(String::from("klartext"), &hdr);
-    /// ```
-    ///
-    /// # Errors
-    /// `InvalidInput` bei leerer Passphrase, zu kurzem Salt oder Kosten außerhalb der Grenzen.
-    pub fn open(passphrase: SecretString, hdr: &KeysHeader) -> Result<Self> {
-        Self::try_new_argon2id(passphrase.expose(), &hdr.salt, &hdr.params)
-    }
-
     /// Leitet den Schlüssel per HKDF-SHA256 ab, **ohne** Stretching.
     ///
     /// Nur für Tests, Benches und Golden-Fixtures (Feature `test-utils`, nie im Release):
-    /// HKDF kostet je Rateversuch nur eine HMAC-Auswertung. Produktion öffnet über [`Self::open`].
+    /// HKDF kostet je Rateversuch nur eine HMAC-Auswertung. Produktion öffnet über `keys.hdr` ([`Self::unlock`]).
     #[cfg(any(test, feature = "test-utils"))]
     pub fn try_new(passphrase: &str, salt: &[u8]) -> Result<Self> {
         if passphrase.is_empty() {
@@ -295,14 +225,6 @@ impl KeyManager {
         Self::from_key(key_raw)
     }
 
-    /// Leitet den Schlüssel aus einer Passphrase per Argon2id (RFC 9106) ab (AU-S01).
-    ///
-    /// Die Kosten stehen in `params` (aus `keys.hdr`); sie werden vorher auf feste Grenzen
-    /// geprüft, damit eine manipulierte Datei keinen Speicher-DoS auslöst.
-    fn try_new_argon2id(passphrase: &str, salt: &[u8], params: &KdfParams) -> Result<Self> {
-        Self::from_key(derive_argon2id_key(passphrase, salt, params)?)
-    }
-
     pub(crate) fn from_key(key_raw: Zeroizing<[u8; 32]>) -> Result<Self> {
         let cipher = Aes256GcmSiv::new_from_slice(&*key_raw)
             .map_err(|e| CryptoError::Crypto(format!("Aes256GcmSiv key init failed: {}", e)))?;
@@ -317,7 +239,6 @@ impl KeyManager {
             cipher,
             nonce_base: u128::from_be_bytes(wide),
             nonce_counter: AtomicU64::new(1),
-            domain: None,
         })
     }
 
@@ -682,6 +603,7 @@ mod tests {
 
     #[test]
     fn encrypt_auto_nonce_endet_bei_2_hoch_30() {
+        assert_eq!(crate::aead::MAX_SEALS_PER_KEY, 1 << 30);
         let km = KeyManager::from_key(Zeroizing::new([9u8; 32])).expect("from_key");
         km.nonce_counter
             .store(crate::aead::MAX_SEALS_PER_KEY, Ordering::SeqCst);
@@ -1032,36 +954,37 @@ mod au_s01_tests {
     };
 
     #[test]
-    fn kdf_params_roundtrip_and_reject_tamper() -> Result<()> {
-        let enc = KdfParams::DEFAULT.encode();
-        assert_eq!(KdfParams::decode(&enc)?, KdfParams::DEFAULT);
-        for idx in [0usize, 4, 5, 6] {
-            let mut bad = enc;
-            if let Some(b) = bad.get_mut(idx) {
-                *b ^= 0xFF;
-            }
-            assert!(KdfParams::decode(&bad).is_err(), "byte {idx}");
+    fn kdf_grenzen_lehnen_extreme_kosten_ab() {
+        assert!(KdfParams::DEFAULT.validate().is_ok());
+        for bad in [
+            KdfParams {
+                m_kib: u32::MAX,
+                ..KdfParams::DEFAULT
+            },
+            KdfParams {
+                t_cost: 0,
+                ..KdfParams::DEFAULT
+            },
+            KdfParams {
+                p_cost: 9,
+                ..KdfParams::DEFAULT
+            },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
         }
-        let huge = KdfParams {
-            m_kib: u32::MAX,
-            ..KdfParams::DEFAULT
-        };
-        assert!(KdfParams::decode(&huge.encode()).is_err());
-        assert!(KdfParams::decode(&enc[..19]).is_err());
-        Ok(())
     }
 
     #[test]
     fn argon2id_differs_from_hkdf_and_is_deterministic() -> Result<()> {
         let salt = [7u8; 32];
-        let a = KeyManager::try_new_argon2id("pw", &salt, &FAST)?;
-        let b = KeyManager::try_new_argon2id("pw", &salt, &FAST)?;
+        let a = derive_argon2id_key("pw", &salt, &FAST)?;
+        let b = derive_argon2id_key("pw", &salt, &FAST)?;
         let h = KeyManager::try_new("pw", &salt)?;
-        assert_eq!(*a.key, *b.key);
-        assert_ne!(*a.key, *h.key);
-        let c = KeyManager::try_new_argon2id("pw2", &salt, &FAST)?;
-        assert_ne!(*a.key, *c.key);
-        assert!(KeyManager::try_new_argon2id("pw", &[1u8; 8], &FAST).is_err());
+        assert_eq!(*a, *b);
+        assert_ne!(*a, *h.key);
+        let c = derive_argon2id_key("pw2", &salt, &FAST)?;
+        assert_ne!(*a, *c);
+        assert!(derive_argon2id_key("pw", &[1u8; 8], &FAST).is_err());
         Ok(())
     }
 

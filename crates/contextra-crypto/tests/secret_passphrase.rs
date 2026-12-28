@@ -1,36 +1,38 @@
-//! Schritt 2 (`AU-S02b`): Passphrase nur als `SecretString`, `open` mit Kopf.
+//! Schritt 2 (`AU-S02b`): Passphrase nur als `SecretString`, auf dem Weg `create`/`unlock`.
 
-use contextra_crypto::{KdfParams, KeyManager, KeysHeader, SecretString};
+use std::path::Path;
 
-fn schneller_kopf() -> KeysHeader {
-    KeysHeader {
-        salt: b"salt-fuer-den-test-0123456789ab".to_vec(),
-        params: KdfParams {
-            m_kib: 8 * 1024,
-            t_cost: 1,
-            p_cost: 1,
-        },
-    }
+use contextra_crypto::{KdfParams, KeyManager, SecretString};
+use contextra_ports::Vfs;
+use contextra_testkit::crash_vfs::{CrashSeed, CrashVfs};
+
+fn pw(s: &str) -> SecretString {
+    SecretString::new(s.to_owned())
 }
 
 #[test]
-fn open_ist_deterministisch_und_trennt_passphrasen() {
-    let hdr = schneller_kopf();
-    let a = KeyManager::open(SecretString::new("richtig".to_owned()), &hdr).expect("a");
-    let b = KeyManager::open(SecretString::new("richtig".to_owned()), &hdr).expect("b");
-    let c = KeyManager::open(SecretString::new("falsch".to_owned()), &hdr).expect("c");
+fn unlock_ist_deterministisch_und_trennt_passphrasen() {
+    let vfs = CrashVfs::new(CrashSeed(1));
+    let dir = Path::new("/k");
+    vfs.create_dir_all(dir).expect("Verzeichnis");
+    let a = KeyManager::create(&vfs, dir, &pw("richtig"), &KdfParams::MICRO).expect("a");
+    let b = KeyManager::unlock(&vfs, dir, &pw("richtig")).expect("b");
     let (ct, nonce) = a.encrypt_auto_nonce(b"nutzlast").expect("seal");
     assert_eq!(
         b.decrypt_auto_nonce(&ct, &nonce).expect("open"),
         b"nutzlast"
     );
-    assert!(c.decrypt_auto_nonce(&ct, &nonce).is_err());
+    assert!(KeyManager::unlock(&vfs, dir, &pw("falsch")).is_err());
 }
 
 #[test]
 fn leere_passphrase_wird_abgelehnt() {
-    let r = KeyManager::open(SecretString::new(String::new()), &schneller_kopf());
-    assert!(r.is_err());
+    let vfs = CrashVfs::new(CrashSeed(2));
+    let dir = Path::new("/k");
+    vfs.create_dir_all(dir).expect("Verzeichnis");
+    assert!(KeyManager::create(&vfs, dir, &pw(""), &KdfParams::MICRO).is_err());
+    KeyManager::create(&vfs, dir, &pw("p"), &KdfParams::MICRO).expect("v1");
+    assert!(KeyManager::unlock(&vfs, dir, &pw("")).is_err());
 }
 
 #[test]

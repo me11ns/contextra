@@ -10,8 +10,10 @@ use std::path::Path;
 use contextra_crypto::PassphraseProvider;
 use contextra_crypto::{
     CallbackKeyProvider, CredentialFileProvider, KdfParams, KeyManager, KeyProvider,
-    KeyResolveContext, KeysHeader, SameDevicePolicy, SecretString,
+    KeyResolveContext, SameDevicePolicy, SecretString,
 };
+use contextra_ports::Vfs;
+use contextra_testkit::crash_vfs::{CrashSeed, CrashVfs};
 use contextra_types::ContextraError;
 
 const VALID_SECRET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -68,13 +70,10 @@ fn passphrase_und_credential_file_liefern_gleichen_schluessel() {
     let s_pass = pass_provider.secret(&ctx).unwrap();
     let s_file = file_provider.secret(&ctx).unwrap();
 
-    // Gleiche Bytes: derselbe Salt erzeugt exakt denselben abgeleiteten Schlüssel.
-    let hdr = KeysHeader {
-        salt: vec![0x42; 16],
-        params: KdfParams::DEFAULT,
-    };
-    let km_pass = KeyManager::open(s_pass, &hdr).unwrap();
-    let km_file = KeyManager::open(s_file, &hdr).unwrap();
+    // Gleiche Bytes: was die eine Quelle anlegt, entsperrt die andere.
+    let (vfs, dir) = store();
+    let km_pass = KeyManager::create(&vfs, dir, &s_pass, &KdfParams::MICRO).unwrap();
+    let km_file = KeyManager::unlock(&vfs, dir, &s_file).unwrap();
     let pt = b"geheime-daten-d191";
     let (ct, nonce) = km_pass.encrypt_auto_nonce(pt).unwrap();
     let dec = km_file.decrypt_auto_nonce(&ct, &nonce).unwrap();
@@ -90,15 +89,12 @@ fn callback_key_provider_liefert_geheimnis() {
     };
     let cb = CallbackKeyProvider::new(|| Ok(SecretString::new(VALID_SECRET.to_owned())));
     let s = cb.secret(&ctx).unwrap();
-    let hdr = KeysHeader {
-        salt: vec![0x24; 16],
-        params: KdfParams::DEFAULT,
-    };
-    let km = KeyManager::open(s, &hdr).unwrap();
+    let (vfs, dir) = store();
+    let km = KeyManager::create(&vfs, dir, &s, &KdfParams::MICRO).unwrap();
     let (ct, nonce) = km.encrypt_auto_nonce(b"abc").unwrap();
     let s2 = cb.secret(&ctx).unwrap();
     assert_eq!(
-        KeyManager::open(s2, &hdr)
+        KeyManager::unlock(&vfs, dir, &s2)
             .unwrap()
             .decrypt_auto_nonce(&ct, &nonce)
             .unwrap(),
@@ -341,4 +337,11 @@ fn anbieter_schweigen_im_debug_und_reichen_das_geheimnis_durch() {
     assert_eq!(format!("{callback:?}"), "CallbackKeyProvider(<fn>)");
     let file = CredentialFileProvider::new("/pfad");
     assert_eq!(file.path(), Path::new("/pfad"));
+}
+
+fn store() -> (CrashVfs, &'static std::path::Path) {
+    let vfs = CrashVfs::new(CrashSeed(1));
+    let dir = std::path::Path::new("/k");
+    vfs.create_dir_all(dir).unwrap();
+    (vfs, dir)
 }

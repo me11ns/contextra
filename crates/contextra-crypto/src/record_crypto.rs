@@ -30,11 +30,11 @@ use crate::crypto::{hkdf_expand, KeyManager};
 use crate::error::{CryptoError, Result};
 
 /// Version des Record-Umschlags.
-pub const RECORD_VERSION: u8 = 1;
+pub(crate) const RECORD_VERSION: u8 = 1;
 /// Länge des Umschlagkopfs `ver | dek_id | key_epoch | boot_epoch`.
-pub const RECORD_HEADER_LEN: usize = 21;
+pub(crate) const RECORD_HEADER_LEN: usize = 21;
 /// Bytes, die ein Umschlag länger ist als sein Klartext.
-pub const RECORD_OVERHEAD: usize = RECORD_HEADER_LEN + 12 + 32 + 16;
+pub(crate) const RECORD_OVERHEAD: usize = RECORD_HEADER_LEN + 12 + 32 + 16;
 
 const AAD_MAGIC: &[u8; 14] = b"CTX-REC-AAD-V1";
 pub(crate) const SUBKEY_INFO: &[u8] = b"CTX-REC-SUBKEY-V1";

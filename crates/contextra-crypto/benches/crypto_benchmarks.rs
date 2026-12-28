@@ -6,13 +6,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::num::NonZeroU32;
+use std::path::Path;
 
-use contextra_crypto::{
-    KdfParams, KeyManager, KeysHeader, RecordCipher, RecordContext, SecretString,
-};
-use criterion::{
-    black_box, criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion, Throughput,
-};
+use contextra_crypto::{KdfParams, KeyManager, RecordCipher, RecordContext, SecretString};
+use contextra_ports::Vfs;
+use contextra_testkit::crash_vfs::{CrashSeed, CrashVfs};
+use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 
 fn bench_aes_256_gcm_siv_encrypt(c: &mut Criterion) {
     let km = KeyManager::try_new("bench-passphrase", b"bench-salt-123456").unwrap();
@@ -60,18 +59,15 @@ fn bench_hkdf_derivation(c: &mut Criterion) {
 
 /// Ableitungszeit der Passphrase mit den Standardkosten (`D-63`): Gate ≤ 1 s auf R1.
 fn argon2id_derive(c: &mut Criterion) {
-    let hdr = KeysHeader {
-        salt: vec![0x5a; 16],
-        params: KdfParams::DEFAULT,
-    };
+    let vfs = CrashVfs::new(CrashSeed(1));
+    let dir = Path::new("/bench");
+    vfs.create_dir_all(dir).unwrap();
+    let pass = SecretString::new("bench-passphrase".to_owned());
+    KeyManager::create(&vfs, dir, &pass, &KdfParams::DEFAULT).unwrap();
     let mut group = c.benchmark_group("argon2id_derive");
     group.sample_size(10);
     group.bench_function("default_64mib_t3_p4", |b| {
-        b.iter_batched(
-            || SecretString::new("bench-passphrase".to_owned()),
-            |passphrase| KeyManager::open(black_box(passphrase), black_box(&hdr)).unwrap(),
-            BatchSize::SmallInput,
-        );
+        b.iter(|| KeyManager::unlock(&vfs, dir, black_box(&pass)).unwrap());
     });
     group.finish();
 }

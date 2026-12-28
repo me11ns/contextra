@@ -235,6 +235,22 @@ impl KeyManager {
 
     /// Entsperrt `keys.hdr` mit der Passphrase.
     ///
+    /// Die Passphrase wird nur als [`SecretString`] angenommen; ein bloßer `String` kompiliert nicht:
+    ///
+    /// ```no_run
+    /// use contextra_crypto::{KeyManager, SecretString};
+    /// fn f(vfs: &dyn contextra_ports::Vfs, dir: &std::path::Path) {
+    ///     let _ = KeyManager::unlock(vfs, dir, &SecretString::new(String::from("geheim")));
+    /// }
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use contextra_crypto::KeyManager;
+    /// fn f(vfs: &dyn contextra_ports::Vfs, dir: &std::path::Path) {
+    ///     let _ = KeyManager::unlock(vfs, dir, &String::from("klartext"));
+    /// }
+    /// ```
+    ///
     /// # Errors
     /// `UnsupportedStoreVersion` ohne `keys.hdr` (`D-92`); `InvalidInput` mit immer gleicher
     /// Meldung bei falscher Passphrase; `Crypto` bei beschädigter Datei.

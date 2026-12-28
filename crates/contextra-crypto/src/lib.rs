@@ -24,25 +24,26 @@
 //! - `#![forbid(unsafe_code)]`: Es gibt ausnahmslos keinen Unsafe-Code in dieser Crate.
 //! - **Zeroize-on-Drop:** Sämtliche geheimen Schlüsselmaterialien werden bei der Freigabe
 //!   deterministisch im Speicher mit Nullen überschrieben.
-//! - **I/O- und Lock-Freiheit in `src/crypto`:** Reine Kryptographie-Routinen führen keine
-//!   Dateisystem- oder Netzwerk-I/O durch.
+//! - **I/O und Sperren:** `crypto.rs` selbst rechnet nur. Datei-I/O liegt in `keys_file.rs`
+//!   (ergänzt [`KeyManager`], samt statischer Sperre `WECHSEL`), in der Registratur und in
+//!   `install.rs`.
 
-pub mod aead;
+mod aead;
 pub mod crypto;
-pub mod error;
+mod error;
 pub mod install;
 mod kdb;
 pub mod keys_file;
 mod keys_v2;
 mod leaves;
-pub mod provider;
-pub mod record_crypto;
+mod provider;
+mod record_crypto;
 mod subject_keys;
 mod zufall;
 
-pub use aead::{Aad, Domain, MAX_SEALS_PER_KEY};
+pub use aead::Domain;
 pub use contextra_sys::vault::VaultLockStatus;
-pub use crypto::{hkdf_expand, KdfParams, KeyManager, KeysHeader, SecretString};
+pub use crypto::{KdfParams, KeyManager, SecretString};
 pub use error::{CryptoError, Result};
 pub use install::InstallKey;
 pub use keys_v2::RecoverySecret;
@@ -50,9 +51,7 @@ pub use provider::{
     CallbackKeyProvider, CredentialFileProvider, KeyProvider, KeyResolveContext,
     PassphraseProvider, SameDevicePolicy,
 };
-pub use record_crypto::{
-    RecordCipher, RecordContext, RecordHeader, RECORD_HEADER_LEN, RECORD_OVERHEAD, RECORD_VERSION,
-};
+pub use record_crypto::{RecordCipher, RecordContext, RecordHeader};
 pub use subject_keys::{
     inspect_keys_header, Anchored, KeyContext, KeyKind, KeysHeaderKind, NoAnchoredEpoch, Recovery,
     Rotation, SubjectKeyStore, KEYS_DIR, SUBJECTS_FILE,
