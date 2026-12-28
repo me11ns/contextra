@@ -181,6 +181,50 @@ async fn hold_ueberlebt_neustart_und_braucht_ein_lebendes_dokument() {
     engine.close().await.unwrap();
 }
 
+/// `B-781`: Ein nur ausgeblendetes Dokument liegt noch auf der Platte und muss sich halten
+/// lassen, sonst entfernt es `purge_retired` trotz Legal Hold.
+async fn hold_on_hidden(encrypted: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, col) = setup(dir.path(), encrypted).await;
+    col.delete(&key("a"), ExpectedVersion::Any).await.unwrap();
+    col.set_hold(&key("a"), "az-1", "az").await.unwrap();
+    col.compact_now().await.unwrap();
+    // Nach der Verdichtung liegt der Stand nur noch in der abgelösten Generation.
+    col.set_hold(&key("a"), "az-2", "az").await.unwrap();
+    assert_eq!(
+        col.purge_retired().await.unwrap().stage,
+        EraseStage::Restricted
+    );
+    drop(col);
+    engine.close().await.unwrap();
+
+    let (engine, col) = reopen(cfg(dir.path(), encrypted)).await;
+    assert_eq!(col.hold_state(&key("a")).await.unwrap().holds.len(), 2);
+    assert_eq!(
+        col.purge_retired().await.unwrap().stage,
+        EraseStage::Restricted
+    );
+    if !encrypted {
+        assert!(holds_bytes(dir.path(), CANARY), "gehaltene Daten fehlen");
+    }
+    col.release_hold(&key("a"), "az-1").await.unwrap();
+    col.release_hold(&key("a"), "az-2").await.unwrap();
+    assert_eq!(col.purge_retired().await.unwrap().stage, EraseStage::Purged);
+    drop(col);
+    engine.close().await.unwrap();
+    assert!(!holds_bytes(dir.path(), CANARY), "Rest nach der Aufhebung");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ausgeblendetes_dokument_laesst_sich_halten_klartext() {
+    hold_on_hidden(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ausgeblendetes_dokument_laesst_sich_halten_verschluesselt() {
+    hold_on_hidden(true).await;
+}
+
 /// Fail-closed: Ist `holds.bin` beschädigt, wird nichts als gelöscht gemeldet und nichts
 /// entfernt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
