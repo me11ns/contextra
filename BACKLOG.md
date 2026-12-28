@@ -158,12 +158,12 @@ Weitere offene Löschpunkte außerhalb dieser Reihe: `B-748` (Engine-Reste), `B-
 
 ## Parallel arbeiten
 
-1. Jeder Auftrag läuft in einem eigenen Worktree (`D-228`, `tools/cc/worktree.sh`). Ein Agent bearbeitet genau ein Crate und ändert nur dessen Verzeichnis. Braucht er etwas aus einem anderen Crate, trägt er dort eine Zeile ein und nimmt sich den nächsten Eintrag.
+Worktrees, Prüf-Token, Cargo über `iso.sh`, Commit und Push: [`AGENTS.md`](AGENTS.md), „Prüfen“ und „Orchestrierung und Git“. Zusätzlich:
+
+1. Ein Agent bearbeitet in der Regel genau ein Crate und ändert nur dessen Verzeichnis. Braucht er etwas aus einem anderen Crate, trägt er dort eine Zeile ein und nimmt sich den nächsten Eintrag.
 2. Die Verträge unten legen Schnittstellen vorab fest. Wer davon abweichen muss, ändert zuerst den Vertrag hier.
 3. Öffentliche Schnittstellen in drei Schritten ändern: Neues ergänzen, Aufrufer umstellen, Altes entfernen. `main` übersetzt nach jedem Commit.
 4. Wurzeldateien (`Cargo.toml`, `capabilities.toml`, `clippy.toml`, `docs/`, diese Datei) nur kurz anfassen und sofort committen.
-5. Cargo nur über `tools/cc/iso.sh`: Das Werkzeug lässt je nach freiem Speicher bis zu drei Läufe zugleich zu, weitere warten. Wartet ein Lauf lange, ist das kein Hänger.
-6. Committen mit `git commit -m … -- <eigene Pfade>`, neue Dateien vorher mit `git add <Pfad>`. Nie `git add -A` oder `-u`, kein Stash, kein Pull oder Rebase im Hauptarbeitsbaum, solange dort fremde Änderungen liegen. Push ist nach erledigten Aufgaben erlaubt (`D-228`, Nachtrag); Implementierungsagenten pushen nicht, das tut der Orchestrator. Der Bericht nennt den Commit-Hash.
 
 ## Wellen-Protokoll (Produktionsreife 1.0)
 

@@ -3713,13 +3713,13 @@ def expand_plan(ctx: Ctx, groups: set, apply: bool = True) -> list:
     S.append(Step("check", "check_tooling", py=step_check_tooling, dep="cargo_fetch", cargo=False, timeout=7200))
     S.append(Step("check", "deny", ["cargo", "deny", "check"], timeout=1800, dep="check_tooling"))
     S.append(Step("check", "audit", ["cargo", "audit"], timeout=1800, dep="check_tooling"))
-    # CLAUDE.md-Gates, die vorher fehlten: Zero-Panic (SPEC R-1, -F verbietet #[allow]), Arch-Gate, Abnahme.
+    # Pflicht-Gates (ci.yml), die vorher fehlten: Zero-Panic (SPEC R-1, -F verbietet #[allow]), Arch-Gate, Abnahme.
     S.append(Step("check", "zero_panic_clippy", py=step_zero_panic_per_crate,
                   timeout=5400, dep="cargo_fetch",
                   note="Zero-Panic-Gate Produktionscode je Crate (SPEC R-1, D-85)"))
     S.append(Step("check", "arch_gate", ["cargo", "test", "-p", "contextra-arch-tests", "--locked"],
                   post=post_min_tests, timeout=3600, dep="cargo_fetch", note="Ring-, Unsafe- und Kanten-Gate (tests/arch)"))
-    # Repo-Gates (Python/Shell), jeweils Selbsttest zuerst; Reihenfolge wie in CLAUDE.md.
+    # Repo-Gates (Python/Shell), jeweils Selbsttest zuerst; Reihenfolge wie in ci.yml.
     repo_gates = [
         ("erasure_gates", "python3 tools/checks/erasure_gates.py --self-test && python3 tools/checks/erasure_gates.py"),
         ("no_global_faults", "python3 tools/checks/check_no_global_faults.py --self-test && python3 tools/checks/check_no_global_faults.py"),
@@ -3732,7 +3732,7 @@ def expand_plan(ctx: Ctx, groups: set, apply: bool = True) -> list:
     ]
     for gname, gcmd in repo_gates:
         S.append(Step("check", f"gate_{gname}", ["bash", "-c", gcmd], cargo=False, timeout=1800,
-                      note="Repo-Gate aus CLAUDE.md"))
+                      note="Repo-Gate aus ci.yml"))
     if "contextra-store" in crates:
         S.append(Step("check", "store_fault_injection",
                       ["cargo", "test", "-p", "contextra-store", "--features", "fault-injection", "--test", "fault",
@@ -3897,7 +3897,7 @@ def expand_plan(ctx: Ctx, groups: set, apply: bool = True) -> list:
             S.append(Step("deep", f"fuzz__{short(c)}__{tgt}",
                           ["cargo", f"+{ctx.nightly}", "fuzz", "run", tgt, "--", f"-max_total_time={secs}"] + fuzz_extra,
                           cwd=ctx.pkgs[c]["dir"], timeout=secs + 1800, post=post_fuzz, dep="fuzz_tooling", crate=short(c)))
-    # CI-Loom-Läufe exakt wie in CLAUDE.md (eigene cfg-Namen; --cfg loom allein kippt tokio, E0432).
+    # CI-Loom-Läufe exakt wie in tools/cc/gate.sh (eigene cfg-Namen; --cfg loom allein kippt tokio, E0432).
     # Loom: nur echte Produkt-Loom-Ziele (Attrappe loom_erasure entfernt, B-902)
     if "contextra-store" in crates:
         S.append(Step("deep", "loom_gate", ["bash", "-c", 'RUSTFLAGS="--cfg contextra_loom" cargo test -p contextra-store '

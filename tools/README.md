@@ -199,7 +199,7 @@ Die Skripte in `tools/cc/` schreiben die volle Ausgabe nach `target/cc-logs/` un
 | `tools/cc/gate.sh lint` | Clippy Standard (`-D warnings`), Zero-Panic-Lauf und Clippy für Code hinter Features (`fault-injection`, `simd-avx512`, Ingest-Formate) |
 | `tools/cc/gate.sh test <filter>` | `cargo nextest run` (Fallback `cargo test`); `-p <crate>` ist durchreichbar |
 | `tools/cc/gate.sh arch` | Ring-, Unsafe- und Kanten-Gate (`contextra-arch-tests`) |
-| `tools/cc/gate.sh ci [loom] [e2e]` | Alle Pflicht-Gates aus `CLAUDE.md`; stoppt beim ersten `FAIL` |
+| `tools/cc/gate.sh ci [loom] [e2e]` | Die lokalen Gates (vollständige Liste: `.github/workflows/ci.yml`); stoppt beim ersten `FAIL` |
 | `tools/cc/lookup.sh <ID>` | Sucht `D-xx`, `E-xx`, `B-xx` … in SPEC, Entscheidungen und Backlog, Befundkennungen (`ST-xx`) ersatzweise im Code |
 | `tools/cc/spec.sh <Nr> [--head N]` | Gibt einen Abschnitt aus `docs/SPEC.md` aus, z. B. `5.2` |
 | `tools/backlog.py [crate] [--alle]` | Zeigt offene Arbeit aller Backlogs, nach Priorität und mit aufgelösten Abhängigkeiten (`D-194`) |

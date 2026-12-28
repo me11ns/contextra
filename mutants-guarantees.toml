@@ -7,7 +7,7 @@
 #     -f "crates/contextra-store/src/wal/**" \
 #     -f "crates/contextra-store/src/lsm/recovery.rs" \
 #     -f "crates/contextra-store/src/lsm/ops/write.rs" \
-#     -f "crates/contextra-store/src/wal/mfw5.rs" \
+#     -f "crates/contextra-store/src/wal/mfw5/**" \
 #     -o target/mutants-g1
 #
 # G2 (Loeschung/Krypto): Schluesselverwaltung (KeyManager, Unterschluessel je Datei)
@@ -26,8 +26,8 @@
 # jeder ueberlebende Mutant ist ein fehlender Test (docs/erasure/13 §10).
 # Ein Lauf je Crate, da die Dateien in drei Crates liegen:
 #   cargo mutants --config mutants-guarantees.toml -p contextra-store \
-#     -f "crates/contextra-store/src/erasure/gate.rs" \
-#     -f "crates/contextra-store/src/erasure/filter.rs" \
+#     -f "crates/contextra-store/src/gate.rs" \
+#     -f "crates/contextra-store/src/erase_filter.rs" \
 #     -f "crates/contextra-store/src/erasure/purge_lsm.rs" \
 #     -o target/mutants-g4-store
 #   cargo mutants --config mutants-guarantees.toml -p contextra-ports \

@@ -26,7 +26,7 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 - Jedes neue Gate einmal absichtlich rot prüfen (`R-12`).
 - `pub fn`-Gate (`B-952`, `src/public_api_ast.rs`, `tests/public_api_gate.rs`, nur `contextra-vector`): zählt erreichbare `pub fn` auf dem `syn`-Baum, Trait-Methoden und `cfg(test)` nicht; nicht Auflösbares ist ein Fehler. Stand 87 Standard, 8 Opt-in, ohne Spielraum; Anheben nur mit Nutzer außerhalb des Crates. Der Nightly-Job `nightly-public-api` in `ci.yml` ist angelegt (nie gelaufen, Ungeprüft).
 - `tests/text_kern.rs` (`B-405`): `contextra-text` bleibt ohne `async` und `tokio`.
-- `await_holding_lock`, `await_holding_refcell_ref` und `string_slice` stehen mit `-F` in `gate.sh lint`, `ci.yml` und `CLAUDE.md`. Hinter Features liegender Code (store `fault-injection`, simd `simd-avx512`) sieht diesen Lauf nicht.
+- `await_holding_lock`, `await_holding_refcell_ref` und `string_slice` stehen mit `-F` in `gate.sh lint` und `ci.yml`. Hinter Features liegender Code (store `fault-injection`, simd `simd-avx512`) sieht diesen Lauf nicht.
 
 ## Abgebrochene Prüfwelle 2026-12-26
 

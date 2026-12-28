@@ -2,13 +2,13 @@
 
 > **Status (2026-12-20):** Entwurf im Rahmen von `WP-G`. Verbindliche Freigabe externer Pull Requests und CLA-Automatisierung erfolgen erst nach Abschluss der rechtlichen Prüfung.
 
-Vielen Dank für dein Interesse an Contextra. Bitte beachte die folgenden Arbeitsregeln aus [`CLAUDE.md`](CLAUDE.md) und [`BACKLOG.md`](BACKLOG.md):
+Vielen Dank für dein Interesse an Contextra. Bitte beachte die folgenden Arbeitsregeln aus [`AGENTS.md`](AGENTS.md) und [`BACKLOG.md`](BACKLOG.md):
 
 ## 1. Lokaler Arbeitsablauf
 
 - **Toolchain:** Rust `1.89.0` (`rust-toolchain.toml`). Abhängigkeitsbefehle immer mit `--locked`.
 - **Speicher:** Cargo-Läufe auf dem Entwicklungsrechner einzeln über `tools/cc/iso.sh <befehl>` starten.
-- **Branches/Commits:** Im Haupt-Repository gelten die Regeln in `CLAUDE.md`; Änderungen sollen klein, fokussiert und mit den jeweiligen Tests versehen sein.
+- **Branches/Commits:** Im Haupt-Repository gelten die Regeln in `AGENTS.md`; Änderungen sollen klein, fokussiert und mit den jeweiligen Tests versehen sein.
 - **Code-Regeln (`docs/SPEC.md` §4):**
   - Kein `unwrap`, `expect`, `panic!`, `todo!`, `unreachable!` oder Indexierung per `[]` im Produktionscode (`-F` in Clippy verbietet auch `#[allow]`).
   - `unsafe` ausschließlich in `contextra-sys` und `contextra-simd`, jeder Block mit `// SAFETY:`.

@@ -8,7 +8,7 @@ Prüft ohne Netzwerk und ohne Abhängigkeiten außer der Standardbibliothek:
       einer Überschrift oder der ersten Tabellenspalte; bloße Erwähnung genügt nicht (`D-181`).
   K2  Jede in aktiven Dokumenten genannte Datei (.md/.py/.sh/.toml/.yml) existiert.
   K3  `docs/WORKSPACE_MAP.md` ist exakt synchron mit `cargo metadata` und `capabilities.toml`.
-  K4  Keine veralteten Namen (`AGENTS.md`, `TASKS.md`, `scripts/verify.sh`,
+  K4  Keine veralteten Namen (`TASKS.md`, `scripts/verify.sh`,
       `contextra-mvcc`, `docs/PRODUKTSPEZIFIKATION.md`) außerhalb von Veraltungshinweisen.
   K5  Keine unarchivierten `PLAN.md`-, `HANDOFF.md`-, `UEBERGABE.md`-Dateien außerhalb
       `docs/archiv/` und keine eingecheckten generierten Schnittstellen-/Coupling-Berichte
@@ -18,7 +18,7 @@ Prüft ohne Netzwerk und ohne Abhängigkeiten außer der Standardbibliothek:
   K7  Sprachgate `D-101`: keine unzulässigen Löschversprechen in aktiven Produkttexten.
   K8  `STORE_FORMAT` in aktiven Dokumenten stimmt mit dem Code überein.
   K9  Crate-README, Crate-API, `GLOSSAR.md`, `tools/README.md` und `.claude/**/*.md` verweisen nicht
-      auf abgeschaffte Steuerdateien (`PLAN.md`, `TASKS.md`, `AGENTS.md`, `STATUS.md`,
+      auf abgeschaffte Steuerdateien (`PLAN.md`, `TASKS.md`, `STATUS.md`,
       `docs/fehlerinventar.md`, `docs/spec/`). Ausgenommen sind als veraltet markierte Dateien.
   K10 Backlogs (`D-194`): jedes Crate hat eine `BACKLOG.md`, jede Kennung steht genau einmal und im
       Bereich ihres Crates, „Wartet auf“ bildet keinen Ring.
@@ -47,6 +47,7 @@ ACTIVE_DOCS = [
     "docs/ENTSCHEIDUNGEN.md",
     "docs/WORKSPACE_MAP.md",
     "BACKLOG.md",
+    "AGENTS.md",
     "CLAUDE.md",
     "README.md",
 ]
@@ -55,7 +56,6 @@ FREMD_IDS = {"E-1", "E-7", "E-9", "E-10"}
 FEHLT_OK = ("nicht vorhanden", "existiert nicht", "existieren nicht", "gelöscht", "entfernt")
 
 STALE = [
-    (re.compile(r"\bAGENTS\.md\b"), "AGENTS.md"),
     (re.compile(r"\bTASKS\.md\b"), "TASKS.md"),
     (re.compile(r"scripts/verify\.sh"), "scripts/verify.sh"),
     (re.compile(r"`contextra-mvcc`"), "contextra-mvcc"),
@@ -75,7 +75,7 @@ WORDING = [
 ]
 WORDING_OK = ("keine versprechen wie", "verboten", "nicht erfasst", "nicht zugesagt", "keine zusagen")
 
-RETIRED_RE = re.compile(r"\b(?:PLAN|TASKS|AGENTS|STATUS)\.md\b|fehlerinventar|docs/spec/|PRODUKTSPEZIFIKATION")
+RETIRED_RE = re.compile(r"\b(?:PLAN|TASKS|STATUS)\.md\b|fehlerinventar|docs/spec/|PRODUKTSPEZIFIKATION")
 RETIRED_GLOBS = (
     "crates/*/README.md", "crates/*/API.md", "GLOSSAR.md", "tools/README.md", ".claude/**/*.md",
 )
@@ -83,7 +83,7 @@ OUTDATED_MARK = "> **Veraltet (Stand "
 
 ID_RE = re.compile(r"`((?:D|E|W|PA)-\d+)`")
 FILE_RE = re.compile(r"`((?:docs|tools|tests|crates|benchmarks|\.github)/[^`\s*{}<>…]+?\.(?:md|py|sh|toml|yml))`")
-ROOT_FILE_RE = re.compile(r"`((?:CLAUDE|README|BACKLOG|GLOSSAR|capabilities|Cargo|deny|clippy|rust-toolchain)\.(?:md|toml))`")
+ROOT_FILE_RE = re.compile(r"`((?:AGENTS|CLAUDE|README|BACKLOG|GLOSSAR|capabilities|Cargo|deny|clippy|rust-toolchain)\.(?:md|toml))`")
 
 
 class Ctx:
@@ -381,7 +381,7 @@ def self_test() -> int:
                 "### D-02 Test\nNur erwähnt: `D-998`.\n", encoding="utf-8")),
             ("K2", lambda r: (r / "docs/SPEC.md").write_text("Siehe `docs/FEHLT.md`.\n", encoding="utf-8")),
             ("K3", lambda r: (r / "docs/WORKSPACE_MAP.md").unlink()),
-            ("K4", lambda r: (r / "CLAUDE.md").write_text("Nutze AGENTS.md.\n", encoding="utf-8")),
+            ("K4", lambda r: (r / "CLAUDE.md").write_text("Nutze TASKS.md.\n", encoding="utf-8")),
             ("K5", lambda r: (r / "PLAN.md").write_text("# Altplan\n", encoding="utf-8")),
             ("K6", lambda r: (r / "docs/SPEC.md").write_text("Details TBD.\n", encoding="utf-8")),
             ("K7", lambda r: (r / "README.md").write_text("Wird spurlos gelöscht.\n", encoding="utf-8")),

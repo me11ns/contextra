@@ -75,7 +75,7 @@ cargo test -p contextra-store --features fault-injection --test fault --locked
 | [`D-211`](docs/entscheidungen/D-211-single-truth-8r-architekturentscheid.md) | Finaler Speicherkern-Entscheid `O7 — Single-Truth-8R`, VoI-Stufenpfad & dreistufige Eskalation |
 | [`D-207`](docs/entscheidungen/D-207-store-kern.md) | Revidierte Abnahmeregeln (§1.5) und Zielentwurf des bedingten Fallbacks Format 9S |
 | [`docs/research/INDEX.md`](docs/research/INDEX.md) | Verzeichnis der Recherchen (informativ) |
-| [`CLAUDE.md`](CLAUDE.md) | Arbeits- und Code-Regeln für Entwicklung und LLM-Sessions |
+| [`AGENTS.md`](AGENTS.md) | Arbeits- und Code-Regeln für Entwicklung und LLM-Sessions |
 | [`tools/README.md`](tools/README.md) | Leitfaden für Benchmarks, Gates und Audit-Skripte |
 
 ---

@@ -161,10 +161,10 @@ class LeereErgebnisseTest(unittest.TestCase):
 
 
 class GateUndKonfigurationTest(unittest.TestCase):
-    def test_zero_panic_verbietet_dieselben_lints_wie_claude_md(self):
-        line = next(ln for ln in (_ROOT / "CLAUDE.md").read_text(encoding="utf-8").splitlines()
-                    if ln.startswith("cargo clippy --workspace --lib --bins"))
-        self.assertEqual(sorted(runner.ZERO_PANIC_LINTS), sorted(re.findall(r"-F (clippy::\w+)", line)))
+    def test_zero_panic_verbietet_dieselben_lints_wie_gate_sh(self):
+        gate = (_ROOT / "tools" / "cc" / "gate.sh").read_text(encoding="utf-8")
+        block = gate.split("run_step clippy-zero-panic", 1)[1].split("|| return", 1)[0]
+        self.assertEqual(sorted(runner.ZERO_PANIC_LINTS), sorted(re.findall(r"-F (clippy::\w+)", block)))
 
     def test_kaputte_oder_fehlende_budgetdatei_ist_kein_stiller_vorgabewert(self):
         with tempfile.TemporaryDirectory() as td:

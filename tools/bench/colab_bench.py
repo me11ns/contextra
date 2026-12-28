@@ -60,7 +60,7 @@ ZERO_PANIC = " ".join(f"-F clippy::{n}" for n in (
     "unwrap_used expect_used panic indexing_slicing todo unimplemented unreachable "
     "await_holding_lock await_holding_refcell_ref string_slice").split())
 
-# (Name, Shell-Befehl). Spiegelt die Gates aus CLAUDE.md und ergänzt Features, Zielplattformen und Compiler.
+# (Name, Shell-Befehl). Spiegelt die Pflicht-Gates (ci.yml) und ergänzt Features, Zielplattformen und Compiler.
 MATRIX = [
     ("einrichten", "apt-get update -qq && apt-get install -y -qq build-essential pkg-config gcc-aarch64-linux-gnu "
                    "g++-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user musl-tools strace >/dev/null "
