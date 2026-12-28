@@ -2,7 +2,10 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
-use contextra::{compliance, open, CollectionName, EraseStage, ErasureEvidence};
+use contextra::{
+    compliance, open, CollectionName, ContextraError, DocKey, DocumentWrite, EraseStage,
+    ErasureEvidence, ExpectedVersion, IngestChunk, ManifestSource, RecordFlags, SourceEraseOptions,
+};
 
 const COL: &str = "notizen";
 
@@ -132,5 +135,78 @@ async fn mehrfach_holds_bereinigen_erst_nach_letzter_freigabe() {
     );
     assert_eq!(purged.stage, Some(EraseStage::Purged));
 
+    db.close().await.unwrap();
+}
+
+/// `B-781`: Liegen unter einer Quelle ein lebendes und unter anderem Schlüssel ein
+/// ausgeblendetes Dokument, hält `set_hold` beide, und `purge` lässt das ausgeblendete stehen.
+/// Grün erst mit der Engine, die ausgeblendete Dokumente halten kann.
+#[tokio::test]
+async fn set_hold_erfasst_auch_das_ausgeblendete_geschwister() {
+    const QUELLE: &str = "mem://akte-geschwister";
+    let data = tempfile::tempdir().unwrap();
+    let db = open(data.path()).await.unwrap();
+    let col = db.create_collection(col_name(), 0, b"").await.unwrap();
+    let ausgeblendet = DocKey::try_new(QUELLE.as_bytes().to_vec()).unwrap();
+    let lebend = DocKey::try_new(b"zweit".to_vec()).unwrap();
+    for key in [&ausgeblendet, &lebend] {
+        col.upsert(DocumentWrite {
+            collection: col_name(),
+            doc_key: key.clone(),
+            chunks: vec![IngestChunk {
+                chunk_index: 0,
+                section_id: "s0".to_string(),
+                text: "Akteninhalt unter Aufbewahrungspflicht.".to_string(),
+                vector: None,
+                metadata: std::collections::BTreeMap::new(),
+                flags: RecordFlags::new(false, 0),
+            }],
+            source: ManifestSource {
+                uri: QUELLE.to_string(),
+                mime: "text/plain".to_string(),
+                pages: 1,
+            },
+            acl_labels: std::collections::BTreeSet::new(),
+            expected_version: ExpectedVersion::Any,
+            embedding_fingerprint: Vec::new(),
+            ingested_at_ms: 0,
+        })
+        .await
+        .unwrap();
+    }
+    let weich = SourceEraseOptions {
+        soft: true,
+        ..SourceEraseOptions::default()
+    };
+    db.erase_batch(&col_name(), vec![ausgeblendet.clone()], weich)
+        .await
+        .unwrap();
+
+    compliance(&db)
+        .set_hold(COL, QUELLE, "h1", "Pruefung")
+        .await
+        .unwrap();
+    for key in [&ausgeblendet, &lebend] {
+        let stand = col.hold_state(key).await.unwrap();
+        assert!(stand.holds.contains("h1"), "{key:?}: {stand:?}");
+    }
+
+    db.purge().await.unwrap();
+    let nach = col.erasure_evidence(&ausgeblendet).await.unwrap();
+    assert!(
+        matches!(
+            nach,
+            ErasureEvidence::Retired { .. } | ErasureEvidence::Restricted
+        ),
+        "{nach:?}"
+    );
+
+    let unbekannt = compliance(&db)
+        .set_hold(COL, "mem://gibt-es-nicht", "h1", "Pruefung")
+        .await;
+    assert!(
+        matches!(unbekannt, Err(ContextraError::NotFound(_))),
+        "{unbekannt:?}"
+    );
     db.close().await.unwrap();
 }
