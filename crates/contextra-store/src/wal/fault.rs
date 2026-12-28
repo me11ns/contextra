@@ -4,13 +4,15 @@
 //! rotierten Segmenten. Es gibt keinen prozessweiten Zustand. Regeln lösen **einmal** aus
 //! und werden spätestens beim Drop ihres [`FaultGuard`] entfernt.
 
+use std::future::Future;
 use std::io::ErrorKind;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use parking_lot::Mutex;
-use tokio::sync::Notify;
+use parking_lot::{Condvar, Mutex};
 
 /// Auswahl des Appends, auf den eine Regel wirkt.
 ///
@@ -43,10 +45,75 @@ pub enum Action {
 #[derive(Clone, Debug, Default)]
 pub struct Latch(Arc<LatchState>);
 
+/// Ein-Wartender-Signal ohne `tokio::sync::Notify`, nutzbar synchron und asynchron.
+#[derive(Debug, Default)]
+struct Signal {
+    state: Mutex<SignalState>,
+    cond: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct SignalState {
+    notified: bool,
+    waker: Option<Waker>,
+}
+
+impl Signal {
+    fn notify_one(&self) {
+        let waker = {
+            let mut state = self.state.lock();
+            state.notified = true;
+            state.waker.take()
+        };
+        // Condvar und Waker außerhalb des Locks wecken, um Lock-Zyklen zu vermeiden.
+        self.cond.notify_one();
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }
+
+    fn wait_sync(&self) {
+        let mut state = self.state.lock();
+        while !state.notified {
+            self.cond.wait(&mut state);
+        }
+        state.notified = false;
+    }
+
+    fn wait_async(&self) -> SignalFuture<'_> {
+        SignalFuture { signal: self }
+    }
+}
+
+struct SignalFuture<'a> {
+    signal: &'a Signal,
+}
+
+impl Future for SignalFuture<'_> {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let mut state = self.signal.state.lock();
+        if state.notified {
+            state.notified = false;
+            state.waker = None;
+            return Poll::Ready(());
+        }
+        let needs_store = state
+            .waker
+            .as_ref()
+            .is_none_or(|w| !w.will_wake(cx.waker()));
+        if needs_store {
+            state.waker = Some(cx.waker().clone());
+        }
+        Poll::Pending
+    }
+}
+
 #[derive(Debug, Default)]
 struct LatchState {
-    entered: Notify,
-    release: Notify,
+    entered: Signal,
+    release: Signal,
 }
 
 impl Latch {
@@ -54,9 +121,14 @@ impl Latch {
         Self::default()
     }
 
-    /// Wartet, bis ein Append den Haltepunkt erreicht hat. Nur ein Wartender.
+    /// Wartet synchron, bis ein Append den Haltepunkt erreicht hat. Nur ein Wartender.
+    pub fn entered_sync(&self) {
+        self.0.entered.wait_sync();
+    }
+
+    /// Wartet asynchron, bis ein Append den Haltepunkt erreicht hat. Nur ein Wartender.
     pub async fn entered(&self) {
-        self.0.entered.notified().await;
+        self.0.entered.wait_async().await;
     }
 
     /// Gibt den Haltepunkt frei, auch wenn er noch nicht erreicht wurde.
@@ -67,16 +139,24 @@ impl Latch {
     /// Gibt den Haltepunkt `delay` nach dessen Erreichen frei (im Hintergrund).
     pub fn release_after(&self, delay: Duration) {
         let latch = self.clone();
-        tokio::spawn(async move {
-            latch.entered().await;
-            tokio::time::sleep(delay).await;
-            latch.release();
-        });
+        let fallback = self.clone();
+        if std::thread::Builder::new()
+            .name("wal-fault-latch".to_owned())
+            .spawn(move || {
+                latch.entered_sync();
+                std::thread::sleep(delay);
+                latch.release();
+            })
+            .is_err()
+        {
+            // Fallback: Haltepunkt nicht dauerhaft blockiert lassen, falls kein Thread startet.
+            fallback.release();
+        }
     }
 
     async fn block(&self) {
         self.0.entered.notify_one();
-        self.0.release.notified().await;
+        self.0.release.wait_async().await;
     }
 }
 

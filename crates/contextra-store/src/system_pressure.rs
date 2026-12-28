@@ -87,6 +87,48 @@ pub fn evaluate_pressure_sample(sample: PressureSample) -> SystemPressure {
     }
 }
 
+/// Meldet `blocking_util` sowie ggf. einen Stufenwechsel an `metrics_sink` und per `tracing`.
+/// Rein synchron (`0 tokio`), gemeinsam genutzt vom Tokio- und `std::thread`-Sampler.
+fn record_pressure_transition(
+    previous_level: PressureLevel,
+    pressure: &SystemPressure,
+    metrics_sink: Option<&Arc<parking_lot::RwLock<Arc<dyn contextra_ports::MetricsSink>>>>,
+) -> PressureLevel {
+    if let Some(sink_lock) = metrics_sink {
+        let sink = sink_lock.read();
+        sink.record_gauge(
+            "lsm_blocking_pool_utilization",
+            pressure.blocking_util as f64,
+            &[],
+        );
+
+        if pressure.pressure_level != previous_level {
+            let (gauge_val, level_str) = match pressure.pressure_level {
+                PressureLevel::Normal => (0.0, "Normal"),
+                PressureLevel::Elevated => (1.0, "Elevated"),
+                PressureLevel::Critical => (2.0, "Critical"),
+            };
+
+            sink.record_gauge("lsm_backpressure_level", gauge_val, &[("level", level_str)]);
+        }
+    }
+
+    if pressure.pressure_level != previous_level {
+        tracing::info!(
+            previous_level = ?previous_level,
+            new_level = ?pressure.pressure_level,
+            wal_depth = pressure.wal_queue_depth,
+            scheduler_queue_depth = pressure.scheduler_queue_depth,
+            blocking_util = pressure.blocking_util,
+            embedding_queue = pressure.embedding_queue_depth,
+            "SystemPressure level transitioned"
+        );
+        pressure.pressure_level
+    } else {
+        previous_level
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SystemPressure {
     pub wal_queue_depth: usize,
@@ -148,6 +190,45 @@ impl SystemPressureMonitor {
             embedding_queue_depth: embedding_queue,
             max_embedding_permits: max_permits,
         })
+    }
+
+    /// Synchroner Sampler-Loop ohne `tokio`-Laufzeit (`0-tokio`-Zielpfad für `std::thread`).
+    ///
+    /// Nutzt dieselben reinen Funktionen ([`evaluate_pressure_sample`], [`compute_pressure_level`])
+    /// und Metrik-Übergänge wie [`Self::run_with_metrics_sink`]. Wacht bei `cancel.cancel()`
+    /// sofort auf. `scheduler_util_fn` und `blocking_util_fn` liefern die Auslastung (0.0–1.0)
+    /// aus dem jeweiligen Laufzeitkontext (im reinen Thread-Betrieb typischerweise `0.0`).
+    // Übergangspfad D-194: wird in M-4b/M-4c vom `MaintActor`-Thread aufgerufen.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub(crate) fn run_sync(
+        &self,
+        cancel: &crate::lifetime::SyncCancel,
+        wal_queue_depth_fn: impl Fn() -> usize,
+        scheduler_util_fn: impl Fn() -> f32,
+        blocking_util_fn: impl Fn() -> f32,
+        embedding_permits_fn: impl Fn() -> usize,
+        max_embedding_permits: usize,
+        metrics_sink: Option<&Arc<parking_lot::RwLock<Arc<dyn contextra_ports::MetricsSink>>>>,
+    ) {
+        let mut last_level = PressureLevel::Normal;
+
+        if let Some(sink_lock) = metrics_sink {
+            sink_lock
+                .read()
+                .record_gauge("lsm_backpressure_level", 0.0, &[("level", "Normal")]);
+        }
+
+        while !cancel.wait_timeout(self.sampling_interval) {
+            let pressure = evaluate_pressure_sample(PressureSample {
+                wal_queue_depth: wal_queue_depth_fn(),
+                scheduler_queue_depth: scheduler_util_fn(),
+                blocking_util: blocking_util_fn(),
+                embedding_queue_depth: embedding_permits_fn(),
+                max_embedding_permits,
+            });
+            last_level = record_pressure_transition(last_level, &pressure, metrics_sink);
+            self.pressure_tx.send_replace(pressure);
+        }
     }
 
     pub async fn run(
@@ -221,41 +302,8 @@ impl SystemPressureMonitor {
                         max_embedding_permits,
                     );
 
-                    if let Some(ref sink_lock) = metrics_sink {
-                        let sink = sink_lock.read();
-                        sink.record_gauge(
-                            "lsm_blocking_pool_utilization",
-                            pressure.blocking_util as f64,
-                            &[],
-                        );
-
-                        if pressure.pressure_level != last_level {
-                            let (gauge_val, level_str) = match pressure.pressure_level {
-                                PressureLevel::Normal => (0.0, "Normal"),
-                                PressureLevel::Elevated => (1.0, "Elevated"),
-                                PressureLevel::Critical => (2.0, "Critical"),
-                            };
-
-                            sink.record_gauge(
-                                "lsm_backpressure_level",
-                                gauge_val,
-                                &[("level", level_str)],
-                            );
-                        }
-                    }
-
-                    if pressure.pressure_level != last_level {
-                        tracing::info!(
-                            previous_level = ?last_level,
-                            new_level = ?pressure.pressure_level,
-                            wal_depth = pressure.wal_queue_depth,
-                            scheduler_queue_depth = pressure.scheduler_queue_depth,
-                            blocking_util = pressure.blocking_util,
-                            embedding_queue = pressure.embedding_queue_depth,
-                            "SystemPressure level transitioned"
-                        );
-                        last_level = pressure.pressure_level;
-                    }
+                    last_level =
+                        record_pressure_transition(last_level, &pressure, metrics_sink.as_ref());
 
                     self.pressure_tx.send_replace(pressure);
                 }
@@ -383,6 +431,45 @@ mod tests {
             max_embedding_permits: 0,
         });
         assert_eq!(idle.pressure_level, PressureLevel::Normal);
+    }
+
+    #[test]
+    fn test_run_sync_updates_and_cancels_without_tokio() {
+        let monitor = Arc::new(SystemPressureMonitor::new(Duration::from_millis(10)));
+        let rx = monitor.pressure_rx.clone();
+        let cancel = Arc::new(crate::lifetime::SyncCancel::new());
+        let wal_depth = Arc::new(AtomicUsize::new(WAL_QUEUE_CRITICAL_THRESHOLD + 50));
+
+        let m = Arc::clone(&monitor);
+        let c = Arc::clone(&cancel);
+        let w = Arc::clone(&wal_depth);
+        let handle = std::thread::spawn(move || {
+            m.run_sync(
+                &c,
+                move || w.load(Ordering::Relaxed),
+                || 0.0,
+                || 0.0,
+                || 10,
+                10,
+                None,
+            );
+        });
+
+        let mut observed_critical = false;
+        for _ in 0..50 {
+            if rx.borrow().pressure_level == PressureLevel::Critical {
+                observed_critical = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            observed_critical,
+            "run_sync muss Critical-Stufe ohne Tokio-Runtime melden"
+        );
+
+        cancel.cancel();
+        handle.join().expect("join");
     }
 
     #[tokio::test]

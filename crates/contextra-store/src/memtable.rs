@@ -17,7 +17,7 @@
 //! In-memory sorted MemTable for the LSM-Tree with MVCC support.
 //!
 //! Entries are sharded across `SHARD_COUNT` independent `BTreeMap` partitions,
-//! each protected by its own `parking_lot::RwLock`. This reduces write-lock
+//! each protected by its own `RankedRwLock<_, RANK_MEMTABLE_SHARDS>`. This reduces write-lock
 //! contention when multiple coroutines insert concurrently (e.g. the 8-way
 //! `buffer_unordered` ingestion pipeline).
 //!
@@ -36,10 +36,10 @@
 //! - **INVARIANT 4**: rollback(tx_id) removes ALL entries from that transaction atomically.
 //! - **INVARIANT 5**: Sequence numbers assigned to concurrent writes may arrive out of order at a key's version list. put() maintains version lists strictly sorted by raw sequence number (seq & !TOMBSTONE_BIT) in ascending order so that binary search and MVCC snapshot reads remain valid.
 
+use crate::locking::ranked_mutex::{LockScope, RankedRwLock, RANK_MEMTABLE_SHARDS};
 use crate::txn::buffer::STAGING_ENTRY_OVERHEAD_BYTES;
 use bytes::Bytes;
 use contextra_types::{TxId, TOMBSTONE_BIT};
-use parking_lot::RwLock;
 use std::collections::{btree_map, BTreeMap, BinaryHeap};
 use std::ops::Bound;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -124,7 +124,7 @@ impl Ord for ShardRun<'_> {
 /// A single shard of the MemTable, holding a subset of the key space.
 #[derive(Debug)]
 struct MemTableShard {
-    entries: RwLock<MemTableMap>,
+    entries: RankedRwLock<MemTableMap, RANK_MEMTABLE_SHARDS>,
 }
 
 #[derive(Debug)]
@@ -184,7 +184,7 @@ impl MemTable {
     pub fn new() -> Self {
         Self {
             shards: std::array::from_fn(|_| MemTableShard {
-                entries: RwLock::new(BTreeMap::new()),
+                entries: RankedRwLock::new(BTreeMap::new()),
             }),
             size: AtomicUsize::new(0),
             min_tx: AtomicU64::new(NO_TX_ID),
@@ -234,25 +234,36 @@ impl MemTable {
     /// atomic snapshot, but this method is only called on the flush guard
     /// path which is a rare, single-threaded check.
     pub fn is_empty(&self) -> bool {
-        self.shards.iter().all(|s| {
-            crate::locking::lock_order::ranked(
-                crate::locking::lock_order::RANK_MEMTABLE_SHARDS,
-                || s.entries.read(),
-            )
-            .is_empty()
-        })
+        match LockScope::with_root(|root| {
+            self.shards.iter().all(|s| s.entries.read(root).is_empty())
+        }) {
+            Ok(empty) => empty,
+            Err(err) => {
+                tracing::error!(
+                    error = %err,
+                    "INV-LOCK-1: MemTable::is_empty unter aktivem LockScope aufgerufen"
+                );
+                // Konservativ: bei Sperrkonflikt nicht fälschlich leer melden.
+                false
+            }
+        }
     }
 
     /// Returns entry count for each shard (used for testing shard distribution).
     #[doc(hidden)]
     pub fn shard_entry_counts(&self) -> [usize; SHARD_COUNT] {
-        std::array::from_fn(|i| {
-            crate::locking::lock_order::ranked(
-                crate::locking::lock_order::RANK_MEMTABLE_SHARDS,
-                || self.shard_at(i).entries.read(),
-            )
-            .len()
-        })
+        match LockScope::with_root(|root| {
+            std::array::from_fn(|i| self.shard_at(i).entries.read(root).len())
+        }) {
+            Ok(counts) => counts,
+            Err(err) => {
+                tracing::error!(
+                    error = %err,
+                    "INV-LOCK-1: MemTable::shard_entry_counts unter aktivem LockScope aufgerufen"
+                );
+                [0; SHARD_COUNT]
+            }
+        }
     }
 
     /// Panikfreier Shard-Zugriff. `shard_for` liefert stets `< SHARD_COUNT`;
@@ -296,37 +307,43 @@ impl MemTable {
     pub fn put(&self, key: Bytes, value: Bytes, seq_no: u64, tx_id: u64) {
         let additional_size = key.len() + value.len() + STAGING_ENTRY_OVERHEAD_BYTES;
         let shard_idx = Self::shard_for(&key);
-        let mut entries = crate::locking::lock_order::ranked(
-            crate::locking::lock_order::RANK_MEMTABLE_SHARDS,
-            || self.shard_at(shard_idx).entries.write(),
-        );
+        if let Err(err) = LockScope::with_root(|root| {
+            let mut entries = self.shard_at(shard_idx).entries.write(root);
 
-        let versions = entries.entry(key).or_insert_with(|| Vec::with_capacity(2));
-        let raw_seq = seq_no & !TOMBSTONE_BIT;
+            let versions = entries.entry(key).or_insert_with(|| Vec::with_capacity(2));
+            let raw_seq = seq_no & !TOMBSTONE_BIT;
 
-        if versions
-            .last()
-            .is_none_or(|(last_s, _, _)| (*last_s & !TOMBSTONE_BIT) <= raw_seq)
-        {
-            // Fast path: sequence numbers are monotonically non-decreasing
-            versions.push((seq_no, value, tx_id));
-        } else {
-            // Out-of-order insertion: find the correct sorted position for `raw_seq`
-            let idx = match versions.binary_search_by_key(&raw_seq, |(s, _, _)| *s & !TOMBSTONE_BIT)
+            if versions
+                .last()
+                .is_none_or(|(last_s, _, _)| (*last_s & !TOMBSTONE_BIT) <= raw_seq)
             {
-                Ok(i) => {
-                    let mut pos = i + 1;
-                    while versions
-                        .get(pos)
-                        .is_some_and(|(s, _, _)| (*s & !TOMBSTONE_BIT) == raw_seq)
-                    {
-                        pos += 1;
+                // Fast path: sequence numbers are monotonically non-decreasing
+                versions.push((seq_no, value, tx_id));
+            } else {
+                // Out-of-order insertion: find the correct sorted position for `raw_seq`
+                let idx = match versions
+                    .binary_search_by_key(&raw_seq, |(s, _, _)| *s & !TOMBSTONE_BIT)
+                {
+                    Ok(i) => {
+                        let mut pos = i + 1;
+                        while versions
+                            .get(pos)
+                            .is_some_and(|(s, _, _)| (*s & !TOMBSTONE_BIT) == raw_seq)
+                        {
+                            pos += 1;
+                        }
+                        pos
                     }
-                    pos
-                }
-                Err(i) => i,
-            };
-            versions.insert(idx, (seq_no, value, tx_id));
+                    Err(i) => i,
+                };
+                versions.insert(idx, (seq_no, value, tx_id));
+            }
+        }) {
+            tracing::error!(
+                error = %err,
+                "INV-LOCK-1: MemTable::put unter aktivem LockScope aufgerufen"
+            );
+            return;
         }
 
         // Note: Simple size tracking (sums all versions)
@@ -387,29 +404,35 @@ impl MemTable {
         let mut new_max_tx = 0u64;
         let mut has_entries = false;
 
-        for shard in &self.shards {
-            let mut entries = crate::locking::lock_order::ranked(
-                crate::locking::lock_order::RANK_MEMTABLE_SHARDS,
-                || shard.entries.write(),
-            );
-            entries.retain(|key, versions| {
-                versions.retain(|(seq, val, tx)| {
-                    let raw_seq = *seq & !TOMBSTONE_BIT;
-                    let tombstone = (*seq & TOMBSTONE_BIT) != 0;
-                    if drop(key.as_ref(), raw_seq, tombstone, *tx) {
-                        dropped_count = dropped_count.saturating_add(1);
-                        total_freed_size = total_freed_size
-                            .saturating_add(key.len() + val.len() + STAGING_ENTRY_OVERHEAD_BYTES);
-                        false
-                    } else {
-                        new_min_tx = new_min_tx.min(*tx);
-                        new_max_tx = new_max_tx.max(*tx);
-                        has_entries = true;
-                        true
-                    }
+        if let Err(err) = LockScope::with_root(|root| {
+            for shard in &self.shards {
+                let mut entries = shard.entries.write(root);
+                entries.retain(|key, versions| {
+                    versions.retain(|(seq, val, tx)| {
+                        let raw_seq = *seq & !TOMBSTONE_BIT;
+                        let tombstone = (*seq & TOMBSTONE_BIT) != 0;
+                        if drop(key.as_ref(), raw_seq, tombstone, *tx) {
+                            dropped_count = dropped_count.saturating_add(1);
+                            total_freed_size = total_freed_size.saturating_add(
+                                key.len() + val.len() + STAGING_ENTRY_OVERHEAD_BYTES,
+                            );
+                            false
+                        } else {
+                            new_min_tx = new_min_tx.min(*tx);
+                            new_max_tx = new_max_tx.max(*tx);
+                            has_entries = true;
+                            true
+                        }
+                    });
+                    !versions.is_empty()
                 });
-                !versions.is_empty()
-            });
+            }
+        }) {
+            tracing::error!(
+                error = %err,
+                "INV-LOCK-1: MemTable::retain_versions unter aktivem LockScope aufgerufen"
+            );
+            return (0, 0);
         }
 
         if total_freed_size > 0 {
@@ -443,29 +466,36 @@ impl MemTable {
     /// Retrieves the latest value and sequence number by key.
     pub fn get(&self, key: &[u8]) -> Option<(Bytes, u64)> {
         let shard_idx = Self::shard_for(key);
-        let entries = crate::locking::lock_order::ranked(
-            crate::locking::lock_order::RANK_MEMTABLE_SHARDS,
-            || self.shard_at(shard_idx).entries.read(),
-        );
-        entries
-            .get(key)
-            .and_then(|versions| versions.last().map(|(seq, val, _tx)| (val.clone(), *seq)))
+        match LockScope::with_root(|root| {
+            let entries = self.shard_at(shard_idx).entries.read(root);
+            entries
+                .get(key)
+                .and_then(|versions| versions.last().map(|(seq, val, _tx)| (val.clone(), *seq)))
+        }) {
+            Ok(val) => val,
+            Err(err) => {
+                tracing::error!(
+                    error = %err,
+                    "INV-LOCK-1: MemTable::get unter aktivem LockScope aufgerufen"
+                );
+                None
+            }
+        }
     }
 
     /// Retrieves a value, sequence number, and transaction ID by key at or below a specific sequence number
     /// and bounded by maximum transaction ID for Snapshot Isolation.
     pub fn get_at_seq(&self, key: &[u8], seq_no: u64, max_tx: u64) -> Option<(Bytes, u64, u64)> {
         let shard_idx = Self::shard_for(key);
-        let entries = crate::locking::lock_order::ranked(
-            crate::locking::lock_order::RANK_MEMTABLE_SHARDS,
-            || self.shard_at(shard_idx).entries.read(),
-        );
-        let versions = entries.get(key)?;
+        match LockScope::with_root(|root| {
+            let entries = self.shard_at(shard_idx).entries.read(root);
+            let versions = entries.get(key)?;
 
-        let target_raw_seq = seq_no & !TOMBSTONE_BIT;
+            let target_raw_seq = seq_no & !TOMBSTONE_BIT;
 
-        let idx =
-            match versions.binary_search_by_key(&target_raw_seq, |(s, _, _)| *s & !TOMBSTONE_BIT) {
+            let idx = match versions
+                .binary_search_by_key(&target_raw_seq, |(s, _, _)| *s & !TOMBSTONE_BIT)
+            {
                 Ok(i) => {
                     let mut last = i;
                     while versions
@@ -484,13 +514,23 @@ impl MemTable {
                 }
             };
 
-        // Linear search backwards for the latest version satisfying (tx <= max_tx || tx >= INTERNAL_BASE)
-        for (s, v, tx) in versions.iter().take(idx + 1).rev() {
-            if *tx <= max_tx || *tx >= TxId::INTERNAL_BASE {
-                return Some((v.clone(), *s, *tx));
+            // Linear search backwards for the latest version satisfying (tx <= max_tx || tx >= INTERNAL_BASE)
+            for (s, v, tx) in versions.iter().take(idx + 1).rev() {
+                if *tx <= max_tx || *tx >= TxId::INTERNAL_BASE {
+                    return Some((v.clone(), *s, *tx));
+                }
+            }
+            None
+        }) {
+            Ok(val) => val,
+            Err(err) => {
+                tracing::error!(
+                    error = %err,
+                    "INV-LOCK-1: MemTable::get_at_seq unter aktivem LockScope aufgerufen"
+                );
+                None
             }
         }
-        None
     }
 }
 
@@ -512,33 +552,37 @@ impl MemTable {
         if !is_valid_range_bounds(start, end) {
             return;
         }
-        let guards: [_; SHARD_COUNT] = std::array::from_fn(|i| {
-            crate::locking::lock_order::ranked(
-                crate::locking::lock_order::RANK_MEMTABLE_SHARDS,
-                || self.shard_at(i).entries.read(),
-            )
-        });
-        let mut heap = BinaryHeap::with_capacity(SHARD_COUNT);
-        for guard in &guards {
-            let mut rest = guard.range::<[u8], _>((start, end));
-            if let Some((key, versions)) = rest.next() {
-                heap.push(ShardRun {
-                    key,
-                    versions,
-                    rest,
-                });
+        let shard_locks: [&RankedRwLock<MemTableMap, RANK_MEMTABLE_SHARDS>; SHARD_COUNT] =
+            std::array::from_fn(|i| &self.shard_at(i).entries);
+        if let Err(err) = LockScope::with_root(|root| {
+            let guards = RankedRwLock::read_all(shard_locks, root);
+            let mut heap = BinaryHeap::with_capacity(SHARD_COUNT);
+            for guard in guards.guards() {
+                let mut rest = guard.range::<[u8], _>((start, end));
+                if let Some((key, versions)) = rest.next() {
+                    heap.push(ShardRun {
+                        key,
+                        versions,
+                        rest,
+                    });
+                }
             }
-        }
-        // Keys are disjoint across shards, so no de-duplication is needed.
-        while let Some(mut run) = heap.pop() {
-            if !visit(run.key, run.versions) {
-                return;
+            // Keys are disjoint across shards, so no de-duplication is needed.
+            while let Some(mut run) = heap.pop() {
+                if !visit(run.key, run.versions) {
+                    return;
+                }
+                if let Some((key, versions)) = run.rest.next() {
+                    run.key = key;
+                    run.versions = versions;
+                    heap.push(run);
+                }
             }
-            if let Some((key, versions)) = run.rest.next() {
-                run.key = key;
-                run.versions = versions;
-                heap.push(run);
-            }
+        }) {
+            tracing::error!(
+                error = %err,
+                "INV-LOCK-1: MemTable::merge_range unter aktivem LockScope aufgerufen"
+            );
         }
     }
 
@@ -589,17 +633,18 @@ impl MemTable {
     /// Iterates over only the latest version of each key in sorted key order.
     /// Returns (Key, Value, SeqNo, TxId).
     pub fn iter_latest(&self) -> Vec<(Bytes, Bytes, u64, u64)> {
-        let estimated_entries: usize = self
-            .shards
-            .iter()
-            .map(|s| {
-                crate::locking::lock_order::ranked(
-                    crate::locking::lock_order::RANK_MEMTABLE_SHARDS,
-                    || s.entries.read(),
-                )
-                .len()
-            })
-            .sum();
+        let estimated_entries: usize = match LockScope::with_root(|root| {
+            self.shards.iter().map(|s| s.entries.read(root).len()).sum()
+        }) {
+            Ok(n) => n,
+            Err(err) => {
+                tracing::error!(
+                    error = %err,
+                    "INV-LOCK-1: MemTable::iter_latest unter aktivem LockScope aufgerufen"
+                );
+                return Vec::new();
+            }
+        };
         self.collect_sorted(true, estimated_entries)
     }
 
@@ -653,19 +698,23 @@ impl MemTable {
         let max_tx_val = max_tx.inner();
         let max_seq = seq_no & !TOMBSTONE_BIT;
 
-        for shard in &self.shards {
-            let entries = crate::locking::lock_order::ranked(
-                crate::locking::lock_order::RANK_MEMTABLE_SHARDS,
-                || shard.entries.read(),
-            );
-            for (k, versions) in
-                entries.range::<[u8], _>((Bound::Included(prefix), Bound::Unbounded))
-            {
-                if !k.starts_with(prefix) {
-                    break;
+        if let Err(err) = LockScope::with_root(|root| {
+            for shard in &self.shards {
+                let entries = shard.entries.read(root);
+                for (k, versions) in
+                    entries.range::<[u8], _>((Bound::Included(prefix), Bound::Unbounded))
+                {
+                    if !k.starts_with(prefix) {
+                        break;
+                    }
+                    merge_visible_version(k, versions, max_seq, max_tx_val, &predicate, target);
                 }
-                merge_visible_version(k, versions, max_seq, max_tx_val, &predicate, target);
             }
+        }) {
+            tracing::error!(
+                error = %err,
+                "INV-LOCK-1: MemTable::scan_prefix_into_matching unter aktivem LockScope aufgerufen"
+            );
         }
     }
 
@@ -702,14 +751,18 @@ impl MemTable {
         let max_tx_val = max_tx.inner();
         let max_seq = seq_no & !TOMBSTONE_BIT;
 
-        for shard in &self.shards {
-            let entries = crate::locking::lock_order::ranked(
-                crate::locking::lock_order::RANK_MEMTABLE_SHARDS,
-                || shard.entries.read(),
-            );
-            for (k, versions) in entries.range::<[u8], _>((start, end)) {
-                merge_visible_version(k, versions, max_seq, max_tx_val, &predicate, target);
+        if let Err(err) = LockScope::with_root(|root| {
+            for shard in &self.shards {
+                let entries = shard.entries.read(root);
+                for (k, versions) in entries.range::<[u8], _>((start, end)) {
+                    merge_visible_version(k, versions, max_seq, max_tx_val, &predicate, target);
+                }
             }
+        }) {
+            tracing::error!(
+                error = %err,
+                "INV-LOCK-1: MemTable::scan_range_into_matching unter aktivem LockScope aufgerufen"
+            );
         }
     }
 }
