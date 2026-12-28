@@ -1,152 +1,156 @@
 #!/usr/bin/env python3
 """
-dead_code_pruner.py - Feingranulare Identifizierung ungenutzter interner Symbole und Code-Leichen.
+dead_code_pruner.py - Symbole in crates/*/src ohne produktiven Nutzer (`ctx.py toter-code`).
 
-Analysiert:
-- Interne / private Structs, Enums, Funktionen und Konstanten.
-- Symbole, die nur an ihrer Definitionsstelle vorkommen (Referenzzählung = 1).
-- Tote Modul-Dateien, die in keinem mod-Statement eingebunden sind.
-- Exportiert Ergebnisse in target/reports/diagnostics/.
+Nutzer zaehlen im ganzen Workspace (crates, benchmarks, tests, tools, examples, fuzz). Drei Gruppen:
+ohne Nutzer, nur von Tests/Benches genutzt, nur re-exportiert.
+
+Abgleich nur ueber Namen, ohne Typaufloesung: gleichnamige Symbole verdecken sich gegenseitig, die Liste
+ist also eher zu kurz als zu lang. Jeder Treffer ist ein Kandidat, kein Loeschbeweis (Makros, FFI,
+oeffentliche API fuer Fremdnutzer).
 """
 
-import os
-import sys
-import re
-import json
+from __future__ import annotations
+
 import argparse
+import json
+import re
+from collections import Counter
 from pathlib import Path
-from collections import defaultdict
 
-DECLARATION_PATTERNS = {
-    "fn": re.compile(r'^\s*(?:pub(?:\([^\)]+\))?\s+)?fn\s+([a-zA-Z0-9_]+)\b'),
-    "struct": re.compile(r'^\s*(?:pub(?:\([^\)]+\))?\s+)?struct\s+([a-zA-Z0-9_]+)\b'),
-    "enum": re.compile(r'^\s*(?:pub(?:\([^\)]+\))?\s+)?enum\s+([a-zA-Z0-9_]+)\b'),
-    "const": re.compile(r'^\s*(?:pub(?:\([^\)]+\))?\s+)?const\s+([a-zA-Z0-9_]+)\b'),
-}
+GRUPPEN = ("ohne_nutzer", "nur_tests", "nur_reexport")
+WURZELN = ("crates", "benchmarks", "tests", "tools")
+TESTORDNER = {"tests", "benches", "fuzz", "examples"}
 
-EXCLUDE_NAMES = {
-    "new", "default", "clone", "fmt", "drop", "from", "into", "try_from", "try_into",
-    "as_ref", "as_mut", "deref", "deref_mut", "poll", "main", "test", "init", "run"
-}
+# Kommentare und Literale in einem Durchgang, damit `b'"'` oder `//` in Strings nichts verschlucken.
+LITERAL = re.compile(r'//[^\n]*|/\*.*?\*/|\bb?r(#*)".*?"\1|b?"(?:\\.|[^"\\])*"|b?\'(?:\\.|[^\\\'\n])\'', re.S)
+# Namen, die nur in Strings stehen und trotzdem Aufrufe sind: serde-Attribute und `format!("{NAME}")`.
+ATTR_REF = re.compile(r'\b(?:default|with|serialize_with|deserialize_with|skip_serializing_if)\s*=\s*"([\w:]+)"')
+FORMAT_REF = re.compile(r"\{([A-Za-z_]\w*)[:}]")
+TEST_ATTR = re.compile(r"#\[(?:cfg\((?:all\()?test\b|(?:\w+::)?test\b|bench\b)[^\]]*\]|\bproptest!")
+DECL = re.compile(r"\b(?:fn|struct|enum|trait|type|static(?:\s+mut)?|const(?!\s+fn\b))\s+([A-Za-z_]\w*)")
+USE = re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))?\s+)?use\s[^;]*;", re.M)
+IMPL = re.compile(r"^[ \t]*(?:unsafe\s+)?impl\b[^{;]*", re.M)
+WORT = re.compile(r"\b[A-Za-z_]\w*")
 
-def analyze_crate_dead_code(crate_dir: Path):
-    crate_name = crate_dir.name
-    src_dir = crate_dir / "src"
-    if not src_dir.exists():
-        return None
 
-    file_contents = {}
-    declarations = []
+def block_end(code: str, start: int) -> int:
+    """Ende des Elements ab `start`: passende Klammer des ersten Blocks oder das erste `;` davor."""
+    depth, nested, inner = 0, False, 0
+    for i in range(start, len(code)):
+        c = code[i]
+        if c in "([":
+            inner += 1
+        elif c in ")]":
+            inner -= 1
+        elif c == "{":
+            depth, nested = depth + 1, True
+        elif c == "}":
+            depth -= 1
+            if nested and depth == 0:
+                return i + 1
+        elif c == ";" and not nested and inner == 0:
+            return i + 1
+    return len(code)
 
-    for rs_file in src_dir.rglob("*.rs"):
-        try:
-            content = rs_file.read_text(encoding="utf-8", errors="ignore")
-            file_contents[str(rs_file)] = content
-        except Exception:
-            continue
 
-        lines = content.splitlines()
-        for idx, line in enumerate(lines):
-            l_strip = line.strip()
-            if l_strip.startswith("//") or l_strip.startswith("/*"):
+def spans(code: str, pattern: re.Pattern) -> list:
+    return [(m.start(), block_end(code, m.end())) for m in pattern.finditer(code)]
+
+
+def inside(pos: int, ranges: list) -> bool:
+    return any(a <= pos < b for a, b in ranges)
+
+
+def analyze(root: Path) -> dict:
+    files, strings_refs = {}, Counter()
+    for top in WURZELN:
+        for path in sorted((root / top).rglob("*.rs")):
+            rel = path.relative_to(root)
+            if any(part.startswith("target") for part in rel.parts):
                 continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            strings_refs.update(n.split("::")[-1] for n in ATTR_REF.findall(text))
 
-            for kind, pat in DECLARATION_PATTERNS.items():
-                m = pat.search(l_strip)
-                if m:
-                    sym_name = m.group(1)
-                    if sym_name.startswith("_") or sym_name.startswith("test_") or sym_name in EXCLUDE_NAMES:
-                        continue
-                    if len(sym_name) < 3:
-                        continue
-                    declarations.append({
-                        "name": sym_name,
-                        "kind": kind,
-                        "file": str(rs_file),
-                        "line": idx + 1,
-                        "decl": l_strip[:100]
-                    })
+            def blank(m: re.Match) -> str:
+                if not m[0].startswith("/"):
+                    strings_refs.update(FORMAT_REF.findall(m[0]))
+                return re.sub(r"[^\n]", " ", m[0])
 
-    # Search symbol usage across all crate files
-    dead_candidates = []
-    for d in declarations:
-        sym = d["name"]
-        sym_pattern = re.compile(rf'\b{re.escape(sym)}\b')
-        occurrences = 0
-        for fpath, content in file_contents.items():
-            occurrences += len(sym_pattern.findall(content))
-            if occurrences > 1:
-                break
+            files[rel] = LITERAL.sub(blank, text)
 
-        # If occurred only once (the declaration itself)
-        if occurrences <= 1:
-            dead_candidates.append(d)
+    test_files = set()
+    for rel, code in files.items():
+        if TESTORDNER & set(rel.parts) or re.search(r"(^|_)tests?\.rs$", rel.name) or "#![cfg(test)]" in code:
+            test_files.add(rel)
+        # `#[cfg(test)] mod x;` macht die ganze Datei x zu Testcode.
+        for name in re.findall(r"#\[cfg\((?:all\()?test\b[^\]]*\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;", code):
+            base = rel.parent if rel.name in ("lib.rs", "main.rs", "mod.rs") else rel.parent / rel.stem
+            test_files.update(r for r in files if r == base / f"{name}.rs" or (base / name) in r.parents)
 
-    return {
-        "crate": crate_name,
-        "total_declarations": len(declarations),
-        "dead_code_candidates_count": len(dead_candidates),
-        "candidates": dead_candidates
-    }
+    uses = {"prod": Counter(), "test": Counter(), "reexport": Counter()}
+    decls = []
+    for rel, code in files.items():
+        tests = spans(code, TEST_ATTR)
+        imports = [m.span() for m in USE.finditer(code)]
+        headers = [m.span() for m in IMPL.finditer(code)]
+        trait_impls = [(m.start(), block_end(code, m.start())) for m in IMPL.finditer(code)
+                       if re.search(r"\bfor\b", m[0])]
+        own = {}
+        for m in DECL.finditer(code):
+            own[m.start(1)] = m[1]
+            crate = rel.parts[1] if rel.parts[0] == "crates" and len(rel.parts) > 3 and rel.parts[2] == "src" else None
+            attrs = code[max(code.rfind("}", 0, m.start()), code.rfind(";", 0, m.start())) + 1:m.start()]
+            if (crate and rel not in test_files and len(m[1]) > 2 and not m[1].startswith("_") and m[1] != "main"
+                    and "no_mangle" not in attrs and not inside(m.start(), tests)
+                    and not inside(m.start(), trait_impls)):
+                decls.append((crate, m[1], str(rel), code.count("\n", 0, m.start()) + 1))
+        for m in WORT.finditer(code):
+            pos = m.start()
+            if pos in own:
+                continue
+            # `impl Name` und `impl X for Name` sind keine Nutzung von Name.
+            if inside(pos, headers) and re.search(r"(?:\bimpl(?:<[^{]*?>)?|\bfor)\s+(?:\w+::)*$", code[max(0, pos - 120):pos]):
+                continue
+            kind = "test" if rel in test_files or inside(pos, tests) else "reexport" if inside(pos, imports) else "prod"
+            # Ein Import im Test oder ein privates `use` im Produktcode ist selbst noch kein Aufruf.
+            uses[kind][m[0]] += 1
+    uses["prod"].update(strings_refs)
 
-def main():
-    parser = argparse.ArgumentParser(description="Dead Code & Orphan Symbol Analyzer")
-    parser.add_argument("--workspace", default=".", help="Workspace root")
-    parser.add_argument("--crate", default=None, help="Specific crate")
-    parser.add_argument("--json", action="store_true", help="Output JSON directly to stdout")
-    parser.add_argument("--output-dir", default="target/reports/diagnostics", help="Output directory for reports")
-    args = parser.parse_args()
+    result: dict = {}
+    for crate, name, file, line in decls:
+        if uses["prod"][name]:
+            continue
+        group = "nur_tests" if uses["test"][name] else "nur_reexport" if uses["reexport"][name] else "ohne_nutzer"
+        result.setdefault(crate, {g: [] for g in GRUPPEN})[group].append({"name": name, "file": file, "line": line})
+    return result
 
-    workspace_root = Path(args.workspace).resolve()
-    crates_dir = workspace_root / "crates"
-    output_dir = workspace_root / args.output_dir
-    output_dir.mkdir(parents=True, exist_ok=True)
 
-    target_crates = []
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Symbole ohne produktiven Nutzer, je Crate in drei Gruppen")
+    ap.add_argument("--workspace", default=".", help="Workspace-Wurzel")
+    ap.add_argument("--crate", help="nur dieses Crate ausgeben (Nutzer zaehlen weiter im ganzen Workspace)")
+    ap.add_argument("--json", action="store_true", help="JSON auf stdout")
+    ap.add_argument("--output-dir", default="target/reports/diagnostics")
+    args = ap.parse_args()
+
+    root = Path(args.workspace).resolve()
+    result = analyze(root)
     if args.crate:
-        target_crates.append(crates_dir / args.crate)
-    else:
-        target_crates = sorted([p for p in crates_dir.iterdir() if p.is_dir() and (p / "Cargo.toml").exists()])
+        result = {k: v for k, v in result.items() if k == args.crate}
+    out = root / args.output_dir
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "dead_code_analysis.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    table = ["| Crate | ohne Nutzer | nur Tests/Benches | nur Re-Export |", "|---|---:|---:|---:|"]
+    details = []
+    for crate, groups in sorted(result.items()):
+        table.append(f"| `{crate}` | " + " | ".join(str(len(groups[g])) for g in GRUPPEN) + " |")
+        details += [f"\n## `{crate}`"] + [f"- {g}: `{c['name']}` ({c['file']}:{c['line']})"
+                                         for g in GRUPPEN for c in groups[g]]
+    (out / "DEAD_CODE_ANALYSIS.md").write_text("\n".join(["# Symbole ohne produktiven Nutzer", ""] + table + details) + "\n",
+                                               encoding="utf-8")
+    print(json.dumps(result, indent=2) if args.json else "\n".join(table + [f"\nListen: {out / 'DEAD_CODE_ANALYSIS.md'}"]))
 
-    results = []
-    for c in target_crates:
-        res = analyze_crate_dead_code(c)
-        if res:
-            results.append(res)
-
-    md_path = output_dir / "DEAD_CODE_ANALYSIS.md"
-    json_path = output_dir / "dead_code_analysis.json"
-
-    with open(json_path, "w", encoding="utf-8") as jf:
-        json.dump(results, jf, indent=2)
-
-    with open(md_path, "w", encoding="utf-8") as mf:
-        mf.write("# Dead Code & Orphan Symbols Analysis\n\n")
-        mf.write(f"> Generiert durch `tools/audit/dead_code_pruner.py`.\n")
-        mf.write(f"> Untersucht Symbole, die innerhalb ihres Crates nur exakt 1x (bei Deklaration) vorkommen.\n\n")
-
-        mf.write("## Crate Übersicht\n\n")
-        mf.write("| Crate | Untersuchte Symbole | Potenzielle Dead-Code Kandidaten |\n")
-        mf.write("|---|---|---|\n")
-        for r in results:
-            mf.write(f"| `{r['crate']}` | {r['total_declarations']} | **{r['dead_code_candidates_count']}** |\n")
-
-        mf.write("\n## Dead Code Kandidaten (Auszug)\n\n")
-        for r in results:
-            if r["dead_code_candidates_count"] > 0:
-                mf.write(f"### `{r['crate']}`\n\n")
-                for cand in r["candidates"][:20]:
-                    mf.write(f"- `{cand['file']}:{cand['line']}` [{cand['kind']} `{cand['name']}`]: `{cand['decl']}`\n")
-                if len(r["candidates"]) > 20:
-                    mf.write(f"- ... und {len(r['candidates']) - 20} weitere Kandidaten.\n")
-
-    if args.json:
-        print(json.dumps(results, indent=2))
-    else:
-        print(f"Dead Code Analysis abgeschlossen:")
-        print(f" - Geprüfte Crates: {len(results)}")
-        print(f" - Markdown: {md_path}")
-        print(f" - JSON: {json_path}")
 
 if __name__ == "__main__":
     main()
