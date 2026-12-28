@@ -909,6 +909,8 @@ pub fn check_d94_seq_rules(root: &Path, crates: &[Krate]) -> (Vec<String>, Vec<S
                 || rel.ends_with("/wal.rs")
                 || rel.ends_with("/manifest.rs")
                 // Dekodierer der Katalogzeilen in der SSTable (`B-585`, SPEC-IMPL-DR1 §2.3).
+                || rel == "crates/contextra-store/src/catalog/kv.rs"
+                || rel == "crates/contextra-store/src/catalog/key.rs"
                 || rel == "crates/contextra-store/src/lsm/catalog_kv.rs"
                 || rel == "crates/contextra-store/src/catalog_key.rs";
 
@@ -1157,7 +1159,7 @@ pub const SYNC_AUSNAHMEN: &[SyncAusnahme] = &[
         seit: "2026-12-09",
     },
     SyncAusnahme {
-        pfad: "crates/contextra-store/src/erasure/journal.rs",
+        pfad: "crates/contextra-store/src/erasure/journal/store.rs",
         max: 4,
         grund: "Store-Durable-Pfad außerhalb sys; Ablösung mit store V0/V3E (D-109)",
         seit: "2026-12-09",

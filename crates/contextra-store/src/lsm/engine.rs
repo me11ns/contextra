@@ -88,6 +88,7 @@ impl Drop for LsmStorage {
     }
 }
 
+// ─── 1. Öffnen & Metadaten ───
 impl LsmStorage {
     /// Opens or recovers an LSM storage instance with the given configuration.
     pub async fn open(config: LsmConfig) -> Result<Self> {
@@ -116,16 +117,50 @@ impl LsmStorage {
         Self::new_with_merge_operator(config, Some(merge_operator)).await
     }
 
-    /// Returns a watch receiver for monitoring system pressure levels.
-    pub fn pressure_receiver(
-        &self,
-    ) -> tokio::sync::watch::Receiver<crate::system_pressure::SystemPressure> {
-        self.pressure_rx.clone()
-    }
-
     /// Liefert den Öffnungs- und WAL-Recovery-Bericht (`D-81`, `D-96`).
     pub fn open_report(&self) -> &OpenReport {
         &self.open_report
+    }
+
+    /// Eindeutige 16-Byte-Kennung dieses Stores aus dem `MANIFEST`.
+    #[must_use]
+    pub fn store_id(&self) -> [u8; 16] {
+        self.manifest.state().store_id()
+    }
+
+    /// `true`, wenn der Store `G2` (`crypto_erased`) belegen kann: aktive Schlüsselregistratur
+    /// (`keys.hdr` v2) und ab Generation 1 versiegelt (`INCOMPAT_SEALED_SINCE_GENESIS`).
+    #[must_use]
+    pub fn supports_crypto_erased(&self) -> bool {
+        self.key_registry.is_some() && self.manifest.state().sealed_since_genesis()
+    }
+
+    /// `true`, wenn der Store Dokument-DEKs verwendet (`INCOMPAT_DOC_DEK`, `D-229`).
+    #[must_use]
+    pub fn uses_document_keys(&self) -> bool {
+        self.key_registry.is_some() && self.manifest.state().doc_dek()
+    }
+
+    /// `true`, wenn der Store ab Generation 1 strikt mit Dokument-DEKs versiegelt angelegt wurde
+    /// (`INCOMPAT_SEALED_SINCE_GENESIS`, `D-229`).
+    #[must_use]
+    pub fn is_sealed_since_genesis(&self) -> bool {
+        self.key_registry.is_some() && self.manifest.state().sealed_since_genesis()
+    }
+
+    /// `true`, wenn Schreibpfade Dokumente mit Dokument-DEKs versiegeln (`D-229`).
+    #[must_use]
+    pub fn seals_documents(&self) -> bool {
+        self.uses_document_keys()
+    }
+
+    /// Leitet den Installationsschlüssel deterministisch aus dem Store-Schlüssel ab (`#A3`),
+    /// ohne eine Klartextdatei anzulegen; `None` im unverschlüsselten Store.
+    pub fn derive_install_key(&self) -> Result<Option<contextra_crypto::InstallKey>> {
+        match self.flush_ctx.deps.key_manager.as_deref() {
+            Some(km) => Ok(Some(contextra_crypto::InstallKey::from_store_key(km)?)),
+            None => Ok(None),
+        }
     }
 
     /// Vektorsegmente bestehender Collections, deren Inhalt verloren ist (`F-01`).
@@ -142,6 +177,27 @@ impl LsmStorage {
         self.manifest.state().latest_artifacts().clone()
     }
 
+    /// `true`, wenn Text- oder Sichtbarkeitssegmente fehlen bzw. defekt waren und aus dem
+    /// KV-Bestand neu aufgebaut werden müssen (S-01 Fail-soft, `IndexCatchingUp`). Für
+    /// Vektoren siehe [`Self::lost_vector_segments`].
+    #[must_use]
+    pub fn derived_rebuild_needed(&self) -> bool {
+        self.health.is_derived_rebuild_needed()
+    }
+
+    /// Returns the data directory path.
+    pub fn data_path(&self) -> &std::path::Path {
+        &self.config.path
+    }
+
+    /// Returns the VFS used by the compaction engine.
+    pub fn vfs(&self) -> &std::sync::Arc<dyn contextra_ports::Vfs> {
+        &self.compaction_engine.vfs
+    }
+}
+
+// ─── 2. Schreibpfad ───
+impl LsmStorage {
     /// Übergibt einen slot-losen [`CommitRequest`] direkt an den WAL-Writer-Aktor (`SPEC §6.9`, `D-89`).
     pub async fn submit_commit(&self, req: CommitRequest) -> CommitOutcome {
         if let Err(err) = self.ensure_open() {
@@ -151,6 +207,11 @@ impl LsmStorage {
             return CommitOutcome::Rejected(err);
         }
         self.pipeline.submit(req).await
+    }
+
+    /// Requests an asynchronous background flush.
+    pub fn request_flush(&self) {
+        self.flush_notify.notify_one();
     }
 
     /// Quellendatensatz eines Dokuments: Zustand (`aktiv | retired | purged`), Version, Generation
@@ -197,36 +258,6 @@ impl LsmStorage {
         self.pipeline
             .mark_source_purged(tenant, col, doc_key.clone())
             .await
-    }
-
-    /// Watch-Empfänger auf publizierte [`CommitSeq`]s (`SPEC §6.9` Schritt 4).
-    pub fn watch_visible_seq(&self) -> watch::Receiver<CommitSeq> {
-        self.pipeline.watch_visible()
-    }
-
-    /// Übersetzt einen Unix-Millisekunden-Zeitstempel deterministisch in `CommitSeq` (`D-87`).
-    pub fn resolve_time_at(&self, unix_ms: u64) -> Option<CommitSeq> {
-        self.pipeline.resolve_time_at(unix_ms)
-    }
-
-    /// Atomarer Snapshot-Pin unter `active.lock()` (`I-4`, Loom **L1**).
-    pub fn pin_current(&self) -> SnapshotGuard {
-        self.pipeline.pin_current()
-    }
-
-    /// Prüft auf irreversibles WAL/Applier-Poison (`I-7`).
-    pub fn is_poisoned(&self) -> bool {
-        self.pipeline.is_poisoned()
-    }
-
-    /// Prüft auf `ReadOnlyDegraded` nach ENOSPC (`I-8`).
-    pub fn is_read_only_degraded(&self) -> bool {
-        self.pipeline.is_read_only_degraded()
-    }
-
-    /// Lock-freies BudgetLedger (`SPEC §9.1`, `D-90`).
-    pub fn budget_ledger(&self) -> &Arc<BudgetLedger> {
-        self.pipeline.budget()
     }
 
     /// Gewöhnliche Schreiber dürfen das Manifest eines gehaltenen oder gesperrten Dokuments
@@ -335,7 +366,80 @@ impl LsmStorage {
             DocHoldState::Live | DocHoldState::Gated { .. } | DocHoldState::Purged => false,
         }
     }
+}
 
+// ─── 3. Lesepfad & Snapshots ───
+impl LsmStorage {
+    /// Watch-Empfänger auf publizierte [`CommitSeq`]s (`SPEC §6.9` Schritt 4).
+    pub fn watch_visible_seq(&self) -> watch::Receiver<CommitSeq> {
+        self.pipeline.watch_visible()
+    }
+
+    /// Übersetzt einen Unix-Millisekunden-Zeitstempel deterministisch in `CommitSeq` (`D-87`).
+    pub fn resolve_time_at(&self, unix_ms: u64) -> Option<CommitSeq> {
+        self.pipeline.resolve_time_at(unix_ms)
+    }
+
+    /// Atomarer Snapshot-Pin unter `active.lock()` (`I-4`, Loom **L1**).
+    pub fn pin_current(&self) -> SnapshotGuard {
+        self.pipeline.pin_current()
+    }
+
+    /// Performs a read for `tx_id` at current visible snapshot.
+    pub async fn get_tracked(
+        &self,
+        tx_id: contextra_types::TxId,
+        key: &[u8],
+    ) -> Result<Option<Bytes>> {
+        read::get_tracked(self, tx_id, key).await
+    }
+
+    /// Performs a read at explicit `snapshot_seq`.
+    pub async fn get_at_seq_tracked(
+        &self,
+        tx_id: contextra_types::TxId,
+        key: &[u8],
+        snapshot_seq: u64,
+    ) -> Result<Option<Bytes>> {
+        read::get_at_seq_tracked(self, tx_id, key, snapshot_seq).await
+    }
+
+    /// Performs a prefix scan at current visible snapshot.
+    pub async fn scan_prefix_tracked(
+        &self,
+        tx_id: contextra_types::TxId,
+        prefix: &[u8],
+    ) -> Result<Vec<KvPair>> {
+        read::scan_prefix_tracked(self, tx_id, prefix).await
+    }
+
+    /// Scannt alle Paare eines Präfixes blockweise (max. 2.048 Paare je Aufruf) über einen
+    /// einzigen Lesestand, ohne alle Paare im Speicher zu sammeln (`B-43b`).
+    pub async fn scan_prefix_blocks<F>(&self, prefix: &[u8], on_block: F) -> Result<()>
+    where
+        F: FnMut(&[KvPair]) -> Result<()>,
+    {
+        read::scan_prefix_blocks(self, prefix, on_block).await
+    }
+
+    /// Zero-copy range scan returning `(Bytes, Bytes)` slices.
+    pub async fn scan_bytes(
+        &self,
+        start: std::ops::Bound<&[u8]>,
+        end: std::ops::Bound<&[u8]>,
+        limit: Option<usize>,
+    ) -> Result<Vec<(bytes::Bytes, bytes::Bytes)>> {
+        super::ops::read::scan_bytes(self, start, end, limit).await
+    }
+
+    /// Returns the highest CommitSeq applied to MemTable and published.
+    pub fn last_applied_seq(&self) -> u64 {
+        self.pipeline.visible_seq_u64()
+    }
+}
+
+// ─── 4. Löschkern, LegalHold & Quarantäne ───
+impl LsmStorage {
     /// Liefert den primären Erasure-Kernel dieses Stores.
     pub fn erasure_kernel(&self) -> Arc<dyn contextra_ports::ErasureKernel> {
         Arc::clone(&self.erasure) as Arc<dyn contextra_ports::ErasureKernel>
@@ -840,61 +944,91 @@ impl LsmStorage {
             .discard_quarantine()
             .map_err(|e| ContextraError::Storage(e.to_string().into()))
     }
+}
 
-    /// Signals background compaction to stop.
-    pub fn shutdown(&self) {
-        self.lifetime.cancel();
-    }
-
-    /// Waits for background tasks to finish.
-    pub async fn wait_shutdown(&self) {
-        self.lifetime.shutdown().await;
-    }
-
-    /// `true`, sobald `close()` begonnen hat.
-    pub fn is_closed(&self) -> bool {
-        self.closed.load(Ordering::SeqCst)
-    }
-
-    /// Eindeutige 16-Byte-Kennung dieses Stores aus dem `MANIFEST`.
-    #[must_use]
-    pub fn store_id(&self) -> [u8; 16] {
-        self.manifest.state().store_id()
-    }
-
-    /// `true`, wenn der Store `G2` (`crypto_erased`) belegen kann: aktive Schlüsselregistratur
-    /// (`keys.hdr` v2) und ab Generation 1 versiegelt (`INCOMPAT_SEALED_SINCE_GENESIS`).
-    #[must_use]
-    pub fn supports_crypto_erased(&self) -> bool {
-        self.key_registry.is_some() && self.manifest.state().sealed_since_genesis()
-    }
-
-    /// `true`, wenn der Store Dokument-DEKs verwendet (`INCOMPAT_DOC_DEK`, `D-229`).
-    #[must_use]
-    pub fn uses_document_keys(&self) -> bool {
-        self.key_registry.is_some() && self.manifest.state().doc_dek()
-    }
-
-    /// `true`, wenn der Store ab Generation 1 strikt mit Dokument-DEKs versiegelt angelegt wurde
-    /// (`INCOMPAT_SEALED_SINCE_GENESIS`, `D-229`).
-    #[must_use]
-    pub fn is_sealed_since_genesis(&self) -> bool {
-        self.key_registry.is_some() && self.manifest.state().sealed_since_genesis()
-    }
-
-    /// `true`, wenn Schreibpfade Dokumente mit Dokument-DEKs versiegeln (`D-229`).
-    #[must_use]
-    pub fn seals_documents(&self) -> bool {
-        self.uses_document_keys()
-    }
-
-    /// Leitet den Installationsschlüssel deterministisch aus dem Store-Schlüssel ab (`#A3`),
-    /// ohne eine Klartextdatei anzulegen; `None` im unverschlüsselten Store.
-    pub fn derive_install_key(&self) -> Result<Option<contextra_crypto::InstallKey>> {
-        match self.flush_ctx.deps.key_manager.as_deref() {
-            Some(km) => Ok(Some(contextra_crypto::InstallKey::from_store_key(km)?)),
-            None => Ok(None),
+// ─── 5. Zustand, Telemetrie & Lebenszyklus ───
+impl LsmStorage {
+    /// Returns the current storage health status.
+    pub fn health(&self) -> StorageHealth {
+        if self.pipeline.is_poisoned()
+            || self.health.is_journal_poisoned()
+            || self.manifest.poison_cause().is_some()
+            || self.replaced_sync_open_total() > 0
+        {
+            StorageHealth::JournalPoisoned
+        } else if self.pipeline.is_read_only_degraded() {
+            StorageHealth::DiskFull
+        } else if self.health.is_background_failing() {
+            StorageHealth::FlushFailing
+        } else {
+            StorageHealth::Healthy
         }
+    }
+
+    /// Prüft auf irreversibles WAL/Applier-Poison (`I-7`).
+    pub fn is_poisoned(&self) -> bool {
+        self.pipeline.is_poisoned()
+    }
+
+    /// Prüft auf `ReadOnlyDegraded` nach ENOSPC (`I-8`).
+    pub fn is_read_only_degraded(&self) -> bool {
+        self.pipeline.is_read_only_degraded()
+    }
+
+    /// Returns a watch receiver for monitoring system pressure levels.
+    pub fn pressure_receiver(
+        &self,
+    ) -> tokio::sync::watch::Receiver<crate::system_pressure::SystemPressure> {
+        self.pressure_rx.clone()
+    }
+
+    /// Lock-freies BudgetLedger (`SPEC §9.1`, `D-90`).
+    pub fn budget_ledger(&self) -> &Arc<BudgetLedger> {
+        self.pipeline.budget()
+    }
+
+    /// Liefert eine Momentaufnahme der prozessinternen Schreib- und Sync-Zähler (S-04, S-05).
+    #[must_use]
+    pub fn io_write_stats(&self) -> crate::io_seam::IoWriteStatsSnapshot {
+        self.flush_ctx.deps.io.write_stats().snapshot()
+    }
+
+    /// Anzahl der beobachteten `ReplacedSyncOpen`-Fehler (`rename` erfolgt, `sync_dir`
+    /// fehlgeschlagen; `B-55c`). Ein Wert `> 0` kippt [`Self::health`] auf
+    /// [`StorageHealth::JournalPoisoned`].
+    #[must_use]
+    pub fn replaced_sync_open_total(&self) -> u64 {
+        self.flush_ctx
+            .deps
+            .io
+            .write_stats()
+            .replaced_sync_open_total()
+    }
+
+    /// Returns the currently configured [`contextra_ports::MetricsSink`].
+    pub fn metrics_sink(&self) -> Arc<dyn contextra_ports::MetricsSink> {
+        self.metrics_sink.read().clone()
+    }
+
+    /// Sets the [`contextra_ports::MetricsSink`].
+    pub fn set_metrics_sink(&self, sink: Arc<dyn contextra_ports::MetricsSink>) {
+        *self.metrics_sink.write() = sink;
+    }
+
+    /// Returns the currently configured clock port.
+    pub fn clock(&self) -> Arc<dyn contextra_ports::Clock> {
+        self.clock.read().clone()
+    }
+
+    /// Sets the injected clock port.
+    pub fn set_clock(&self, clock: Arc<dyn contextra_ports::Clock>) {
+        *self.clock.write() = clock;
+    }
+
+    /// Configures the clock port fluently.
+    pub fn with_clock(self, clock: Arc<dyn contextra_ports::Clock>) -> Self {
+        self.set_clock(clock);
+        self
     }
 
     /// Fail-closed-Prüfung für Schreib-APIs.
@@ -911,14 +1045,19 @@ impl LsmStorage {
         Ok(())
     }
 
-    /// Zero-copy range scan returning `(Bytes, Bytes)` slices.
-    pub async fn scan_bytes(
-        &self,
-        start: std::ops::Bound<&[u8]>,
-        end: std::ops::Bound<&[u8]>,
-        limit: Option<usize>,
-    ) -> Result<Vec<(bytes::Bytes, bytes::Bytes)>> {
-        super::ops::read::scan_bytes(self, start, end, limit).await
+    /// Signals background compaction to stop.
+    pub fn shutdown(&self) {
+        self.lifetime.cancel();
+    }
+
+    /// Waits for background tasks to finish.
+    pub async fn wait_shutdown(&self) {
+        self.lifetime.shutdown().await;
+    }
+
+    /// `true`, sobald `close()` begonnen hat.
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     /// Gracefully closes the storage engine.
@@ -1009,7 +1148,10 @@ impl LsmStorage {
         })
         .await
     }
+}
 
+// ─── 6. Test- & Diagnose-Hooks ───
+impl LsmStorage {
     /// Fault-Regeln dieses Stores (an das MFW5-Writer-Handle gebunden).
     /// Hält `flush_mutex`, solange der Rückgabewert lebt: Kein Flush läuft, der Writer
     /// rotiert trotzdem. Nur für Tests, die die Syncs der Rotation einzeln prüfen.
@@ -1025,122 +1167,6 @@ impl LsmStorage {
     #[cfg(feature = "fault-injection")]
     pub fn faults(&self) -> &crate::wal::WalFaults {
         &self.pipeline.faults
-    }
-
-    /// Returns the currently configured [`contextra_ports::MetricsSink`].
-    pub fn metrics_sink(&self) -> Arc<dyn contextra_ports::MetricsSink> {
-        self.metrics_sink.read().clone()
-    }
-
-    /// Sets the [`contextra_ports::MetricsSink`].
-    pub fn set_metrics_sink(&self, sink: Arc<dyn contextra_ports::MetricsSink>) {
-        *self.metrics_sink.write() = sink;
-    }
-
-    /// Returns the currently configured clock port.
-    pub fn clock(&self) -> Arc<dyn contextra_ports::Clock> {
-        self.clock.read().clone()
-    }
-
-    /// Sets the injected clock port.
-    pub fn set_clock(&self, clock: Arc<dyn contextra_ports::Clock>) {
-        *self.clock.write() = clock;
-    }
-
-    /// Configures the clock port fluently.
-    pub fn with_clock(self, clock: Arc<dyn contextra_ports::Clock>) -> Self {
-        self.set_clock(clock);
-        self
-    }
-
-    /// Performs a read for `tx_id` at current visible snapshot.
-    pub async fn get_tracked(
-        &self,
-        tx_id: contextra_types::TxId,
-        key: &[u8],
-    ) -> Result<Option<Bytes>> {
-        read::get_tracked(self, tx_id, key).await
-    }
-
-    /// Performs a read at explicit `snapshot_seq`.
-    pub async fn get_at_seq_tracked(
-        &self,
-        tx_id: contextra_types::TxId,
-        key: &[u8],
-        snapshot_seq: u64,
-    ) -> Result<Option<Bytes>> {
-        read::get_at_seq_tracked(self, tx_id, key, snapshot_seq).await
-    }
-
-    /// Performs a prefix scan at current visible snapshot.
-    pub async fn scan_prefix_tracked(
-        &self,
-        tx_id: contextra_types::TxId,
-        prefix: &[u8],
-    ) -> Result<Vec<KvPair>> {
-        read::scan_prefix_tracked(self, tx_id, prefix).await
-    }
-
-    /// Scannt alle Paare eines Präfixes blockweise (max. 2.048 Paare je Aufruf) über einen
-    /// einzigen Lesestand, ohne alle Paare im Speicher zu sammeln (`B-43b`).
-    pub async fn scan_prefix_blocks<F>(&self, prefix: &[u8], on_block: F) -> Result<()>
-    where
-        F: FnMut(&[KvPair]) -> Result<()>,
-    {
-        read::scan_prefix_blocks(self, prefix, on_block).await
-    }
-
-    /// Returns the highest CommitSeq applied to MemTable and published.
-    pub fn last_applied_seq(&self) -> u64 {
-        self.pipeline.visible_seq_u64()
-    }
-
-    /// Returns the current storage health status.
-    pub fn health(&self) -> StorageHealth {
-        if self.pipeline.is_poisoned()
-            || self.health.is_journal_poisoned()
-            || self.manifest.poison_cause().is_some()
-            || self.replaced_sync_open_total() > 0
-        {
-            StorageHealth::JournalPoisoned
-        } else if self.pipeline.is_read_only_degraded() {
-            StorageHealth::DiskFull
-        } else if self.health.is_background_failing() {
-            StorageHealth::FlushFailing
-        } else {
-            StorageHealth::Healthy
-        }
-    }
-
-    /// Anzahl der beobachteten `ReplacedSyncOpen`-Fehler (`rename` erfolgt, `sync_dir`
-    /// fehlgeschlagen; `B-55c`). Ein Wert `> 0` kippt [`Self::health`] auf
-    /// [`StorageHealth::JournalPoisoned`].
-    #[must_use]
-    pub fn replaced_sync_open_total(&self) -> u64 {
-        self.flush_ctx
-            .deps
-            .io
-            .write_stats()
-            .replaced_sync_open_total()
-    }
-
-    /// `true`, wenn Text- oder Sichtbarkeitssegmente fehlen bzw. defekt waren und aus dem
-    /// KV-Bestand neu aufgebaut werden müssen (S-01 Fail-soft, `IndexCatchingUp`). Für
-    /// Vektoren siehe [`Self::lost_vector_segments`].
-    #[must_use]
-    pub fn derived_rebuild_needed(&self) -> bool {
-        self.health.is_derived_rebuild_needed()
-    }
-
-    /// Liefert eine Momentaufnahme der prozessinternen Schreib- und Sync-Zähler (S-04, S-05).
-    #[must_use]
-    pub fn io_write_stats(&self) -> crate::io_seam::IoWriteStatsSnapshot {
-        self.flush_ctx.deps.io.write_stats().snapshot()
-    }
-
-    /// Requests an asynchronous background flush.
-    pub fn request_flush(&self) {
-        self.flush_notify.notify_one();
     }
 
     #[doc(hidden)]
@@ -1187,15 +1213,5 @@ impl LsmStorage {
         self.compaction_engine
             .maybe_compact(&self.sstables, &self.config.path)
             .await
-    }
-
-    /// Returns the data directory path.
-    pub fn data_path(&self) -> &std::path::Path {
-        &self.config.path
-    }
-
-    /// Returns the VFS used by the compaction engine.
-    pub fn vfs(&self) -> &std::sync::Arc<dyn contextra_ports::Vfs> {
-        &self.compaction_engine.vfs
     }
 }

@@ -6,7 +6,7 @@ use super::config::CompactionConfig;
 use super::deadline::DeadlineClock;
 use super::merge_operator::MergeOperator;
 use super::selection::TombstoneAge;
-use crate::lsm::catalog_state::ActiveGenerations;
+use crate::catalog::state::ActiveGenerations;
 use crate::manifest::v3::DurableFileWitness;
 use crate::sstable::{BlockCache, SstableBuilder, SstableReader};
 use crate::txn::SnapshotRegistry;

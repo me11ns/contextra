@@ -407,7 +407,7 @@ impl StoreErasureKernel {
                 .map_err(|e| ErasureError::Io(e.to_string()))?;
             if matches!(
                 info,
-                Some(ref rec) if rec.state == crate::lsm::catalog_state::SourceState::Active
+                Some(ref rec) if rec.state == crate::catalog::state::SourceState::Active
             ) {
                 return Err(ErasureError::InvalidTarget(
                     "cannot erase manifest key of an active source",

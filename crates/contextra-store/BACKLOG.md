@@ -500,10 +500,11 @@ Nach `R1–R9` (`414c1b037`, `96ee88a61`) liegt `contextra-store/src` bei **41.4
 | `W0` | `W0-D` | `allow(unwrap/expect/panic)` in `txn/{pins,buffer}.rs` nur unter `cfg(test)`; `u64::MAX` in `memtable.rs`/`sstable/builder.rs` als benannte Konstanten | erledigt |
 | `W1` | `W1-A` | `config`, `health`, `locking` (`lock_order`/`ranked_mutex`) aus `lsm/` nach unten verschoben (`manifest/mod.rs:21` inkl.; Aufwärtskanten 9/109 → 7/43) | erledigt |
 | `W1` | `W1-B` | **`ReadView` (`parking_lot::RwLock<Arc<ReadView>>`)**: 0 `Vec`-Klone / 0 `tokio::RwLock`-Kette pro Point-Read (`INV-DELETE-2` live, alle 6 Mutationsstellen verdrahtet) | erledigt |
-| `W1` | `W1-C` | `catalog/` aus `catalog_key`, `lsm/catalog_kv`, `lsm/catalog_state` (Loom-fähig) | offen |
-| `W1` | `W1-D` | `LsmStorage` intern in `ReadSide`, `WriteSide`, `Maintenance` gliedern | offen |
+| `W1` | `W1-C` | `catalog/` aus `catalog_key`, `lsm/catalog_kv`, `lsm/catalog_state` (Loom-fähig; Aufwärtskanten 7/43 → 7/40) | erledigt |
+| `W1` | `W1-D` | `LsmStorage` (`lsm/engine.rs`) in 6 thematische `impl LsmStorage`-Blöcke gegliedert (Feld-Layout & Signaturen unverändert) | erledigt |
 | `W2` | `W2-A/B/C` | `CSG2` (`B-536`), `TxBuffer`/`StorageEngineHandle` (`B-153`), Legacy-SSTable `V0`–`V4` nach Formatentscheid | blockiert (`B-536`/`B-153`) |
-| `W3` | `W3-A/B/C` | `erasure/journal/` (Codec/Store), `erasure/` (Golden-Tabelle + Entscheidungskern), `compaction/fade.rs` (`B-535`) | offen (nach `AP5`/`AP8`) |
+| `W3` | `W3-A` | `erasure/journal/` (`mod`, `codec`, `store`, `tests`; `codec.rs` 0 Datei-I/O) | erledigt |
+| `W3` | `W3-B/C` | `erasure/` (Golden-Tabelle + Entscheidungskern), `compaction/fade.rs` (`B-535`) | offen |
 | `W4` | `W4-A/B` | Migration `lock_order.rs` (119 Refs) → Compile-Time-`RankedMutex` (`B-533`) | offen |
 | `W5` | `W5-A..E` | `0 tokio` in Ring 1 (`B-541`): synchrone `io_seam`/`sstable`, `CommitActor` (`std::thread`) + `CommitTicket`, `MaintActor` | offen |
 | `W6` | `W6-A..C` | 19 ungenutzte `pub mod` auf `pub(crate)`, Test-Helfer gaten, Endabnahme `B-539` | offen |
