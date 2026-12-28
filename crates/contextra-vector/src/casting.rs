@@ -36,18 +36,7 @@ pub(crate) fn to_u8(val: usize) -> Result<u8> {
 /// Converts `f32` to `usize` defensively with bounds validation.
 #[inline]
 pub(crate) fn f32_to_usize(val: f32) -> Result<usize> {
-    if !val.is_finite() || val < 0.0 || val >= (usize::MAX as f32) {
-        return Err(VectorError::InvalidInput(
-            "floating point value cannot be converted to unsigned index".into(),
-        ));
-    }
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "Bereich oben geprüft: endlich, >= 0 und < usize::MAX; kein try_from für f32→usize in std"
-    )]
-    let u = val as usize;
-    Ok(u)
+    f64_to_usize(f64::from(val))
 }
 
 /// Converts `f64` to `usize` defensively with bounds validation.

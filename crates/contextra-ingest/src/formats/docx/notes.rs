@@ -72,26 +72,6 @@ impl NoteText {
     }
 }
 
-/// Parst eine Footnotes- oder Endnotes-XML-Datei mit der Standard-Richtlinie.
-pub fn parse_footnotes_or_endnotes(
-    bytes: &[u8],
-    is_endnote: bool,
-    max_xml_depth: u32,
-    budget: &ResourceBudget,
-) -> Result<Vec<ExtractedNote>, IngestError> {
-    let (note_tag, kind) = note_tag(is_endnote);
-    let policy = ExtractPolicy::default();
-    collect(
-        bytes,
-        Some(note_tag),
-        kind,
-        max_xml_depth,
-        budget,
-        &policy,
-        &mut false,
-    )
-}
-
 pub(super) fn note_tag(is_endnote: bool) -> (&'static [u8], NoteKind) {
     if is_endnote {
         (b"endnote", NoteKind::Endnote)
@@ -165,25 +145,6 @@ fn push_note(notes: &mut Vec<ExtractedNote>, kind: NoteKind, text: &str) {
             text: text.to_string(),
         });
     }
-}
-
-/// Parst word/comments.xml wenn `policy.include_comments` true ist.
-pub fn parse_comments(
-    bytes: &[u8],
-    ctx: &ExtractContext<'_>,
-) -> Result<Vec<ExtractedNote>, IngestError> {
-    if !ctx.policy.include_comments {
-        return Ok(Vec::new());
-    }
-    collect(
-        bytes,
-        Some(b"comment"),
-        NoteKind::Comment,
-        ctx.limits.max_xml_depth,
-        ctx.budget,
-        ctx.policy,
-        &mut false,
-    )
 }
 
 /// Parst eine Header/Footer-XML-Datei wenn `policy.include_headers_footers` true ist.

@@ -85,7 +85,7 @@ impl HnswConfig {
 /// Builder for HnswConfig with resource limit enforcements to prevent OOM.
 #[cfg(test)]
 #[derive(Debug, Clone)]
-pub struct HnswConfigBuilder {
+pub(crate) struct HnswConfigBuilder {
     config: HnswConfig,
 }
 

@@ -59,7 +59,6 @@ tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-t
 
 # Data structures
 bytes = "1"
-ahash = { version = "0.8", features = ["serde"] }
 parking_lot = "0.12"
 # Stabiler Nicht-Krypto-Hash für Hot Paths (D-41).
 twox-hash = { version = "2", default-features = false, features = ["xxhash3_64", "xxhash3_128"] }
@@ -100,7 +99,6 @@ contextra-vector = { path = "crates/contextra-vector" }
 contextra-text = { path = "crates/contextra-text" }
 contextra-crypto = { path = "crates/contextra-crypto" }
 contextra-infer-http = { path = "crates/contextra-infer-http" }
-contextra-mcp   = { path = "crates/contextra-mcp" }
 contextra-testkit = { path = "crates/contextra-testkit" }
 contextra = { path = "crates/contextra" }
 contextra-types = { path = "crates/contextra-types" }

@@ -3,7 +3,7 @@
 //! ist der Lauf ebenfalls ungültig.
 
 /// Prüft den Inhalt von `/proc/loadavg`; `Err` enthält die Begründung.
-pub fn pruefe_last(loadavg: &str, kerne: usize) -> Result<(), String> {
+pub(crate) fn pruefe_last(loadavg: &str, kerne: usize) -> Result<(), String> {
     let erstes = loadavg.split_whitespace().next().unwrap_or("");
     let last: f64 = erstes
         .parse()

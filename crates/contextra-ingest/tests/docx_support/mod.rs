@@ -14,7 +14,7 @@ use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
 /// Erzeugt eine minimale DOCX-Datei als Byte-Vector.
-pub fn build_test_docx(
+pub(crate) fn build_test_docx(
     document_xml: &str,
     styles_xml: Option<&str>,
     numbering_xml: Option<&str>,

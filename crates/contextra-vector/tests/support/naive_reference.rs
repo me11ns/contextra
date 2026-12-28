@@ -19,7 +19,7 @@ use contextra_vector::types::{ChunkSlot, DistanceMetric};
     dead_code,
     reason = "jedes Testziel nutzt nur einen Teil der Konstruktoren"
 )]
-pub struct NaiveReferenceIndex {
+pub(crate) struct NaiveReferenceIndex {
     vectors: Vec<(ChunkSlot, Vec<f32>)>,
     metric: DistanceMetric,
 }
@@ -30,7 +30,7 @@ pub struct NaiveReferenceIndex {
 )]
 impl NaiveReferenceIndex {
     /// Creates a new empty `NaiveReferenceIndex` with the specified distance metric.
-    pub fn new(metric: DistanceMetric) -> Self {
+    pub(crate) fn new(metric: DistanceMetric) -> Self {
         Self {
             vectors: Vec::new(),
             metric,
@@ -38,7 +38,7 @@ impl NaiveReferenceIndex {
     }
 
     /// Creates a `NaiveReferenceIndex` pre-populated with vectors using Euclidean distance.
-    pub fn from_vectors(vectors: Vec<(ChunkSlot, Vec<f32>)>) -> Self {
+    pub(crate) fn from_vectors(vectors: Vec<(ChunkSlot, Vec<f32>)>) -> Self {
         Self {
             vectors,
             metric: DistanceMetric::Euclidean,
@@ -46,7 +46,7 @@ impl NaiveReferenceIndex {
     }
 
     /// Inserts a document vector into the index.
-    pub fn insert(&mut self, id: ChunkSlot, vector: Vec<f32>) {
+    pub(crate) fn insert(&mut self, id: ChunkSlot, vector: Vec<f32>) {
         self.vectors.push((id, vector));
     }
 }
