@@ -763,6 +763,9 @@ impl CollectionHandle {
             .into_iter()
             .filter(|k| seen.insert(k.clone()))
             .collect();
+        if level == AwaitLevel::Purged {
+            self.finish_other_jobs(&roots).await?;
+        }
         if options.derived == DerivedPolicy::Cascade {
             return self
                 .erase_with_derived(roots, level, options, control)

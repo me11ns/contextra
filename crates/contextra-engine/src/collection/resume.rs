@@ -19,10 +19,11 @@ use std::time::Duration;
 use bytes::Bytes;
 use contextra_ports::erasure::{ErasureError, JobView, KeyPattern};
 use contextra_ports::{CommitRequest, StagedOp, StorageEngine};
-use contextra_store::record::{decode_manifest_key, manifest_key};
+use contextra_store::record::{decode_manifest_key, manifest_key, record_prefix};
 use contextra_types::{
     encode_hex, CatalogColId, ContextraError, DocKey, EraseTarget as PortEraseTarget,
-    ErasureException, ErasureId, ErasurePolicy, ErasureReason, Result, TenantId, TxId,
+    ErasureException, ErasureId, ErasurePolicy, ErasureReason, GenerationId, Result, TenantId,
+    TxId,
 };
 
 use super::purge::{DocRecords, ErasureMarks, ScanCoverage, MAX_ERASE_BATCH_DOCS};
@@ -82,6 +83,46 @@ impl CollectionHandle {
             }
         }
         Ok((done, failed))
+    }
+
+    /// Beendet die offenen Aufträge dieser Collection, die nicht die `roots` selbst betreffen,
+    /// bevor nach deren Ableitungen gesucht wird: Ihre Datensätze sind gesperrt und damit für
+    /// die Suche unsichtbar, können eine Wurzel aber noch auf der Platte nennen (`D-219`).
+    pub(super) async fn finish_other_jobs(&self, roots: &[DocKey]) -> Result<()> {
+        let own: Vec<Bytes> = roots
+            .iter()
+            .flat_map(|doc| {
+                [
+                    manifest_key(self.tenant, self.col, doc),
+                    intent_key(self.tenant, self.col, doc),
+                ]
+            })
+            .collect();
+        let records: Vec<Vec<u8>> = (0..=self.current_gen().0)
+            .map(|gen| record_prefix(self.tenant, self.col, GenerationId(gen)))
+            .collect();
+        let here = |tenant: TenantId, col: CatalogColId| tenant == self.tenant && col == self.col;
+        let _run = self.erasure.run.lock().await;
+        let mut wanted = BTreeSet::new();
+        for job in self.storage.erasure_kernel().open_jobs() {
+            if own.iter().any(|key| job.scope.keys.contains(key)) {
+                continue;
+            }
+            let found = job.scope.keys.rules().iter().find(|(pattern, _)| {
+                let key = pattern.bytes();
+                decode_manifest_key(key).is_some_and(|(t, c, _)| here(t, c))
+                    || decode_intent_key(key).is_ok_and(|(t, c, _)| here(t, c))
+                    || records.iter().any(|prefix| key.starts_with(prefix))
+            });
+            if let Some((pattern, _)) = found {
+                wanted.insert(Bytes::copy_from_slice(pattern.bytes()));
+            }
+        }
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let (_, failed) = self.drive_open_jobs(Some(&wanted)).await?;
+        failed.into_iter().next().map_or(Ok(()), |(_, e)| Err(e))
     }
 
     /// Folgeschritte beendeter Aufträge: Quelle als bereinigt markieren und Löschbeleg

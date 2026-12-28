@@ -660,6 +660,42 @@ async fn beleg_behaelt_ausnahmen_und_ableitungen_nach_wiederaufnahme() {
     assert_eq!(receipt.derived_kept, Some(2));
 }
 
+/// `B-749b`: Solange die alte Fassung einer behaltenen Ableitung noch in einem offenen Auftrag
+/// liegt, nennt sie die Quelle; die darf deshalb nicht `Purged` melden.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn offene_alte_fassung_einer_ableitung_verhindert_purged_der_quelle() {
+    use contextra_ports::StorageEngine;
+
+    let (_dir, _engine, col, name) = open().await;
+    col.insert(write(&name, "quelle", 1)).await.unwrap();
+    let source = DocKey::try_new(b"quelle".to_vec()).unwrap();
+    let mut derived = write(&name, "auszug", 1);
+    let relations = crate::ChunkRelations::default().with_source(&source);
+    relations.attach(&mut derived.chunks[0]).unwrap();
+    col.insert(derived).await.unwrap();
+    col.storage.flush().await.unwrap();
+
+    let keep = crate::EraseOptions {
+        derived: crate::DerivedPolicy::Keep,
+        ..options()
+    };
+    let erase = || col.erase_batch_with_options(vec![source.clone()], AwaitLevel::Purged, &keep);
+    col.erasure.stalled.lock().0 = true;
+    let first = erase().await;
+    assert!(first.is_err(), "{first:?}");
+    // Die Sperre versteckt die alte Fassung vor der Suche nach Ableitungen.
+    let second = erase().await;
+    assert!(
+        second.is_err(),
+        "Purged trotz offener Ableitung: {second:?}"
+    );
+
+    col.erasure.stalled.lock().1 = None;
+    let third = erase().await.unwrap();
+    assert_eq!(third[0].outcome.as_ref().unwrap().stage, EraseStage::Purged);
+    assert!(col.storage.erasure_kernel().open_jobs().is_empty());
+}
+
 /// `B-733`: Die Vorschau schreibt nichts und nennt dieselben Ableitungen wie `Reject`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn vorschau_schreibt_nichts() {

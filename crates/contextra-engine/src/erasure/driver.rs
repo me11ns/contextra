@@ -80,6 +80,10 @@ pub(crate) struct ErasureDriver {
     /// Nur Tests: läuft nach dem ersten Teilauftrag, dessen Ergebnis dann verloren geht.
     #[cfg(test)]
     pub(crate) crash_after_part: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Nur Tests: hält den ersten Auftrag hinter dem Gate fest, wie ein I/O-Fehler vor dem
+    /// Löschlauf. `true` scharf, die Kennung dahinter bleibt angehalten.
+    #[cfg(test)]
+    pub(crate) stalled: Mutex<(bool, Option<contextra_types::ErasureId>)>,
     /// Dokumente, deren Löschung diese Instanz angenommen hat und deren Scanbefund noch
     /// fehlen kann. Nur ihr Aufrufer hält die Marken im Speicher; für jeden anderen offenen
     /// Beleg kommt nie mehr ein Scan (`D-226`).

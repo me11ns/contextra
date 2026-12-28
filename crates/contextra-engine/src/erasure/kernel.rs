@@ -316,6 +316,16 @@ pub(crate) async fn drive_job(
                 kernel.publish_gate(id).await.map_err(open_job_error)?;
             }
             ErasureState::Gated | ErasureState::KeysDestroying => {
+                #[cfg(test)]
+                {
+                    let mut stalled = driver.stalled.lock();
+                    if std::mem::take(&mut stalled.0) {
+                        stalled.1 = Some(id);
+                    }
+                    if stalled.1 == Some(id) {
+                        return Err(unfinished("Test: angehalten".into()));
+                    }
+                }
                 kernel.destroy_keys(id).await.map_err(open_job_error)?;
                 purge_and_seal(storage, &kernel, id, driver).await?;
             }
