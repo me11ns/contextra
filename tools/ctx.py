@@ -35,7 +35,6 @@ AKTIONEN: dict[str, dict[str, tuple[str, str]]] = {
         "unsafe-spur": ("audit/unsafe_boundary_tracer.py", "unsafe-Verwendungen nachverfolgen"),
         "muster": ("audit/pattern_diagnostic.py", "problematische Codemuster"),
         "toter-code": ("audit/dead_code_pruner.py", "Kandidaten für toten Code"),
-        "toter-code-probe": ("audit/dead_code_microprobe.py", "einzelne Symbole auf Verwendung prüfen"),
         "ringe": ("audit/dependency_rings.py", "Abhängigkeiten gegen die Ringe"),
         "budget": ("audit/dependency_budget.py", "Abhängigkeitsbudget"),
     },
