@@ -210,3 +210,28 @@ Die Skripte laufen nicht in `.github/workflows/ci.yml`. Die CI ruft die Befehle 
 ## Messrechner einrichten
 
 `sudo tools/system/messrechner.sh install` schaltet Turbo dauerhaft aus (Hitze, Reproduzierbarkeit) und setzt die Speicher-Parameter für zram. `status` zeigt den Ist-Zustand, `remove` macht es rückgängig.
+
+## Blockgerät-Prüfstand (`tools/crash/`, `B-528`, `B-219`)
+
+**Stand: UNGEPRÜFT, noch kein Lauf mit root.** Geprüft sind nur Protokoll-Leser, Bewertung und die Sicherungen (`tools/tests/test_crash_pruefstand.py`, Systemwerkzeuge dort durch Shellfunktionen ersetzt) sowie `bash -n`; `shellcheck` fehlt auf dem Entwicklungsrechner. Ein Rauchlauf ohne root (Aufbau, ungestörte Löschung, Abschlussprüfung in einem gewöhnlichen Ordner) lief gegen das Release-Binary; `filefrag`-Ausgabe, `dmsetup table` und alle Gerätepfade kann erst der erste Lauf mit root bestätigen.
+
+Beobachtet dabei: Nach erfolgreichem `erase` eines per MCP angelegten Dokuments meldet `verify-erased mcp://<id>` Exit 3 (`unknown`, `unchecked_own_keys`), `contextra_erase_status` nach Schlüssel dagegen `purged`. Der Prüfstand nimmt deshalb den Beleg nach Schlüssel hinzu.
+
+Befehlsfolge, aus der Wurzel des Arbeitsbaums:
+
+```sh
+tools/cc/iso.sh cargo build --release --locked -p contextra-cli    # ohne root
+python3 -m unittest tools/tests/test_crash_pruefstand.py           # ohne root
+python3 tools/crash/lauf.py --liste                                # ohne root: 74 Fälle
+sudo python3 -I tools/crash/lauf.py --binary target/release/contextra --nur '^eio-schreiben-regulaer'   # root: Erstlauf
+sudo python3 -I tools/crash/lauf.py --binary target/release/contextra                                  # root: alles
+sudo bash tools/crash/geraet.sh ab "$PWD/target/crash/ctxcrash-<pid>"                                  # root: nur nach hartem Abbruch
+```
+
+Bei gesetztem `CARGO_TARGET_DIR` den Pfad des Binaries anpassen. **root** brauchen loop, `dmsetup`, `mkfs`, `mount`, `e2fsck`: Der Elternprozess von `lauf.py` bleibt root und führt nur `geraet.sh` mit festen Verben aus, das Kind gibt die Rechte ab (`SUDO_UID`) und startet Binary und Prüfungen. `geraet.sh` arbeitet nur auf Abbilddateien, die es selbst in `target/crash/ctxcrash-<pid>/` anlegt, nimmt kein Blockgerät entgegen und bricht ab, wenn loop-Zuordnung, dm-Name, Zustandsdatei oder Einhängepunkt nicht die eigenen sind. Nicht abgesichert ist gegen den Aufrufer selbst, der `sudo` hat und `target/` besitzt.
+
+Fertige Fälle (je Klartext und verschlüsselt): `eio` (dm-flakey `error_writes`, beim Schreiben und Löschen, ext4 mit und ohne Journal), `drop` (`drop_writes`), `dust` (Lesefehler auf SSTable-Blöcken), `enospc`, `logwrites` (Stand an FLUSH-/FUA-Grenzen, Stichprobe `--grenzen 150`, `0` = alle). Ergebnis: `target/reports/crash/crash-<zeit>.json`; Exit 0 alles bestanden, 1 Verletzung, 2 ungültige Fälle. `platte_gelogen` (Verlust bei `drop`) steht getrennt und ist kein Produktfehler.
+
+**`UNGUELTIG`** heißt: Der Fall beweist nichts und gilt nie als bestanden. Gründe: Fehler nicht nachweislich eingetreten (Hilfsprogramm ohne `EIO`/`ENOSPC`, verschluckte Probe noch da, kein abgeschnittener Stand), Löschung vor dem Fehlerzeitpunkt schon beendet, Selbstprobe blind (eingepflanzter Rest oder erfundene Quittung nicht gefunden) oder Prüfstand abgebrochen (`abbruch` im JSON). Eine gefundene Verletzung bleibt auch dann `VERLETZT`.
+
+Fehlt: Fehler beim `flush`/Compaction gezielt, `dm-flakey`-Fehler nur auf FLUSH, `corrupt_bio_byte`/Bitkipper, Sektor-Teilmengen und Umordnung innerhalb einer FLUSH-Epoche, xfs, Vektoren/Embedder, `drop-collection`, `erase-tenant`, Crypto-Shred-Stufe, MCP-`erase` unter Fehler, Schlüsselmedium auf zweitem Gerät, Suche im rohen Abbild (außerhalb der Garantie `SPEC §9.2` Nr. 7), LazyFS, echte Stromtrennung.
