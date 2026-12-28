@@ -655,22 +655,25 @@ async fn open_sstables(
     Ok((block_cache, sstables_vec, max_sst_seq))
 }
 
+struct OrphanStageCtx<'a> {
+    data_dir: &'a std::path::Path,
+    store_io: &'a crate::io_seam::StoreIo,
+    manifest: &'a crate::manifest::Manifest,
+    block_cache: &'a crate::sstable::BlockCache,
+    pending: &'a crate::erasure::pending::PendingDelete,
+    initial_state: &'a super::catalog_state::CatalogState,
+}
+
 /// Trägt Stage-SSTs ohne dauerhaften `CompactCutover` erst aus dem `MANIFEST` und dann von
 /// der Platte aus (`WPS-10`).
-#[allow(clippy::too_many_arguments)]
 async fn remove_orphan_stages(
-    data_dir: &std::path::Path,
-    store_io: &crate::io_seam::StoreIo,
-    manifest: &crate::manifest::Manifest,
-    block_cache: &crate::sstable::BlockCache,
-    pending: &crate::erasure::pending::PendingDelete,
+    ctx: OrphanStageCtx<'_>,
     sstables_vec: Vec<Arc<SstableReader>>,
-    initial_state: &super::catalog_state::CatalogState,
     open_report: &mut OpenReport,
 ) -> Result<Vec<Arc<SstableReader>>> {
     let (orphan_stages, live): (Vec<_>, Vec<_>) = sstables_vec
         .into_iter()
-        .partition(|sst| super::ops::cutover::is_orphan_stage(sst, initial_state));
+        .partition(|sst| super::ops::cutover::is_orphan_stage(sst, ctx.initial_state));
     if orphan_stages.is_empty() {
         return Ok(live);
     }
@@ -679,18 +682,18 @@ async fn remove_orphan_stages(
         .try_fold(ManifestEdit::default(), |edit, sst| {
             edit.remove_file(sst.file_path())
         })?;
-    manifest.publish(removals).await?;
+    ctx.manifest.publish(removals).await?;
     let mut removed_stage = false;
     for sst in orphan_stages {
         let path = sst.file_path().to_path_buf();
-        block_cache.evict_file(sst.file_id());
+        ctx.block_cache.evict_file(sst.file_id());
         drop(sst);
-        record_hardlink_if_any(store_io, pending, &path).await?;
-        match store_io.remove_file(&path).await {
+        record_hardlink_if_any(ctx.store_io, ctx.pending, &path).await?;
+        match ctx.store_io.remove_file(&path).await {
             Ok(()) => removed_stage = true,
             Err(e) => {
                 note_cleanup_failure(&mut open_report.cleanup_failed_total, &path, &e);
-                pending
+                ctx.pending
                     .remove_after_commit(&[path])
                     .await
                     .map_err(|e| ContextraError::Storage(format!("pending-delete: {e}").into()))?;
@@ -698,12 +701,449 @@ async fn remove_orphan_stages(
         }
     }
     if removed_stage {
-        if let Err(e) = store_io.sync_dir(data_dir).await {
+        if let Err(e) = ctx.store_io.sync_dir(ctx.data_dir).await {
             open_report.sync_dir_failed_total = open_report.sync_dir_failed_total.saturating_add(1);
-            tracing::warn!(dir = ?data_dir, error = %e, "B-55c: sync_dir nach orphan_stages-Cleanup fehlgeschlagen");
+            tracing::warn!(dir = ?ctx.data_dir, error = %e, "B-55c: sync_dir nach orphan_stages-Cleanup fehlgeschlagen");
         }
     }
     Ok(live)
+}
+
+struct WalReplayCtx<'a> {
+    config: &'a LsmConfig,
+    store_io: &'a crate::io_seam::StoreIo,
+    vfs: &'a Arc<dyn Vfs>,
+    key_manager: Option<&'a Arc<contextra_crypto::KeyManager>>,
+    manifest: &'a crate::manifest::Manifest,
+    block_cache: &'a Arc<crate::sstable::BlockCache>,
+    applier: &'a dyn CommitApplier,
+    gate: &'a crate::erasure::gate::StoreGate,
+    wal_segments: &'a [(u32, std::path::PathBuf)],
+    min_replay_seg_id: u32,
+    has_wal_checkpoint: bool,
+    manifest_applied_seq: CommitSeq,
+    confirmed_wal: WalPosition,
+    applier_from_seq: CommitSeq,
+    effective_tail_policy: crate::wal::mfw5::WalTailPolicy,
+    replay_flush_threshold: u64,
+    sealed_since_genesis: bool,
+    sst_hwm: CommitSeq,
+}
+
+struct WalReplayState<'a> {
+    initial_state: &'a mut super::catalog_state::CatalogState,
+    time_index: &'a mut TimeIndex,
+    replay_memtable: &'a mut MemTable,
+    sstables_vec: &'a mut Vec<Arc<SstableReader>>,
+    open_report: &'a mut OpenReport,
+    current_tag: [u8; 16],
+    next_expected_seq: CommitSeq,
+    highest_seq: CommitSeq,
+}
+
+struct WalReplayOutcome {
+    current_tag: [u8; 16],
+    highest_seq: CommitSeq,
+    last_seg_info: Option<(u32, std::path::PathBuf, u64, [u8; 16], bool)>,
+}
+
+/// Spielt alle noch nicht durch SSTables abgedeckten `MFW5`-Segmente streaming ein:
+/// `harden_last_segment`, `AP3-8`-Header-/Batch-Prüfungen, `CommitApplier`-Replay,
+/// `TimeIndex`, `replay_memtable` und inkrementelle Zwischen-Flushes (`T-APPLY-1`).
+async fn replay_wal_segments(
+    ctx: WalReplayCtx<'_>,
+    mut st: WalReplayState<'_>,
+) -> Result<WalReplayOutcome> {
+    let replay_quarantine_dir = ctx.config.path.join("wal.quarantine");
+    let gate_active = ctx.gate.is_active();
+    let mut last_seg_info: Option<(u32, std::path::PathBuf, u64, [u8; 16], bool)> = None;
+
+    let unstarted_last = match ctx.wal_segments.last() {
+        Some((id, path)) => unstarted_segment(ctx.store_io, path, *id)?,
+        None => None,
+    };
+    let unsealed_id = unsealed_segment(ctx.wal_segments, unstarted_last);
+    // `B-551`: Was das `MANIFEST` in einem Segment bezeugt, muss dort noch stehen.
+    let begun = ctx
+        .wal_segments
+        .iter()
+        .rev()
+        .skip(usize::from(unstarted_last.is_some()))
+        .any(|(id, _)| *id == ctx.confirmed_wal.seg_id);
+    if ctx.confirmed_wal.offset > 0 && !begun {
+        return Err(ContextraError::wal_corruption_at(
+            ctx.confirmed_wal.seg_id,
+            0,
+            "confirmed WAL segment is missing or empty",
+        ));
+    }
+    // Letztes Segment mit Frames; dahinter liegt höchstens ein unbeschriebenes.
+    let last_written_id = ctx
+        .wal_segments
+        .iter()
+        .rev()
+        .nth(usize::from(unstarted_last.is_some()))
+        .map(|(id, _)| *id);
+
+    for (seg_id, seg_path) in ctx.wal_segments {
+        if *seg_id < ctx.min_replay_seg_id {
+            continue;
+        }
+        // ST-25/B-08: Ein Absturz zwischen Anlegen des neuen Segments und dem ersten
+        // Schreiben hinterlässt ein letztes Segment ohne Header (leer oder nur Nullen),
+        // einer mitten im Header dessen Anfang (`D-183`).
+        // Daraus wurde nichts bestätigt: Datei dauerhaft entfernen, der Writer legt sie neu
+        // an. Nur am Ende; davor bleibt es Korruption. Reste ohne Header sind mehrdeutig und
+        // folgen der `WalTailPolicy` (`B-52`).
+        let is_last = ctx.wal_segments.last().map(|(id, _)| id) == Some(seg_id);
+        if let Some(kind) = unstarted_last.filter(|_| is_last) {
+            if kind != crate::wal::mfw5::UnstartedSegment::Blank {
+                // Verworfen, nicht still: B-52 zählt den Rest mit.
+                st.open_report.wal_torn_tail_total =
+                    st.open_report.wal_torn_tail_total.saturating_add(1);
+                tracing::warn!(
+                    pfad = ?seg_path,
+                    "WAL-Segment ohne gültigen Header verworfen ({kind:?})"
+                );
+            }
+            if let Some(loss) = discard_unstarted_segment(
+                ctx.store_io,
+                (*seg_id, seg_path),
+                kind,
+                ctx.effective_tail_policy,
+                &replay_quarantine_dir,
+            )? {
+                st.open_report.wal_tail_loss = Some(loss);
+            }
+            break;
+        }
+        let confirmed_here = ctx.confirmed_wal.seg_id == *seg_id;
+        let facts = SegmentFacts {
+            sealed: unsealed_id != Some(*seg_id) || *seg_id < ctx.confirmed_wal.seg_id,
+            confirmed_to: if confirmed_here {
+                ctx.confirmed_wal.offset
+            } else {
+                0
+            },
+            // Ohne Checkpoint ist nur der Anschluss an ein schon gelesenes Segment bekannt.
+            gapless: ctx.has_wal_checkpoint || last_seg_info.is_some(),
+        };
+        let open_reader = || {
+            Mfw5SegmentReader::open(
+                &ctx.config.env,
+                seg_path,
+                &replay_quarantine_dir,
+                ctx.key_manager,
+                ctx.effective_tail_policy,
+                ctx.config.durability_mode,
+                st.next_expected_seq,
+                st.current_tag,
+            )?
+            .with_facts(facts)
+        };
+        // `AP3-8`: Bei `INCOMPAT_SEALED_SINCE_GENESIS` muss jedes WAL-Segment den abgeleiteten
+        // WAL-Domänenschlüssel (`MFW5_FLAG_DERIVED_WAL_KEY`) tragen — vor `harden_last_segment`
+        // und vor jedem Replay-Frame prüfen.
+        if ctx.sealed_since_genesis {
+            let file = ctx
+                .store_io
+                .vfs()
+                .open(seg_path, &contextra_ports::VfsOpenOptions::read_only())?;
+            let mut head = [0u8; crate::wal::mfw5::MFW5_HEADER_LEN];
+            let mut filled = 0usize;
+            while let Some(rest) = head.get_mut(filled..).filter(|rest| !rest.is_empty()) {
+                let n = file
+                    .read_at(rest, filled as u64)
+                    .map_err(ContextraError::Io)?;
+                if n == 0 {
+                    break;
+                }
+                filled = filled.saturating_add(n);
+            }
+            if let Ok(hdr) =
+                crate::wal::mfw5::Mfw5Header::decode(head.get(..filled).unwrap_or_default())
+            {
+                if !hdr.uses_derived_wal_key() {
+                    return Err(contextra_crypto::CryptoError::IntegrityViolation.into());
+                }
+            }
+        }
+        if last_written_id == Some(*seg_id) {
+            harden_last_segment(open_reader, st.open_report).await?;
+        }
+        let mut reader = open_reader()?;
+
+        let replay_chunk_max_bytes = usize::try_from(ctx.replay_flush_threshold / 2)
+            .unwrap_or(usize::MAX)
+            .clamp(1, crate::wal::mfw5::REPLAY_BATCH_MAX_BYTES);
+        let mut replay_chunk = Vec::with_capacity(crate::wal::mfw5::REPLAY_BATCH_FRAMES);
+        while reader.next_batch_chunk_bounded(
+            crate::wal::mfw5::REPLAY_BATCH_FRAMES,
+            replay_chunk_max_bytes,
+            &mut replay_chunk,
+        )? > 0
+        {
+            // 1. Vorvalidierung & Katalogzustand in strenger `CommitSeq`-Reihenfolge.
+            for batch in &replay_chunk {
+                // D-92: Alt-Keys im Replay strikt verweigern.
+                let legacy = batch.ops.iter().any(|op| match op {
+                    WalOp::KvPut { key, .. } | WalOp::KvDelete { key } => {
+                        key.as_ref().starts_with(b"__tx_intent:")
+                    }
+                    _ => false,
+                });
+                if legacy {
+                    return Err(ContextraError::UnsupportedStoreVersion {
+                        found: "legacy __tx_intent key in WAL".into(),
+                    });
+                }
+                // `AP3-8`: Strict-Mode bei `INCOMPAT_SEALED_SINCE_GENESIS` — unversiegelte
+                // Records, Vektoren oder Manifeste im WAL sind Integritätsverletzungen.
+                if ctx.sealed_since_genesis {
+                    let unsealed = batch.ops.iter().any(|op| match op {
+                        WalOp::PutRecord { record_bytes, .. } => {
+                            record_bytes.first() != Some(&crate::record::SEALED_VALUE_VERSION)
+                        }
+                        WalOp::PutVector { .. } => true,
+                        WalOp::PutSealedVector { sealed_bytes, .. } => {
+                            sealed_bytes.first() != Some(&crate::record::SEALED_VALUE_VERSION)
+                        }
+                        WalOp::PutManifest { manifest_bytes, .. } => {
+                            manifest_bytes.first() != Some(&crate::record::SEALED_MANIFEST_VERSION)
+                        }
+                        _ => false,
+                    });
+                    if unsealed {
+                        return Err(contextra_crypto::CryptoError::IntegrityViolation.into());
+                    }
+                }
+                // SB-31: ablehnen statt später bei jedem Flush zu scheitern; nichts wird verworfen.
+                crate::limits::check_replayable(&batch.ops, batch.commit_seq.as_u64())?;
+                // Dieselbe Mutation wie im Aktor (ST-05): ein Frame, den der Aktor zugelassen
+                // hat, muss sich hier anwenden lassen; sonst ist das WAL nicht vertrauenswürdig.
+                if st
+                    .initial_state
+                    .apply_batch(batch.commit_seq, &batch.ops)
+                    .is_err()
+                {
+                    return Err(ContextraError::WalApplyFailed {
+                        seq: batch.commit_seq.as_u64(),
+                    });
+                }
+            }
+
+            // 2. Stapel-Replay auf dem `CommitApplier` (`B-547`): Frames `<= S` stecken schon
+            //    in den restaurierten Sichten (`WPS-03`). Die Anwendung bleibt strikt
+            //    sequenziell nach `CommitSeq`.
+            if let Some(first_idx) = replay_chunk
+                .iter()
+                .position(|b| b.commit_seq > ctx.applier_from_seq)
+            {
+                if let Some(applier_slice) = replay_chunk.get(first_idx..) {
+                    if let Err(violation) = ctx.applier.apply_batches_replay(applier_slice) {
+                        return Err(ContextraError::WalApplyFailed {
+                            seq: violation.seq.as_u64(),
+                        });
+                    }
+                }
+            }
+
+            // 3. `TimeIndex`, `replay_memtable` & inkrementeller Flush je Batch.
+            for batch in &replay_chunk {
+                if batch.commit_seq > ctx.manifest_applied_seq
+                    && st
+                        .time_index
+                        .entries()
+                        .last()
+                        .is_none_or(|&(_, last_ti_seq)| batch.commit_seq > last_ti_seq)
+                {
+                    st.time_index
+                        .record(batch.commit_unix_ms, batch.commit_seq)?;
+                }
+
+                // ST-01: Frames bis `sst_hwm` liegen schon in SSTables (z. B. aus einem
+                // früheren Replay-Flush). Sie laufen durch Applier und Zustandsaufbau, aber
+                // nicht erneut in die MemTable; sonst entstünden bei jedem Öffnen neue SSTs.
+                if batch.commit_seq <= ctx.sst_hwm {
+                    continue;
+                }
+
+                // Filter ggf. über aktives Erasure-Gate (`MayDrop`).
+                if gate_active {
+                    let seq_val = batch.commit_seq.as_u64();
+                    for (op, op_key) in crate::record::frame_keys(&batch.ops) {
+                        match op {
+                            WalOp::KvPut { key, value } => {
+                                if ctx
+                                    .gate
+                                    .discard_rule(key.as_ref(), contextra_types::Seq(seq_val))
+                                    != contextra_ports::gate::DiscardRule::MayDrop
+                                {
+                                    st.replay_memtable.put(
+                                        key.clone(),
+                                        value.clone(),
+                                        seq_val,
+                                        seq_val,
+                                    );
+                                }
+                            }
+                            WalOp::KvDelete { key } => {
+                                if ctx
+                                    .gate
+                                    .discard_rule(key.as_ref(), contextra_types::Seq(seq_val))
+                                    != contextra_ports::gate::DiscardRule::MayDrop
+                                {
+                                    st.replay_memtable.put(
+                                        key.clone(),
+                                        Bytes::new(),
+                                        seq_val | TOMBSTONE_BIT,
+                                        seq_val,
+                                    );
+                                }
+                            }
+                            _ => {
+                                if let Some(op_key) = op_key {
+                                    super::actor::apply_op_to_memtable(
+                                        st.replay_memtable,
+                                        op,
+                                        op_key,
+                                        seq_val,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    apply_batch_to_memtable(st.replay_memtable, batch);
+                }
+                if st.replay_memtable.size() > 0 {
+                    st.replay_memtable.mark_born(batch.commit_unix_ms);
+                }
+
+                // T-APPLY-1 (`D-90`): Inkrementeller SSTable-Flush bei Budgetüberschreitung während WAL-Replay.
+                if st.replay_memtable.size() as u64 >= ctx.replay_flush_threshold {
+                    // `B-588`: Das Segment ist hier schon dauerhaft. Ohne diese Grenze könnte
+                    // es vor den SSTables enden, ohne dass es auffällt.
+                    ctx.manifest.confirmed_wal().advance(WalPosition {
+                        seg_id: *seg_id,
+                        offset: reader.offset(),
+                    });
+                    let sst_path = ctx.manifest.allocate_sst().await?;
+                    let mut staleness =
+                        crate::compaction::deadline::Staleness::new(st.sstables_vec.clone());
+                    let mut builder = SstableBuilder::create_with_vfs(
+                        &sst_path,
+                        ctx.key_manager.cloned(),
+                        Arc::clone(ctx.vfs),
+                    )
+                    .await?
+                    .with_max_seq_override(batch.commit_seq.as_u64());
+                    let mut previous: Option<Bytes> = None;
+                    for (k, v, seq, tx) in st.replay_memtable.iter() {
+                        let versions = if previous.as_ref() == Some(&k) { 2 } else { 1 };
+                        staleness.observe(&k, versions, seq & TOMBSTONE_BIT != 0);
+                        previous = Some(k.clone());
+                        builder.add(&k, &v, seq, tx).await?;
+                    }
+                    let (_metadata, witness) = builder.finish_durable().inspect_err(|err| {
+                        if crate::io_seam::is_replaced_sync_open(err) {
+                            ctx.store_io.write_stats().record_replaced_sync_open();
+                        }
+                    })?;
+                    let reader = SstableReader::open_with_vfs(
+                        &sst_path,
+                        Arc::clone(ctx.block_cache),
+                        ctx.key_manager.cloned(),
+                        Arc::clone(ctx.vfs),
+                    )
+                    .await?;
+                    let stamp = staleness.stamp(
+                        st.replay_memtable.born_ms(),
+                        ctx.manifest.deadline_clock().now_unix_ms(),
+                    );
+                    reader.set_oldest_tombstone_ms(stamp);
+                    ctx.manifest
+                        .publish(ManifestEdit::default().add_sst(witness, stamp))
+                        .await?;
+                    st.sstables_vec.push(Arc::new(reader));
+                    *st.replay_memtable = MemTable::new();
+                }
+            }
+        }
+
+        let (hdr, seg_rep) = reader.finish();
+        if ctx.sealed_since_genesis && !hdr.uses_derived_wal_key() {
+            return Err(contextra_crypto::CryptoError::IntegrityViolation.into());
+        }
+        let legacy_encrypted = hdr.is_encrypted() && !hdr.uses_derived_wal_key();
+        st.open_report.frames_replayed = st
+            .open_report
+            .frames_replayed
+            .saturating_add(seg_rep.frames_replayed);
+        st.open_report.batches_replayed = st
+            .open_report
+            .batches_replayed
+            .saturating_add(seg_rep.batches_replayed());
+        st.current_tag = seg_rep.last_tag;
+        if let Some(last_s) = seg_rep.last_seq {
+            if last_s > st.highest_seq {
+                st.highest_seq = last_s;
+            }
+            st.next_expected_seq = last_s.next().unwrap_or(last_s);
+        }
+        last_seg_info = Some((
+            *seg_id,
+            seg_path.clone(),
+            seg_rep.valid_end_offset,
+            st.current_tag,
+            legacy_encrypted,
+        ));
+        note_wal_tail(st.open_report, seg_rep);
+    }
+
+    Ok(WalReplayOutcome {
+        current_tag: st.current_tag,
+        highest_seq: st.highest_seq,
+        last_seg_info,
+    })
+}
+
+struct BackgroundServicesCtx {
+    config: LsmConfig,
+    store_io: crate::io_seam::StoreIo,
+    vfs: Arc<dyn Vfs>,
+    merge_operator: Option<Arc<dyn MergeOperator>>,
+    applier: Arc<dyn CommitApplier>,
+    lifetime: super::lifetime::StoreLifetime,
+    health: Arc<super::health::HealthState>,
+    clock_arc: Arc<dyn contextra_ports::Clock>,
+    clock_lock: Arc<parking_lot::RwLock<Arc<dyn contextra_ports::Clock>>>,
+    metrics_sink_container: Arc<parking_lot::RwLock<Arc<dyn contextra_ports::MetricsSink>>>,
+    erasure: Arc<crate::erasure::StoreErasureKernel>,
+    erasure_boot_report: crate::erasure::BootReport,
+    manifest: crate::manifest::Manifest,
+    key_manager: Option<Arc<contextra_crypto::KeyManager>>,
+    key_registry: Option<super::keys::KeyRegistry>,
+    sealed_since_genesis: bool,
+    block_cache: Arc<crate::sstable::BlockCache>,
+    budget_ledger: Arc<BudgetLedger>,
+    resource_tracker: Arc<ResourceTracker>,
+    snapshot_registry: Arc<SnapshotRegistry>,
+    sstables: Arc<crate::lsm::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
+    pins: Arc<super::pins::DurablePins>,
+    replay_memtable: MemTable,
+    initial_state: super::catalog_state::CatalogState,
+    time_index: TimeIndex,
+    persisted_time_entries: usize,
+    segment_counter: Arc<AtomicU64>,
+    open_report: OpenReport,
+    lost_vector_segments: Vec<super::ops::segment_restore::LostVectorSegment>,
+    derived_rebuild_needed: bool,
+    min_replay_seg_id: u32,
+    wal_anchor_tag: [u8; 16],
+    current_tag: [u8; 16],
+    highest_seq: CommitSeq,
+    last_seg_info: Option<(u32, std::path::PathBuf, u64, [u8; 16], bool)>,
 }
 
 /// So lange wartet ein Commit auf freies Schreibbudget (SPEC §9.1).
@@ -916,10 +1356,10 @@ impl LsmStorage {
         let sync_dir_failed_total = cleanup_sync_dir_failed
             .saturating_add(pending.sync_failures().saturating_sub(sync_failures_before));
         let quarantine_files = count_quarantine_files(&store_io, &config.path)?;
-        let mut current_tag = wal_checkpoint.map_or([0u8; 16], |cp| cp.anchor_tag);
+        let current_tag = wal_checkpoint.map_or([0u8; 16], |cp| cp.anchor_tag);
         let sst_hwm = crate::manifest::wire_seq_to_commit(max_sst_seq);
-        let mut next_expected_seq = manifest_applied_seq.next().unwrap_or(manifest_applied_seq);
-        let mut highest_seq = manifest_applied_seq.max(sst_hwm);
+        let next_expected_seq = manifest_applied_seq.next().unwrap_or(manifest_applied_seq);
+        let highest_seq = manifest_applied_seq.max(sst_hwm);
 
         let mut open_report = OpenReport {
             orphan_derived_deleted,
@@ -933,11 +1373,7 @@ impl LsmStorage {
         let mut replay_memtable = MemTable::new();
         let segment_counter = Arc::new(AtomicU64::new(0));
         let snapshot_registry = Arc::new(SnapshotRegistry::with_clock(Arc::clone(&clock_arc)));
-        let replay_quarantine_dir = config.path.join("wal.quarantine");
-        let gate = erasure.gate_ref();
-        let gate_active = gate.is_active();
-
-        let mut last_seg_info: Option<(u32, std::path::PathBuf, u64, [u8; 16], bool)> = None;
+        let wal_anchor_tag = wal_checkpoint.map_or([0u8; 16], |cp| cp.anchor_tag);
 
         let effective_tail_policy =
             if matches!(recovery_policy, super::config::RecoveryPolicy::Fail) {
@@ -978,339 +1414,43 @@ impl LsmStorage {
         let lost_vector_segments = restore.lost_vectors;
         let applier_from_seq = restorable_views_seq.unwrap_or(CommitSeq::ZERO);
 
-        let unstarted_last = match wal_segments.last() {
-            Some((id, path)) => unstarted_segment(&store_io, path, *id)?,
-            None => None,
-        };
-        let unsealed_id = unsealed_segment(&wal_segments, unstarted_last);
-        // `B-551`: Was das `MANIFEST` in einem Segment bezeugt, muss dort noch stehen.
-        let begun = wal_segments
-            .iter()
-            .rev()
-            .skip(usize::from(unstarted_last.is_some()))
-            .any(|(id, _)| *id == confirmed_wal.seg_id);
-        if confirmed_wal.offset > 0 && !begun {
-            return Err(ContextraError::wal_corruption_at(
-                confirmed_wal.seg_id,
-                0,
-                "confirmed WAL segment is missing or empty",
-            ));
-        }
-        // Letztes Segment mit Frames; dahinter liegt höchstens ein unbeschriebenes.
-        let last_written_id = wal_segments
-            .iter()
-            .rev()
-            .nth(usize::from(unstarted_last.is_some()))
-            .map(|(id, _)| *id);
-
-        for (seg_id, seg_path) in &wal_segments {
-            if *seg_id < min_replay_seg_id {
-                continue;
-            }
-            // ST-25/B-08: Ein Absturz zwischen Anlegen des neuen Segments und dem ersten
-            // Schreiben hinterlässt ein letztes Segment ohne Header (leer oder nur Nullen),
-            // einer mitten im Header dessen Anfang (`D-183`).
-            // Daraus wurde nichts bestätigt: Datei dauerhaft entfernen, der Writer legt sie neu
-            // an. Nur am Ende; davor bleibt es Korruption. Reste ohne Header sind mehrdeutig und
-            // folgen der `WalTailPolicy` (`B-52`).
-            let is_last = wal_segments.last().map(|(id, _)| id) == Some(seg_id);
-            if let Some(kind) = unstarted_last.filter(|_| is_last) {
-                if kind != crate::wal::mfw5::UnstartedSegment::Blank {
-                    // Verworfen, nicht still: B-52 zählt den Rest mit.
-                    open_report.wal_torn_tail_total =
-                        open_report.wal_torn_tail_total.saturating_add(1);
-                    tracing::warn!(
-                        pfad = ?seg_path,
-                        "WAL-Segment ohne gültigen Header verworfen ({kind:?})"
-                    );
-                }
-                if let Some(loss) = discard_unstarted_segment(
-                    &store_io,
-                    (*seg_id, seg_path),
-                    kind,
-                    effective_tail_policy,
-                    &replay_quarantine_dir,
-                )? {
-                    open_report.wal_tail_loss = Some(loss);
-                }
-                break;
-            }
-            let confirmed_here = confirmed_wal.seg_id == *seg_id;
-            let facts = SegmentFacts {
-                sealed: unsealed_id != Some(*seg_id) || *seg_id < confirmed_wal.seg_id,
-                confirmed_to: if confirmed_here {
-                    confirmed_wal.offset
-                } else {
-                    0
-                },
-                // Ohne Checkpoint ist nur der Anschluss an ein schon gelesenes Segment bekannt.
-                gapless: wal_checkpoint.is_some() || last_seg_info.is_some(),
-            };
-            let open_reader = || {
-                Mfw5SegmentReader::open(
-                    &env,
-                    seg_path,
-                    &replay_quarantine_dir,
-                    key_manager.as_ref(),
-                    effective_tail_policy,
-                    config.durability_mode,
-                    next_expected_seq,
-                    current_tag,
-                )?
-                .with_facts(facts)
-            };
-            // `AP3-8`: Bei `INCOMPAT_SEALED_SINCE_GENESIS` muss jedes WAL-Segment den abgeleiteten
-            // WAL-Domänenschlüssel (`MFW5_FLAG_DERIVED_WAL_KEY`) tragen — vor `harden_last_segment`
-            // und vor jedem Replay-Frame prüfen.
-            if sealed_since_genesis {
-                let file = store_io
-                    .vfs()
-                    .open(seg_path, &contextra_ports::VfsOpenOptions::read_only())?;
-                let mut head = [0u8; crate::wal::mfw5::MFW5_HEADER_LEN];
-                let mut filled = 0usize;
-                while let Some(rest) = head.get_mut(filled..).filter(|rest| !rest.is_empty()) {
-                    let n = file
-                        .read_at(rest, filled as u64)
-                        .map_err(ContextraError::Io)?;
-                    if n == 0 {
-                        break;
-                    }
-                    filled = filled.saturating_add(n);
-                }
-                if let Ok(hdr) =
-                    crate::wal::mfw5::Mfw5Header::decode(head.get(..filled).unwrap_or_default())
-                {
-                    if !hdr.uses_derived_wal_key() {
-                        return Err(contextra_crypto::CryptoError::IntegrityViolation.into());
-                    }
-                }
-            }
-            if last_written_id == Some(*seg_id) {
-                harden_last_segment(open_reader, &mut open_report).await?;
-            }
-            let mut reader = open_reader()?;
-
-            let replay_chunk_max_bytes = usize::try_from(replay_flush_threshold / 2)
-                .unwrap_or(usize::MAX)
-                .clamp(1, crate::wal::mfw5::REPLAY_BATCH_MAX_BYTES);
-            let mut replay_chunk = Vec::with_capacity(crate::wal::mfw5::REPLAY_BATCH_FRAMES);
-            while reader.next_batch_chunk_bounded(
-                crate::wal::mfw5::REPLAY_BATCH_FRAMES,
-                replay_chunk_max_bytes,
-                &mut replay_chunk,
-            )? > 0
-            {
-                // 1. Vorvalidierung & Katalogzustand in strenger `CommitSeq`-Reihenfolge.
-                for batch in &replay_chunk {
-                    // D-92: Alt-Keys im Replay strikt verweigern.
-                    let legacy = batch.ops.iter().any(|op| match op {
-                        WalOp::KvPut { key, .. } | WalOp::KvDelete { key } => {
-                            key.as_ref().starts_with(b"__tx_intent:")
-                        }
-                        _ => false,
-                    });
-                    if legacy {
-                        return Err(ContextraError::UnsupportedStoreVersion {
-                            found: "legacy __tx_intent key in WAL".into(),
-                        });
-                    }
-                    // `AP3-8`: Strict-Mode bei `INCOMPAT_SEALED_SINCE_GENESIS` — unversiegelte
-                    // Records, Vektoren oder Manifeste im WAL sind Integritätsverletzungen.
-                    if sealed_since_genesis {
-                        let unsealed = batch.ops.iter().any(|op| match op {
-                            WalOp::PutRecord { record_bytes, .. } => {
-                                record_bytes.first() != Some(&crate::record::SEALED_VALUE_VERSION)
-                            }
-                            WalOp::PutVector { .. } => true,
-                            WalOp::PutSealedVector { sealed_bytes, .. } => {
-                                sealed_bytes.first() != Some(&crate::record::SEALED_VALUE_VERSION)
-                            }
-                            WalOp::PutManifest { manifest_bytes, .. } => {
-                                manifest_bytes.first()
-                                    != Some(&crate::record::SEALED_MANIFEST_VERSION)
-                            }
-                            _ => false,
-                        });
-                        if unsealed {
-                            return Err(contextra_crypto::CryptoError::IntegrityViolation.into());
-                        }
-                    }
-                    // SB-31: ablehnen statt später bei jedem Flush zu scheitern; nichts wird verworfen.
-                    crate::limits::check_replayable(&batch.ops, batch.commit_seq.as_u64())?;
-                    // Dieselbe Mutation wie im Aktor (ST-05): ein Frame, den der Aktor zugelassen
-                    // hat, muss sich hier anwenden lassen; sonst ist das WAL nicht vertrauenswürdig.
-                    if initial_state
-                        .apply_batch(batch.commit_seq, &batch.ops)
-                        .is_err()
-                    {
-                        return Err(ContextraError::WalApplyFailed {
-                            seq: batch.commit_seq.as_u64(),
-                        });
-                    }
-                }
-
-                // 2. Stapel-Replay auf dem `CommitApplier` (`B-547`): Frames `<= S` stecken schon
-                //    in den restaurierten Sichten (`WPS-03`). Die Anwendung bleibt strikt
-                //    sequenziell nach `CommitSeq`.
-                if let Some(first_idx) = replay_chunk
-                    .iter()
-                    .position(|b| b.commit_seq > applier_from_seq)
-                {
-                    if let Some(applier_slice) = replay_chunk.get(first_idx..) {
-                        if let Err(violation) = applier.apply_batches_replay(applier_slice) {
-                            return Err(ContextraError::WalApplyFailed {
-                                seq: violation.seq.as_u64(),
-                            });
-                        }
-                    }
-                }
-
-                // 3. `TimeIndex`, `replay_memtable` & inkrementeller Flush je Batch.
-                for batch in &replay_chunk {
-                    if batch.commit_seq > manifest_applied_seq
-                        && time_index
-                            .entries()
-                            .last()
-                            .is_none_or(|&(_, last_ti_seq)| batch.commit_seq > last_ti_seq)
-                    {
-                        time_index.record(batch.commit_unix_ms, batch.commit_seq)?;
-                    }
-
-                    // ST-01: Frames bis `sst_hwm` liegen schon in SSTables (z. B. aus einem
-                    // früheren Replay-Flush). Sie laufen durch Applier und Zustandsaufbau, aber
-                    // nicht erneut in die MemTable; sonst entstünden bei jedem Öffnen neue SSTs.
-                    if batch.commit_seq <= sst_hwm {
-                        continue;
-                    }
-
-                    // Filter ggf. über aktives Erasure-Gate (`MayDrop`).
-                    if gate_active {
-                        let seq_val = batch.commit_seq.as_u64();
-                        for (op, op_key) in crate::record::frame_keys(&batch.ops) {
-                            match op {
-                                WalOp::KvPut { key, value } => {
-                                    if gate
-                                        .discard_rule(key.as_ref(), contextra_types::Seq(seq_val))
-                                        != contextra_ports::gate::DiscardRule::MayDrop
-                                    {
-                                        replay_memtable.put(
-                                            key.clone(),
-                                            value.clone(),
-                                            seq_val,
-                                            seq_val,
-                                        );
-                                    }
-                                }
-                                WalOp::KvDelete { key } => {
-                                    if gate
-                                        .discard_rule(key.as_ref(), contextra_types::Seq(seq_val))
-                                        != contextra_ports::gate::DiscardRule::MayDrop
-                                    {
-                                        replay_memtable.put(
-                                            key.clone(),
-                                            Bytes::new(),
-                                            seq_val | TOMBSTONE_BIT,
-                                            seq_val,
-                                        );
-                                    }
-                                }
-                                _ => {
-                                    if let Some(op_key) = op_key {
-                                        super::actor::apply_op_to_memtable(
-                                            &replay_memtable,
-                                            op,
-                                            op_key,
-                                            seq_val,
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        apply_batch_to_memtable(&replay_memtable, batch);
-                    }
-                    if replay_memtable.size() > 0 {
-                        replay_memtable.mark_born(batch.commit_unix_ms);
-                    }
-
-                    // T-APPLY-1 (`D-90`): Inkrementeller SSTable-Flush bei Budgetüberschreitung während WAL-Replay.
-                    if replay_memtable.size() as u64 >= replay_flush_threshold {
-                        // `B-588`: Das Segment ist hier schon dauerhaft. Ohne diese Grenze könnte
-                        // es vor den SSTables enden, ohne dass es auffällt.
-                        manifest.confirmed_wal().advance(WalPosition {
-                            seg_id: *seg_id,
-                            offset: reader.offset(),
-                        });
-                        let sst_path = manifest.allocate_sst().await?;
-                        let mut staleness =
-                            crate::compaction::deadline::Staleness::new(sstables_vec.clone());
-                        let mut builder = SstableBuilder::create_with_vfs(
-                            &sst_path,
-                            key_manager.clone(),
-                            Arc::clone(&vfs),
-                        )
-                        .await?
-                        .with_max_seq_override(batch.commit_seq.as_u64());
-                        let mut previous: Option<Bytes> = None;
-                        for (k, v, seq, tx) in replay_memtable.iter() {
-                            let versions = if previous.as_ref() == Some(&k) { 2 } else { 1 };
-                            staleness.observe(&k, versions, seq & TOMBSTONE_BIT != 0);
-                            previous = Some(k.clone());
-                            builder.add(&k, &v, seq, tx).await?;
-                        }
-                        let (_metadata, witness) = builder.finish_durable().inspect_err(|err| {
-                            if crate::io_seam::is_replaced_sync_open(err) {
-                                store_io.write_stats().record_replaced_sync_open();
-                            }
-                        })?;
-                        let reader = SstableReader::open_with_vfs(
-                            &sst_path,
-                            Arc::clone(&block_cache),
-                            key_manager.clone(),
-                            Arc::clone(&vfs),
-                        )
-                        .await?;
-                        let stamp = staleness.stamp(
-                            replay_memtable.born_ms(),
-                            manifest.deadline_clock().now_unix_ms(),
-                        );
-                        reader.set_oldest_tombstone_ms(stamp);
-                        manifest
-                            .publish(ManifestEdit::default().add_sst(witness, stamp))
-                            .await?;
-                        sstables_vec.push(Arc::new(reader));
-                        replay_memtable = MemTable::new();
-                    }
-                }
-            }
-
-            let (hdr, seg_rep) = reader.finish();
-            if sealed_since_genesis && !hdr.uses_derived_wal_key() {
-                return Err(contextra_crypto::CryptoError::IntegrityViolation.into());
-            }
-            let legacy_encrypted = hdr.is_encrypted() && !hdr.uses_derived_wal_key();
-            open_report.frames_replayed = open_report
-                .frames_replayed
-                .saturating_add(seg_rep.frames_replayed);
-            open_report.batches_replayed = open_report
-                .batches_replayed
-                .saturating_add(seg_rep.batches_replayed());
-            current_tag = seg_rep.last_tag;
-            if let Some(last_s) = seg_rep.last_seq {
-                if last_s > highest_seq {
-                    highest_seq = last_s;
-                }
-                next_expected_seq = last_s.next().unwrap_or(last_s);
-            }
-            last_seg_info = Some((
-                *seg_id,
-                seg_path.clone(),
-                seg_rep.valid_end_offset,
+        let WalReplayOutcome {
+            current_tag,
+            highest_seq,
+            last_seg_info,
+        } = replay_wal_segments(
+            WalReplayCtx {
+                config: &config,
+                store_io: &store_io,
+                vfs: &vfs,
+                key_manager: key_manager.as_ref(),
+                manifest: &manifest,
+                block_cache: &block_cache,
+                applier: applier.as_ref(),
+                gate: erasure.gate_ref(),
+                wal_segments: &wal_segments,
+                min_replay_seg_id,
+                has_wal_checkpoint: wal_checkpoint.is_some(),
+                manifest_applied_seq,
+                confirmed_wal,
+                applier_from_seq,
+                effective_tail_policy,
+                replay_flush_threshold,
+                sealed_since_genesis,
+                sst_hwm,
+            },
+            WalReplayState {
+                initial_state: &mut initial_state,
+                time_index: &mut time_index,
+                replay_memtable: &mut replay_memtable,
+                sstables_vec: &mut sstables_vec,
+                open_report: &mut open_report,
                 current_tag,
-                legacy_encrypted,
-            ));
-            note_wal_tail(&mut open_report, seg_rep);
-        }
+                next_expected_seq,
+                highest_seq,
+            },
+        )
+        .await?;
 
         sstables_vec.sort_by_key(|sst| sst.metadata().max_seq & !TOMBSTONE_BIT);
         let published = manifest.state();
@@ -1320,13 +1460,15 @@ impl LsmStorage {
         open_report.visible_seq = highest_seq;
 
         let sstables_vec = remove_orphan_stages(
-            &config.path,
-            &store_io,
-            &manifest,
-            &block_cache,
-            erasure.pending_ref(),
+            OrphanStageCtx {
+                data_dir: &config.path,
+                store_io: &store_io,
+                manifest: &manifest,
+                block_cache: &block_cache,
+                pending: erasure.pending_ref(),
+                initial_state: &initial_state,
+            },
             sstables_vec,
-            &initial_state,
             &mut open_report,
         )
         .await?;
@@ -1387,6 +1529,88 @@ impl LsmStorage {
             )
             .await?,
         );
+
+        Self::start_background_services(BackgroundServicesCtx {
+            config,
+            store_io,
+            vfs,
+            merge_operator,
+            applier,
+            lifetime,
+            health,
+            clock_arc,
+            clock_lock,
+            metrics_sink_container,
+            erasure,
+            erasure_boot_report,
+            manifest,
+            key_manager,
+            key_registry,
+            sealed_since_genesis,
+            block_cache,
+            budget_ledger,
+            resource_tracker,
+            snapshot_registry,
+            sstables,
+            pins,
+            replay_memtable,
+            initial_state,
+            time_index,
+            persisted_time_entries,
+            segment_counter,
+            open_report,
+            lost_vector_segments,
+            derived_rebuild_needed,
+            min_replay_seg_id,
+            wal_anchor_tag,
+            current_tag,
+            highest_seq,
+            last_seg_info,
+        })
+        .await
+    }
+
+    /// Verdrahtet Laufzeitdienste (Druckmonitor, Compaction, `Mfw5PipelineHandle`, `StoreDeps`),
+    /// schließt `finalize_boot_gates` ab und startet Auto-Flush-, Frist-, Reserve-,
+    /// Platzwiederherstellungs- und Merge-Loops.
+    async fn start_background_services(ctx: BackgroundServicesCtx) -> Result<Self> {
+        let BackgroundServicesCtx {
+            config,
+            store_io,
+            vfs,
+            merge_operator,
+            applier,
+            lifetime,
+            health,
+            clock_arc,
+            clock_lock,
+            metrics_sink_container,
+            erasure,
+            erasure_boot_report,
+            manifest,
+            key_manager,
+            key_registry,
+            sealed_since_genesis,
+            block_cache,
+            budget_ledger,
+            resource_tracker,
+            snapshot_registry,
+            sstables,
+            pins,
+            replay_memtable,
+            initial_state,
+            time_index,
+            persisted_time_entries,
+            segment_counter,
+            open_report,
+            lost_vector_segments,
+            derived_rebuild_needed,
+            min_replay_seg_id,
+            wal_anchor_tag,
+            current_tag,
+            highest_seq,
+            last_seg_info,
+        } = ctx;
 
         let spawner = lifetime.spawner();
         let pressure_monitor = crate::system_pressure::SystemPressureMonitor::new_with_clock(
@@ -1512,7 +1736,7 @@ impl LsmStorage {
             max_segment_bytes,
             key_manager: key_manager.clone(),
             clock: Arc::clone(&clock_arc),
-            entropy: Arc::clone(&env.entropy),
+            entropy: Arc::clone(&config.env.entropy),
             applier,
             state: Arc::clone(&state),
             snapshots: Arc::clone(&snapshot_registry),
@@ -1555,10 +1779,7 @@ impl LsmStorage {
                 ..Default::default()
             },
         );
-        let wal_anchor = Arc::new(parking_lot::Mutex::new((
-            min_replay_seg_id,
-            wal_checkpoint.map_or([0u8; 16], |cp| cp.anchor_tag),
-        )));
+        let wal_anchor = Arc::new(parking_lot::Mutex::new((min_replay_seg_id, wal_anchor_tag)));
 
         let store_deps = crate::erasure::purge_lsm::StoreDeps {
             rewrite_gate,

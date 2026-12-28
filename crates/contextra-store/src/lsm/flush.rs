@@ -319,3 +319,81 @@ pub(crate) async fn run_flush_loop(
         }
     }
 }
+
+/// Merkt versiegelte `MFW5`-WAL-Dateien nach erfolgreichem Commit zum Entfernen vor.
+pub(crate) async fn cleanup_sealed_wals(
+    sealed_wal_paths: &Arc<tokio::sync::Mutex<Vec<std::path::PathBuf>>>,
+    pending_delete: &Arc<crate::erasure::pending::PendingDelete>,
+) {
+    let mut guard = sealed_wal_paths.lock().await;
+    if guard.is_empty() {
+        return;
+    }
+    let to_remove: Vec<std::path::PathBuf> = guard.drain(..).collect();
+    if let Err(e) = pending_delete.remove_after_commit(&to_remove).await {
+        tracing::warn!("Pending-delete for sealed MFW5 WALs deferred: {e}");
+    }
+}
+
+/// Dateiklasse „abgeleitet“ (§3.1): vom Store aus Sichten erzeugt und jederzeit aus Manifest
+/// plus WAL ersetzbar. Nur solche Dateien darf die Mengendifferenz löschen.
+pub(crate) fn is_derived_file(name: &str) -> bool {
+    let hnsw = name.starts_with("hnsw-") && name.ends_with(".bin");
+    let segment = name.ends_with(".csg");
+    // Altformat (`store_format` 6): kommt nur als Rest eines Abbruchs vor.
+    let legacy_segment = name.ends_with(".vseg") || name.ends_with(".tseg");
+    hnsw || segment || legacy_segment
+}
+
+/// Segment-Id aus `wal_<id>.wal`, sonst `None`.
+fn wal_segment_id(name: &str) -> Option<u32> {
+    let digits = name.strip_prefix("wal_")?.strip_suffix(".wal")?;
+    // Fremde Namen sind keine Fehler, nur keine WAL-Segmente.
+    match digits.parse::<u32>() {
+        Ok(id) if digits.bytes().all(|b| b.is_ascii_digit()) => Some(id),
+        Ok(_) | Err(_) => None,
+    }
+}
+
+/// Entscheidet, ob ein Verzeichniseintrag nach dem aktuellen Commit überholt ist.
+fn is_obsolete_artifact(
+    name: &str,
+    keep: &std::collections::BTreeSet<String>,
+    min_replay_seg_id: u32,
+) -> bool {
+    // WPS-05: Mengendifferenz „abgeleitete Dateien − Manifest-Referenzen“.
+    let stale_artifact = is_derived_file(name) && !keep.contains(name);
+    let stale_wal = wal_segment_id(name).is_some_and(|id| id < min_replay_seg_id);
+    stale_artifact || stale_wal
+}
+
+/// Entfernt überholte abgeleitete Dateien (ST-14) und WAL-Segmente unter dem neuen
+/// Checkpoint (ST-17, auch Reste früherer Läufe). Nur nach durablem Manifest aufrufen.
+///
+/// Arbeitet per Verzeichnis-Scan statt über eine Merkliste: Bleibt eine Datei nach einem
+/// Fehler liegen (oder stammt sie aus einem Lauf vor einem Absturz), räumt der nächste
+/// Flush sie mit ab. Gelöscht wird über `PendingDelete` (Liste, `remove`, `sync_dir`).
+pub(crate) async fn cleanup_obsolete_artifacts(
+    io: &crate::io_seam::StoreIo,
+    data_dir: &std::path::Path,
+    keep: &std::collections::BTreeSet<String>,
+    min_replay_seg_id: u32,
+    pending_delete: &crate::erasure::pending::PendingDelete,
+) -> Result<()> {
+    let obsolete: Vec<std::path::PathBuf> = io
+        .read_dir(data_dir)
+        .await?
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| is_obsolete_artifact(name, keep, min_replay_seg_id))
+        })
+        .map(|path| data_dir.join(path.file_name().unwrap_or_default()))
+        .collect();
+    pending_delete
+        .remove_after_commit(&obsolete)
+        .await
+        .map_err(|e| ContextraError::Storage(format!("artifact cleanup: {e}").into()))?;
+    Ok(())
+}

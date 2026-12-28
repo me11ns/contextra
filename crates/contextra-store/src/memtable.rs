@@ -130,6 +130,46 @@ pub struct MemTable {
     born_ms: AtomicU64,
 }
 
+/// Wählt die neueste sichtbare Version eines Schlüssels und übernimmt sie in `target`,
+/// falls sie neuer als ein dort bereits vorhandener Eintrag ist.
+fn merge_visible_version<F>(
+    key: &Bytes,
+    versions: &[MemTableEntry],
+    max_seq: u64,
+    max_tx_val: u64,
+    predicate: &F,
+    target: &mut BTreeMap<Bytes, (Bytes, u64)>,
+) where
+    F: Fn(&[u8], u64, u64) -> bool,
+{
+    let mut best_version: Option<(&Bytes, u64)> = None;
+    for (seq, val, tx) in versions {
+        let raw_seq = seq & !TOMBSTONE_BIT;
+        if raw_seq <= max_seq
+            && (*tx <= max_tx_val || *tx >= TxId::INTERNAL_BASE)
+            && predicate(key.as_ref(), raw_seq, *tx)
+        {
+            match best_version {
+                Some((_, best_seq)) if raw_seq <= (best_seq & !TOMBSTONE_BIT) => {}
+                _ => best_version = Some((val, *seq)),
+            }
+        }
+    }
+    if let Some((val, seq)) = best_version {
+        let raw_seq = seq & !TOMBSTONE_BIT;
+        let entry = target
+            .entry(key.clone())
+            .or_insert_with(|| (val.clone(), seq));
+        if raw_seq > (entry.1 & !TOMBSTONE_BIT) {
+            *entry = (val.clone(), seq);
+        }
+    }
+}
+
+// =========================================================================
+// Konstruktion, Metadaten & Shard-Zugriff
+// =========================================================================
+
 impl MemTable {
     /// Creates a new empty MemTable with `SHARD_COUNT` independent shards.
     pub fn new() -> Self {
@@ -166,6 +206,288 @@ impl MemTable {
         crate::util::hash_index(XxHash3_64::oneshot(key), SHARD_COUNT)
     }
 
+    /// Returns the transaction ID range covered by this MemTable.
+    pub fn tx_range(&self) -> (u64, u64) {
+        (
+            self.min_tx.load(Ordering::Acquire),
+            self.max_tx.load(Ordering::Acquire),
+        )
+    }
+
+    /// Returns the approximate size in bytes.
+    pub fn size(&self) -> usize {
+        self.size.load(Ordering::Relaxed)
+    }
+
+    /// Returns true if the memtable is empty.
+    ///
+    /// WARNING: This reads all shards sequentially. The result is not an
+    /// atomic snapshot, but this method is only called on the flush guard
+    /// path which is a rare, single-threaded check.
+    pub fn is_empty(&self) -> bool {
+        self.shards.iter().all(|s| {
+            crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_MEMTABLE_SHARDS, || {
+                s.entries.read()
+            })
+            .is_empty()
+        })
+    }
+
+    /// Returns entry count for each shard (used for testing shard distribution).
+    #[doc(hidden)]
+    pub fn shard_entry_counts(&self) -> [usize; SHARD_COUNT] {
+        std::array::from_fn(|i| {
+            crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_MEMTABLE_SHARDS, || {
+                self.shard_at(i).entries.read()
+            })
+            .len()
+        })
+    }
+
+    /// Panikfreier Shard-Zugriff. `shard_for` liefert stets `< SHARD_COUNT`;
+    /// der Rückfall auf Shard 0 ist daher unerreichbar und nur Zero-Panic-Absicherung (`R-1`).
+    #[inline]
+    fn shard_at(&self, idx: usize) -> &MemTableShard {
+        let [first, ..] = &self.shards;
+        self.shards.get(idx).unwrap_or(first)
+    }
+
+    /// Atomically subtracts `n` from `self.size` with saturation to zero,
+    /// preventing integer underflow wrap-around to `usize::MAX`.
+    #[inline]
+    fn saturating_sub_size(&self, n: usize) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "D-93/none-is-meaning: Closure liefert immer Some, fetch_update kann nicht scheitern"
+        )]
+        let _ = self
+            .size
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| {
+                Some(v.saturating_sub(n))
+            });
+    }
+}
+
+// =========================================================================
+// Schreib-, Rollback- und Bereinigungspfade
+// =========================================================================
+
+impl MemTable {
+    /// Inserts a key-value pair with a sequence number and transaction ID.
+    ///
+    /// ## Concurrent Sequence Invariant
+    /// Sequence numbers pre-allocated to concurrent transactions may arrive out-of-order
+    /// at the shard lock. To ensure MVCC snapshot readers (`get`, `get_at_seq`, `iter_latest`,
+    /// `scan_prefix_into`) correctly resolve the latest visible version, `put` preserves
+    /// ascending sequence number order for each key's version list. If a lower sequence
+    /// number arrives after a higher sequence number, it is inserted into its sorted
+    /// position via binary search rather than appended.
+    pub fn put(&self, key: Bytes, value: Bytes, seq_no: u64, tx_id: u64) {
+        let additional_size = key.len() + value.len() + STAGING_ENTRY_OVERHEAD_BYTES;
+        let shard_idx = Self::shard_for(&key);
+        let mut entries =
+            crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_MEMTABLE_SHARDS, || {
+                self.shard_at(shard_idx).entries.write()
+            });
+
+        let versions = entries.entry(key).or_insert_with(|| Vec::with_capacity(2));
+        let raw_seq = seq_no & !TOMBSTONE_BIT;
+
+        if versions
+            .last()
+            .is_none_or(|(last_s, _, _)| (*last_s & !TOMBSTONE_BIT) <= raw_seq)
+        {
+            // Fast path: sequence numbers are monotonically non-decreasing
+            versions.push((seq_no, value, tx_id));
+        } else {
+            // Out-of-order insertion: find the correct sorted position for `raw_seq`
+            let idx = match versions.binary_search_by_key(&raw_seq, |(s, _, _)| *s & !TOMBSTONE_BIT)
+            {
+                Ok(i) => {
+                    let mut pos = i + 1;
+                    while versions
+                        .get(pos)
+                        .is_some_and(|(s, _, _)| (*s & !TOMBSTONE_BIT) == raw_seq)
+                    {
+                        pos += 1;
+                    }
+                    pos
+                }
+                Err(i) => i,
+            };
+            versions.insert(idx, (seq_no, value, tx_id));
+        }
+
+        // Note: Simple size tracking (sums all versions)
+        self.size.fetch_add(additional_size, Ordering::Relaxed);
+
+        // Track TX range
+        loop {
+            let current_min = self.min_tx.load(Ordering::Acquire);
+            if tx_id >= current_min
+                || self
+                    .min_tx
+                    .compare_exchange(current_min, tx_id, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                break;
+            }
+        }
+        loop {
+            let current_max = self.max_tx.load(Ordering::Acquire);
+            if tx_id <= current_max
+                || self
+                    .max_tx
+                    .compare_exchange(current_max, tx_id, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                break;
+            }
+        }
+    }
+
+    /// Removes all entries associated with the specified transaction ID from the MemTable.
+    pub fn rollback(&self, tx_id: u64) {
+        self.retain_versions(true, |_key, _raw_seq, _tombstone, tx| tx == tx_id);
+    }
+
+    /// Entfernt alle Versionen, für die `drop(key, raw_seq, tombstone)` `true` liefert (§7.1).
+    ///
+    /// Gibt `(entfernte_versionen, freigegebene_bytes)` zurück.
+    /// Nimmt je Shard kurz den Schreib-Lock (Rang 700), niemals über `.await`.
+    pub fn retain<F>(&self, mut drop: F) -> (u64, u64)
+    where
+        F: FnMut(&[u8], u64, bool) -> bool,
+    {
+        self.retain_versions(false, |key, raw_seq, tombstone, _tx| {
+            drop(key, raw_seq, tombstone)
+        })
+    }
+
+    /// Gemeinsame Bereinigungsroutine für `rollback` und `retain`.
+    /// Nimmt je Shard kurz den Schreib-Lock (Rang 700), niemals über `.await`.
+    fn retain_versions<F>(&self, assert_no_underflow: bool, mut drop: F) -> (u64, u64)
+    where
+        F: FnMut(&[u8], u64, bool, u64) -> bool,
+    {
+        let mut dropped_count = 0u64;
+        let mut total_freed_size = 0usize;
+        let mut new_min_tx = u64::MAX;
+        let mut new_max_tx = 0u64;
+        let mut has_entries = false;
+
+        for shard in &self.shards {
+            let mut entries = crate::lsm::lock_order::ranked(
+                crate::lsm::lock_order::RANK_MEMTABLE_SHARDS,
+                || shard.entries.write(),
+            );
+            entries.retain(|key, versions| {
+                versions.retain(|(seq, val, tx)| {
+                    let raw_seq = *seq & !TOMBSTONE_BIT;
+                    let tombstone = (*seq & TOMBSTONE_BIT) != 0;
+                    if drop(key.as_ref(), raw_seq, tombstone, *tx) {
+                        dropped_count = dropped_count.saturating_add(1);
+                        total_freed_size = total_freed_size
+                            .saturating_add(key.len() + val.len() + STAGING_ENTRY_OVERHEAD_BYTES);
+                        false
+                    } else {
+                        new_min_tx = new_min_tx.min(*tx);
+                        new_max_tx = new_max_tx.max(*tx);
+                        has_entries = true;
+                        true
+                    }
+                });
+                !versions.is_empty()
+            });
+        }
+
+        if total_freed_size > 0 {
+            if cfg!(debug_assertions) && assert_no_underflow {
+                let before = self.size.load(Ordering::Acquire);
+                debug_assert!(
+                    before >= total_freed_size,
+                    "MemTable size underflow detected: before={before}, freed={total_freed_size}"
+                );
+            }
+            self.saturating_sub_size(total_freed_size);
+        }
+
+        if !has_entries {
+            self.min_tx.store(u64::MAX, Ordering::Release);
+            self.max_tx.store(0, Ordering::Release);
+        } else {
+            self.min_tx.store(new_min_tx, Ordering::Release);
+            self.max_tx.store(new_max_tx, Ordering::Release);
+        }
+
+        (dropped_count, total_freed_size as u64)
+    }
+}
+
+// =========================================================================
+// Punktlesepfad
+// =========================================================================
+
+impl MemTable {
+    /// Retrieves the latest value and sequence number by key.
+    pub fn get(&self, key: &[u8]) -> Option<(Bytes, u64)> {
+        let shard_idx = Self::shard_for(key);
+        let entries =
+            crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_MEMTABLE_SHARDS, || {
+                self.shard_at(shard_idx).entries.read()
+            });
+        entries
+            .get(key)
+            .and_then(|versions| versions.last().map(|(seq, val, _tx)| (val.clone(), *seq)))
+    }
+
+    /// Retrieves a value, sequence number, and transaction ID by key at or below a specific sequence number
+    /// and bounded by maximum transaction ID for Snapshot Isolation.
+    pub fn get_at_seq(&self, key: &[u8], seq_no: u64, max_tx: u64) -> Option<(Bytes, u64, u64)> {
+        let shard_idx = Self::shard_for(key);
+        let entries =
+            crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_MEMTABLE_SHARDS, || {
+                self.shard_at(shard_idx).entries.read()
+            });
+        let versions = entries.get(key)?;
+
+        let target_raw_seq = seq_no & !TOMBSTONE_BIT;
+
+        let idx =
+            match versions.binary_search_by_key(&target_raw_seq, |(s, _, _)| *s & !TOMBSTONE_BIT) {
+                Ok(i) => {
+                    let mut last = i;
+                    while versions
+                        .get(last + 1)
+                        .is_some_and(|(s, _, _)| (*s & !TOMBSTONE_BIT) == target_raw_seq)
+                    {
+                        last += 1;
+                    }
+                    last
+                }
+                Err(i) => {
+                    if i == 0 {
+                        return None;
+                    }
+                    i - 1
+                }
+            };
+
+        // Linear search backwards for the latest version satisfying (tx <= max_tx || tx >= INTERNAL_BASE)
+        for (s, v, tx) in versions.iter().take(idx + 1).rev() {
+            if *tx <= max_tx || *tx >= TxId::INTERNAL_BASE {
+                return Some((v.clone(), *s, *tx));
+            }
+        }
+        None
+    }
+}
+
+// =========================================================================
+// Scan-, Merge- und Flush-Hilfen
+// =========================================================================
+
+impl MemTable {
     /// Visits all keys in `(start, end)` in ascending order until `visit` returns `false`.
     ///
     /// Holds the read guards of all shards (rank 700, acquired in index order) for the
@@ -241,279 +563,6 @@ impl MemTable {
         batch
     }
 
-    /// Inserts a key-value pair with a sequence number and transaction ID.
-    ///
-    /// ## Concurrent Sequence Invariant
-    /// Sequence numbers pre-allocated to concurrent transactions may arrive out-of-order
-    /// at the shard lock. To ensure MVCC snapshot readers (`get`, `get_at_seq`, `iter_latest`,
-    /// `scan_prefix_into`) correctly resolve the latest visible version, `put` preserves
-    /// ascending sequence number order for each key's version list. If a lower sequence
-    /// number arrives after a higher sequence number, it is inserted into its sorted
-    /// position via binary search rather than appended.
-    pub fn put(&self, key: Bytes, value: Bytes, seq_no: u64, tx_id: u64) {
-        let additional_size = key.len() + value.len() + STAGING_ENTRY_OVERHEAD_BYTES;
-        let shard_idx = Self::shard_for(&key);
-        let mut entries =
-            crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_MEMTABLE_SHARDS, || {
-                self.shard_at(shard_idx).entries.write()
-            });
-
-        let versions = entries.entry(key).or_insert_with(|| Vec::with_capacity(2));
-        let raw_seq = seq_no & !TOMBSTONE_BIT;
-
-        if versions
-            .last()
-            .is_none_or(|(last_s, _, _)| (*last_s & !TOMBSTONE_BIT) <= raw_seq)
-        {
-            // Fast path: sequence numbers are monotonically non-decreasing
-            versions.push((seq_no, value, tx_id));
-        } else {
-            // Out-of-order insertion: find the correct sorted position for `raw_seq`
-            let idx = match versions.binary_search_by_key(&raw_seq, |(s, _, _)| *s & !TOMBSTONE_BIT)
-            {
-                Ok(i) => {
-                    let mut pos = i + 1;
-                    while versions
-                        .get(pos)
-                        .is_some_and(|(s, _, _)| (*s & !TOMBSTONE_BIT) == raw_seq)
-                    {
-                        pos += 1;
-                    }
-                    pos
-                }
-                Err(i) => i,
-            };
-            versions.insert(idx, (seq_no, value, tx_id));
-        }
-
-        // Note: Simple size tracking (sums all versions)
-        self.size.fetch_add(additional_size, Ordering::Relaxed);
-
-        // Track TX range
-        loop {
-            let current_min = self.min_tx.load(Ordering::Acquire);
-            if tx_id >= current_min
-                || self
-                    .min_tx
-                    .compare_exchange(current_min, tx_id, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-            {
-                break;
-            }
-        }
-        loop {
-            let current_max = self.max_tx.load(Ordering::Acquire);
-            if tx_id <= current_max
-                || self
-                    .max_tx
-                    .compare_exchange(current_max, tx_id, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-            {
-                break;
-            }
-        }
-    }
-
-    /// Returns the transaction ID range covered by this MemTable.
-    pub fn tx_range(&self) -> (u64, u64) {
-        (
-            self.min_tx.load(Ordering::Acquire),
-            self.max_tx.load(Ordering::Acquire),
-        )
-    }
-
-    /// Removes all entries associated with the specified transaction ID from the MemTable.
-    pub fn rollback(&self, tx_id: u64) {
-        let mut total_freed_size = 0usize;
-        let mut new_min_tx = u64::MAX;
-        let mut new_max_tx = 0u64;
-        let mut has_entries = false;
-
-        for shard in &self.shards {
-            let mut entries = crate::lsm::lock_order::ranked(
-                crate::lsm::lock_order::RANK_MEMTABLE_SHARDS,
-                || shard.entries.write(),
-            );
-            entries.retain(|key, versions| {
-                versions.retain(|(_seq, val, tx)| {
-                    if *tx == tx_id {
-                        total_freed_size += key.len() + val.len() + STAGING_ENTRY_OVERHEAD_BYTES;
-                        false
-                    } else {
-                        new_min_tx = new_min_tx.min(*tx);
-                        new_max_tx = new_max_tx.max(*tx);
-                        has_entries = true;
-                        true
-                    }
-                });
-                !versions.is_empty()
-            });
-        }
-
-        if total_freed_size > 0 {
-            #[cfg(debug_assertions)]
-            {
-                let before = self.size.load(Ordering::Acquire);
-                debug_assert!(
-                    before >= total_freed_size,
-                    "MemTable size underflow detected: before={before}, freed={total_freed_size}"
-                );
-            }
-            self.saturating_sub_size(total_freed_size);
-        }
-
-        if !has_entries {
-            self.min_tx.store(u64::MAX, Ordering::Release);
-            self.max_tx.store(0, Ordering::Release);
-        } else {
-            self.min_tx.store(new_min_tx, Ordering::Release);
-            self.max_tx.store(new_max_tx, Ordering::Release);
-        }
-    }
-
-    /// Entfernt alle Versionen, für die `drop(key, raw_seq, tombstone)` `true` liefert (§7.1).
-    ///
-    /// Gibt `(entfernte_versionen, freigegebene_bytes)` zurück.
-    /// Nimmt je Shard kurz den Schreib-Lock (Rang 700), niemals über `.await`.
-    pub fn retain<F>(&self, mut drop: F) -> (u64, u64)
-    where
-        F: FnMut(&[u8], u64, bool) -> bool,
-    {
-        let mut dropped_count = 0u64;
-        let mut total_freed_size = 0usize;
-        let mut new_min_tx = u64::MAX;
-        let mut new_max_tx = 0u64;
-        let mut has_entries = false;
-
-        for shard in &self.shards {
-            let mut entries = crate::lsm::lock_order::ranked(
-                crate::lsm::lock_order::RANK_MEMTABLE_SHARDS,
-                || shard.entries.write(),
-            );
-            entries.retain(|key, versions| {
-                versions.retain(|(seq, val, tx)| {
-                    let raw_seq = *seq & !TOMBSTONE_BIT;
-                    let tombstone = (*seq & TOMBSTONE_BIT) != 0;
-                    if drop(key.as_ref(), raw_seq, tombstone) {
-                        dropped_count = dropped_count.saturating_add(1);
-                        total_freed_size = total_freed_size
-                            .saturating_add(key.len() + val.len() + STAGING_ENTRY_OVERHEAD_BYTES);
-                        false
-                    } else {
-                        new_min_tx = new_min_tx.min(*tx);
-                        new_max_tx = new_max_tx.max(*tx);
-                        has_entries = true;
-                        true
-                    }
-                });
-                !versions.is_empty()
-            });
-        }
-
-        if total_freed_size > 0 {
-            self.saturating_sub_size(total_freed_size);
-        }
-
-        if !has_entries {
-            self.min_tx.store(u64::MAX, Ordering::Release);
-            self.max_tx.store(0, Ordering::Release);
-        } else {
-            self.min_tx.store(new_min_tx, Ordering::Release);
-            self.max_tx.store(new_max_tx, Ordering::Release);
-        }
-
-        (dropped_count, total_freed_size as u64)
-    }
-
-    /// Retrieves the latest value and sequence number by key.
-    pub fn get(&self, key: &[u8]) -> Option<(Bytes, u64)> {
-        let shard_idx = Self::shard_for(key);
-        let entries =
-            crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_MEMTABLE_SHARDS, || {
-                self.shard_at(shard_idx).entries.read()
-            });
-        entries
-            .get(key)
-            .and_then(|versions| versions.last().map(|(seq, val, _tx)| (val.clone(), *seq)))
-    }
-
-    /// Retrieves a value, sequence number, and transaction ID by key at or below a specific sequence number
-    /// and bounded by maximum transaction ID for Snapshot Isolation.
-    pub fn get_at_seq(&self, key: &[u8], seq_no: u64, max_tx: u64) -> Option<(Bytes, u64, u64)> {
-        let shard_idx = Self::shard_for(key);
-        let entries =
-            crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_MEMTABLE_SHARDS, || {
-                self.shard_at(shard_idx).entries.read()
-            });
-        let versions = entries.get(key)?;
-
-        use contextra_types::{TxId, TOMBSTONE_BIT};
-
-        let target_raw_seq = seq_no & !TOMBSTONE_BIT;
-
-        let idx =
-            match versions.binary_search_by_key(&target_raw_seq, |(s, _, _)| *s & !TOMBSTONE_BIT) {
-                Ok(i) => {
-                    let mut last = i;
-                    while versions
-                        .get(last + 1)
-                        .is_some_and(|(s, _, _)| (*s & !TOMBSTONE_BIT) == target_raw_seq)
-                    {
-                        last += 1;
-                    }
-                    last
-                }
-                Err(i) => {
-                    if i == 0 {
-                        return None;
-                    }
-                    i - 1
-                }
-            };
-
-        // Linear search backwards for the latest version satisfying (tx <= max_tx || tx >= INTERNAL_BASE)
-        for (s, v, tx) in versions.iter().take(idx + 1).rev() {
-            if *tx <= max_tx || *tx >= TxId::INTERNAL_BASE {
-                return Some((v.clone(), *s, *tx));
-            }
-        }
-        None
-    }
-
-    /// Atomically subtracts `n` from `self.size` with saturation to zero,
-    /// preventing integer underflow wrap-around to `usize::MAX`.
-    #[inline]
-    fn saturating_sub_size(&self, n: usize) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "D-93/none-is-meaning: Closure liefert immer Some, fetch_update kann nicht scheitern"
-        )]
-        let _ = self
-            .size
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| {
-                Some(v.saturating_sub(n))
-            });
-    }
-
-    /// Returns the approximate size in bytes.
-    pub fn size(&self) -> usize {
-        self.size.load(Ordering::Relaxed)
-    }
-
-    /// Returns true if the memtable is empty.
-    ///
-    /// WARNING: This reads all shards sequentially. The result is not an
-    /// atomic snapshot, but this method is only called on the flush guard
-    /// path which is a rare, single-threaded check.
-    pub fn is_empty(&self) -> bool {
-        self.shards.iter().all(|s| {
-            crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_MEMTABLE_SHARDS, || {
-                s.entries.read()
-            })
-            .is_empty()
-        })
-    }
-
     /// Iterates over all entries (all versions) in sorted key order.
     /// Returns (Key, Value, SeqNo, TxId).
     pub fn iter(&self) -> Vec<(Bytes, Bytes, u64, u64)> {
@@ -523,6 +572,22 @@ impl MemTable {
             std::cmp::max(16, total_bytes / AVG_ENTRY_BYTES)
         };
         self.collect_sorted(false, estimated_entries)
+    }
+
+    /// Iterates over only the latest version of each key in sorted key order.
+    /// Returns (Key, Value, SeqNo, TxId).
+    pub fn iter_latest(&self) -> Vec<(Bytes, Bytes, u64, u64)> {
+        let estimated_entries: usize = self
+            .shards
+            .iter()
+            .map(|s| {
+                crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_MEMTABLE_SHARDS, || {
+                    s.entries.read()
+                })
+                .len()
+            })
+            .sum();
+        self.collect_sorted(true, estimated_entries)
     }
 
     /// Collects entries across all shards in globally sorted key order
@@ -586,34 +651,7 @@ impl MemTable {
                 if !k.starts_with(prefix) {
                     break;
                 }
-                let mut best_version: Option<(&Bytes, u64)> = None;
-                for (seq, val, tx) in versions {
-                    let raw_seq = seq & !TOMBSTONE_BIT;
-                    if raw_seq <= max_seq
-                        && (*tx <= max_tx_val || *tx >= TxId::INTERNAL_BASE)
-                        && predicate(k.as_ref(), raw_seq, *tx)
-                    {
-                        match best_version {
-                            Some((_, best_seq)) => {
-                                if raw_seq > (best_seq & !TOMBSTONE_BIT) {
-                                    best_version = Some((val, *seq));
-                                }
-                            }
-                            None => {
-                                best_version = Some((val, *seq));
-                            }
-                        }
-                    }
-                }
-                if let Some((val, seq)) = best_version {
-                    let raw_seq = seq & !TOMBSTONE_BIT;
-                    let entry = target
-                        .entry(k.clone())
-                        .or_insert_with(|| (val.clone(), seq));
-                    if raw_seq > (entry.1 & !TOMBSTONE_BIT) {
-                        *entry = (val.clone(), seq);
-                    }
-                }
+                merge_visible_version(k, versions, max_seq, max_tx_val, &predicate, target);
             }
         }
     }
@@ -657,71 +695,9 @@ impl MemTable {
                 || shard.entries.read(),
             );
             for (k, versions) in entries.range::<[u8], _>((start, end)) {
-                let mut best_version: Option<(&Bytes, u64)> = None;
-                for (seq, val, tx) in versions {
-                    let raw_seq = seq & !TOMBSTONE_BIT;
-                    if raw_seq <= max_seq
-                        && (*tx <= max_tx_val || *tx >= TxId::INTERNAL_BASE)
-                        && predicate(k.as_ref(), raw_seq, *tx)
-                    {
-                        match best_version {
-                            Some((_, best_seq)) => {
-                                if raw_seq > (best_seq & !TOMBSTONE_BIT) {
-                                    best_version = Some((val, *seq));
-                                }
-                            }
-                            None => {
-                                best_version = Some((val, *seq));
-                            }
-                        }
-                    }
-                }
-                if let Some((val, seq)) = best_version {
-                    let raw_seq = seq & !TOMBSTONE_BIT;
-                    let entry = target
-                        .entry(k.clone())
-                        .or_insert_with(|| (val.clone(), seq));
-                    if raw_seq > (entry.1 & !TOMBSTONE_BIT) {
-                        *entry = (val.clone(), seq);
-                    }
-                }
+                merge_visible_version(k, versions, max_seq, max_tx_val, &predicate, target);
             }
         }
-    }
-
-    /// Iterates over only the latest version of each key in sorted key order.
-    /// Returns (Key, Value, SeqNo, TxId).
-    pub fn iter_latest(&self) -> Vec<(Bytes, Bytes, u64, u64)> {
-        let estimated_entries: usize = self
-            .shards
-            .iter()
-            .map(|s| {
-                crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_MEMTABLE_SHARDS, || {
-                    s.entries.read()
-                })
-                .len()
-            })
-            .sum();
-        self.collect_sorted(true, estimated_entries)
-    }
-
-    /// Returns entry count for each shard (used for testing shard distribution).
-    #[doc(hidden)]
-    pub fn shard_entry_counts(&self) -> [usize; SHARD_COUNT] {
-        std::array::from_fn(|i| {
-            crate::lsm::lock_order::ranked(crate::lsm::lock_order::RANK_MEMTABLE_SHARDS, || {
-                self.shard_at(i).entries.read()
-            })
-            .len()
-        })
-    }
-
-    /// Panikfreier Shard-Zugriff. `shard_for` liefert stets `< SHARD_COUNT`;
-    /// der Rückfall auf Shard 0 ist daher unerreichbar und nur Zero-Panic-Absicherung (`R-1`).
-    #[inline]
-    fn shard_at(&self, idx: usize) -> &MemTableShard {
-        let [first, ..] = &self.shards;
-        self.shards.get(idx).unwrap_or(first)
     }
 }
 

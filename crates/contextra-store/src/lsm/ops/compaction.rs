@@ -19,6 +19,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub(crate) use crate::io_seam::{is_enospc_error, is_enospc_io};
+use crate::lsm::flush::cleanup_sealed_wals;
+pub(crate) use crate::lsm::flush::{cleanup_obsolete_artifacts, is_derived_file};
+use crate::manifest::v3::DurableFileWitness;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 /// Alles, was ein Flush braucht, als Bündel geteilter Handles (ST-18).
@@ -54,12 +57,7 @@ async fn flush_inner(ctx: &FlushCtx) -> Result<()> {
         // Poison kann während des Wartens auf die Sperre eingetreten sein (ST-06).
         storage.pipeline.ensure_unpoisoned()?;
 
-        let is_empty = {
-            let state = storage.state.read().await;
-            let sealed = storage.sealed_wal_paths.lock().await;
-            state.memtable.is_empty() && state.immutable_memtables.is_empty() && sealed.is_empty()
-        };
-        if is_empty {
+        if is_flush_empty(storage).await {
             return Ok(());
         }
 
@@ -89,24 +87,14 @@ async fn flush_inner(ctx: &FlushCtx) -> Result<()> {
         let frozen_views = barrier.frozen_views;
 
         if to_flush.is_empty() {
-            let artifacts = write_fused_artifacts(
-                &ctx.deps,
-                ctx.erasure.gate_ref(),
-                ctx.erasure.pending_ref(),
+            return commit_artifacts_only_flush(
+                ctx,
                 cut_seq,
+                wal_checkpoint,
                 &frozen_views,
                 &chain_base,
             )
-            .await?;
-            let _catalog_lock = storage.catalog_mutex.lock().await;
-            let edit = ManifestEdit::default()
-                .checkpoint(wal_checkpoint)
-                .artifacts(cut_seq, &artifacts)?;
-            storage.manifest.publish(edit).await?;
-            *storage.wal_anchor.lock() =
-                (wal_checkpoint.min_replay_seg_id, wal_checkpoint.anchor_tag);
-            cleanup_sealed_wals(&storage.sealed_wal_paths, ctx.erasure.pending_ref()).await;
-            return Ok(());
+            .await;
         }
 
         let sst_path = storage.manifest.allocate_sst().await?;
@@ -136,6 +124,43 @@ async fn flush_inner(ctx: &FlushCtx) -> Result<()> {
         phase3_res
     })
     .await
+}
+
+/// Prüft unter bestehender Sperrreihenfolge (`state` vor `sealed_wal_paths`), ob nichts
+/// zu flushen oder zu versiegeln ist.
+async fn is_flush_empty(storage: &crate::erasure::purge_lsm::StoreDeps) -> bool {
+    let state = storage.state.read().await;
+    let sealed = storage.sealed_wal_paths.lock().await;
+    state.memtable.is_empty() && state.immutable_memtables.is_empty() && sealed.is_empty()
+}
+
+/// Schreibt und veröffentlicht einen Flush ohne MemTable-Daten (nur WAL-Checkpoint und
+/// abgeleitete Sichten-Artefakte).
+async fn commit_artifacts_only_flush(
+    ctx: &FlushCtx,
+    cut_seq: CommitSeq,
+    wal_checkpoint: WalCheckpoint,
+    frozen_views: &contextra_ports::FrozenViews,
+    chain_base: &ChainBase,
+) -> Result<()> {
+    let storage = &ctx.deps;
+    let artifacts = write_fused_artifacts(
+        storage,
+        ctx.erasure.gate_ref(),
+        ctx.erasure.pending_ref(),
+        cut_seq,
+        frozen_views,
+        chain_base,
+    )
+    .await?;
+    let _catalog_lock = storage.catalog_mutex.lock().await;
+    let edit = ManifestEdit::default()
+        .checkpoint(wal_checkpoint)
+        .artifacts(cut_seq, &artifacts)?;
+    storage.manifest.publish(edit).await?;
+    *storage.wal_anchor.lock() = (wal_checkpoint.min_replay_seg_id, wal_checkpoint.anchor_tag);
+    cleanup_sealed_wals(&storage.sealed_wal_paths, ctx.erasure.pending_ref()).await;
+    Ok(())
 }
 
 /// Schreibt die Neben-Artefakte eines Flushs und liefert die neue Segmentkette (WPS-04).
@@ -223,26 +248,50 @@ pub(crate) async fn write_fused_artifacts(
         }
 
         if let Some((covered, ref hnsw_bytes)) = col.hnsw_snapshot {
-            let prefix = format!(
-                "hnsw-t{}-c{}-g{}-",
-                col.tenant.as_u64(),
-                col.col.as_u32(),
-                col.gen.as_u64()
-            );
-            let name = format!("{prefix}s{seq_val:020}.bin");
-            let payload =
-                encode_hnsw_snapshot(km, col.tenant, col.col, col.gen, covered, &name, hnsw_bytes)?;
-            io.write_atomic(&storage.data_dir.join(&name), payload)
-                .await?;
-            // Ein neuer Snapshot ersetzt den älteren derselben Collection-Generation.
-            artifacts
-                .hnsw_snapshots
-                .retain(|(_, f)| !f.starts_with(&prefix));
-            artifacts.hnsw_snapshots.push((covered, name));
+            write_hnsw_snapshot_artifact(
+                &io,
+                &storage.data_dir,
+                km,
+                col,
+                seq_val,
+                covered,
+                hnsw_bytes,
+                &mut artifacts.hnsw_snapshots,
+            )
+            .await?;
         }
     }
 
     Ok(artifacts)
+}
+
+/// Versiegelt einen HNSW-Snapshot, schreibt ihn atomar und ersetzt den Vorgänger
+/// derselben Collection-Generation in `snapshots`.
+#[allow(clippy::too_many_arguments)]
+async fn write_hnsw_snapshot_artifact(
+    io: &crate::io_seam::StoreIo,
+    data_dir: &std::path::Path,
+    km: Option<&contextra_crypto::KeyManager>,
+    col: &contextra_ports::FrozenCollectionView,
+    seq_val: u64,
+    covered: u32,
+    hnsw_bytes: &[u8],
+    snapshots: &mut Vec<(u32, String)>,
+) -> Result<()> {
+    let prefix = format!(
+        "hnsw-t{}-c{}-g{}-",
+        col.tenant.as_u64(),
+        col.col.as_u32(),
+        col.gen.as_u64()
+    );
+    let name = format!("{prefix}s{seq_val:020}.bin");
+    let payload =
+        encode_hnsw_snapshot(km, col.tenant, col.col, col.gen, covered, &name, hnsw_bytes)?;
+    io.write_atomic(&data_dir.join(&name), payload).await?;
+    // Ein neuer Snapshot ersetzt den älteren derselben Collection-Generation.
+    snapshots.retain(|(_, f)| !f.starts_with(&prefix));
+    snapshots.push((covered, name));
+    Ok(())
 }
 
 /// Schneidet eine eingefrorene Sicht auf die Änderungen in `(since, cut]` zu (WPS-04).
@@ -370,9 +419,51 @@ fn segment_slot_ranges(
     ranges
 }
 
+/// Teilmenge einer Collection für den Slot-Bereich `[lo, hi)`.
+struct SegmentSlices {
+    vectors: Vec<(contextra_types::ChunkSlot, u32, Vec<f32>)>,
+    doc_lengths: Vec<(contextra_types::ChunkSlot, u32)>,
+    postings: Vec<(String, Vec<(contextra_types::ChunkSlot, u32)>)>,
+    vis: Vec<(contextra_types::ChunkSlot, CommitSeq, Option<CommitSeq>)>,
+}
+
+fn collect_segment_slices(
+    col: &contextra_ports::FrozenCollectionView,
+    (lo, hi): (u32, u32),
+) -> SegmentSlices {
+    let in_range = |s: &contextra_types::ChunkSlot| (lo..hi).contains(&s.as_u32());
+    SegmentSlices {
+        vectors: col
+            .vectors
+            .iter()
+            .filter(|(s, _, _)| in_range(s))
+            .cloned()
+            .collect(),
+        doc_lengths: col
+            .doc_lengths
+            .iter()
+            .filter(|(s, _)| in_range(s))
+            .copied()
+            .collect(),
+        postings: col
+            .text_postings
+            .iter()
+            .filter_map(|(term, list)| {
+                let l: Vec<_> = list.iter().filter(|(s, _)| in_range(s)).copied().collect();
+                (!l.is_empty()).then(|| (term.clone(), l))
+            })
+            .collect(),
+        vis: col
+            .vis_entries
+            .iter()
+            .filter(|(s, _, _)| in_range(s))
+            .copied()
+            .collect(),
+    }
+}
+
 /// Schreibt die `CSG2`-Segmente (Vektor, Text, Sichtbarkeit) einer Collection für
 /// `[lo, hi)` durabel (`write_atomic`) und hängt die Verweise an `out`.
-#[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 async fn write_collection_segments(
     io: &crate::io_seam::StoreIo,
@@ -388,62 +479,36 @@ async fn write_collection_segments(
     out: &mut Vec<crate::manifest::SegmentRef>,
 ) -> Result<()> {
     use crate::csg2::Csg2Kind;
-    let in_range = |s: &contextra_types::ChunkSlot| (lo..hi).contains(&s.as_u32());
-
-    let vectors: Vec<_> = col
-        .vectors
-        .iter()
-        .filter(|(s, _, _)| in_range(s))
-        .cloned()
-        .collect();
-    let doc_lengths: Vec<_> = col
-        .doc_lengths
-        .iter()
-        .filter(|(s, _)| in_range(s))
-        .copied()
-        .collect();
-    let postings: Vec<_> = col
-        .text_postings
-        .iter()
-        .filter_map(|(term, list)| {
-            let l: Vec<_> = list.iter().filter(|(s, _)| in_range(s)).copied().collect();
-            (!l.is_empty()).then(|| (term.clone(), l))
-        })
-        .collect();
-    let vis: Vec<_> = col
-        .vis_entries
-        .iter()
-        .filter(|(s, _, _)| in_range(s))
-        .copied()
-        .collect();
+    let slices = collect_segment_slices(col, (lo, hi));
 
     let mut encoded = Vec::with_capacity(3);
-    if !vectors.is_empty() {
+    if !slices.vectors.is_empty() {
         let (b, _, p) = crate::csg2::encode_csg2_vector(
             col.tenant,
             col.col,
             col.gen,
-            &vectors,
+            &slices.vectors,
             gated_slots,
             km,
         )?;
         encoded.push((Csg2Kind::Vector, "vec", b, p));
     }
-    if !doc_lengths.is_empty() || !postings.is_empty() {
+    if !slices.doc_lengths.is_empty() || !slices.postings.is_empty() {
         let (b, _, p) = crate::csg2::encode_csg2_text_with_fp(
             col.tenant,
             col.col,
             col.gen,
-            &doc_lengths,
-            &postings,
+            &slices.doc_lengths,
+            &slices.postings,
             gated_slots,
             km,
             col.text_analyzer_fp.unwrap_or(0),
         )?;
         encoded.push((Csg2Kind::Text, "txt", b, p));
     }
-    if !vis.is_empty() {
-        let (b, _, p) = crate::csg2::encode_csg2_vis(col.tenant, col.col, col.gen, &vis, km)?;
+    if !slices.vis.is_empty() {
+        let (b, _, p) =
+            crate::csg2::encode_csg2_vis(col.tenant, col.col, col.gen, &slices.vis, km)?;
         encoded.push((Csg2Kind::Vis, "vis", b, p));
     }
 
@@ -484,26 +549,39 @@ async fn write_collection_segments(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn build_and_commit_flush_sstable(
-    ctx: &FlushCtx,
-    flush_lock: crate::lsm::lock_order::Ranked<OwnedMutexGuard<()>>,
-    to_flush: Vec<Arc<MemTable>>,
-    sst_path: PathBuf,
-    cut_seq: CommitSeq,
-    wal_checkpoint: WalCheckpoint,
-    frozen_views: contextra_ports::FrozenViews,
-    chain_base: ChainBase,
-) -> Result<()> {
-    let storage = &ctx.deps;
-    let floor_seq = storage.snapshot_registry.min_active_seqno();
-    let mut history_floor = 0u64;
+/// Ergebnis des durablen SSTable-Baus für einen Flush vor dem Manifest-Commit.
+struct BuiltFlushSstable {
+    reader: Arc<SstableReader>,
+    output_guard: OutputGuard,
+    witness: DurableFileWitness,
+    stamp: u64,
+}
+
+/// Sammelt alle Einträge aus den eingefrorenen MemTables geordnet nach Schlüssel.
+fn collect_memtable_versions(
+    to_flush: &[Arc<MemTable>],
+) -> BTreeMap<Bytes, Vec<(Bytes, u64, u64)>> {
     let mut key_map: BTreeMap<Bytes, Vec<(Bytes, u64, u64)>> = BTreeMap::new();
-    for mt in &to_flush {
+    for mt in to_flush {
         for (k, v, seq, tx) in mt.iter() {
             key_map.entry(k).or_default().push((v, seq, tx));
         }
     }
+    key_map
+}
+
+/// Schreibt die eingefrorenen MemTables unter Berücksichtigung von Lösch-Gate und
+/// Snapshot-Horizont durabel als neue SSTable und öffnet deren Reader.
+async fn build_flush_sstable(
+    ctx: &FlushCtx,
+    to_flush: &[Arc<MemTable>],
+    sst_path: PathBuf,
+    cut_seq: CommitSeq,
+) -> Result<BuiltFlushSstable> {
+    let storage = &ctx.deps;
+    let floor_seq = storage.snapshot_registry.min_active_seqno();
+    let mut history_floor = 0u64;
+    let key_map = collect_memtable_versions(to_flush);
 
     let output_guard = OutputGuard::new(Arc::clone(storage.io.vfs()), sst_path.clone());
 
@@ -580,6 +658,28 @@ async fn build_and_commit_flush_sstable(
     );
     reader.set_oldest_tombstone_ms(stamp);
 
+    Ok(BuiltFlushSstable {
+        reader: Arc::new(reader),
+        output_guard,
+        witness,
+        stamp,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn build_and_commit_flush_sstable(
+    ctx: &FlushCtx,
+    flush_lock: crate::lsm::lock_order::Ranked<OwnedMutexGuard<()>>,
+    to_flush: Vec<Arc<MemTable>>,
+    sst_path: PathBuf,
+    cut_seq: CommitSeq,
+    wal_checkpoint: WalCheckpoint,
+    frozen_views: contextra_ports::FrozenViews,
+    chain_base: ChainBase,
+) -> Result<()> {
+    let storage = &ctx.deps;
+    let built = build_flush_sstable(ctx, &to_flush, sst_path, cut_seq).await?;
+
     let artifacts = write_fused_artifacts(
         &ctx.deps,
         ctx.erasure.gate_ref(),
@@ -591,7 +691,7 @@ async fn build_and_commit_flush_sstable(
     .await?;
 
     let edit = ManifestEdit::default()
-        .add_sst(witness, stamp)
+        .add_sst(built.witness, built.stamp)
         .checkpoint(wal_checkpoint)
         .artifacts(cut_seq, &artifacts)?;
 
@@ -602,10 +702,10 @@ async fn build_and_commit_flush_sstable(
         catalog_lock: Arc::clone(&storage.catalog_mutex).lock_owned().await,
         manifest: storage.manifest.clone(),
         edit,
-        output_guard,
+        output_guard: built.output_guard,
         state: Arc::clone(&storage.state),
         sstables: Arc::clone(&storage.sstables),
-        reader: Arc::new(reader),
+        reader: built.reader,
         sealed_wal_paths: Arc::clone(&storage.sealed_wal_paths),
         wal_anchor: Arc::clone(&storage.wal_anchor),
         wal_anchor_next: (wal_checkpoint.min_replay_seg_id, wal_checkpoint.anchor_tag),
@@ -623,20 +723,6 @@ async fn build_and_commit_flush_sstable(
 
     tracing::info!("Flushed memtable to SSTable: {} bytes", bytes_freed);
     Ok(())
-}
-
-async fn cleanup_sealed_wals(
-    sealed_wal_paths: &Arc<Mutex<Vec<PathBuf>>>,
-    pending_delete: &Arc<PendingDelete>,
-) {
-    let mut guard = sealed_wal_paths.lock().await;
-    if guard.is_empty() {
-        return;
-    }
-    let to_remove: Vec<PathBuf> = guard.drain(..).collect();
-    if let Err(e) = pending_delete.remove_after_commit(&to_remove).await {
-        tracing::warn!("Pending-delete for sealed MFW5 WALs deferred: {e}");
-    }
 }
 
 /// Slots einer Collection, die zum Freeze-Zeitpunkt ein Löschauftrag sperrt (`D-99`).
@@ -662,62 +748,6 @@ fn gated_slots_at_freeze(
         })
         .map(|(slot, _, _)| *slot)
         .collect()
-}
-
-/// Dateiklasse „abgeleitet“ (§3.1): vom Store aus Sichten erzeugt und jederzeit aus Manifest
-/// plus WAL ersetzbar. Nur solche Dateien darf die Mengendifferenz löschen.
-pub(crate) fn is_derived_file(name: &str) -> bool {
-    let hnsw = name.starts_with("hnsw-") && name.ends_with(".bin");
-    let segment = name.ends_with(".csg");
-    // Altformat (`store_format` 6): kommt nur als Rest eines Abbruchs vor.
-    let legacy_segment = name.ends_with(".vseg") || name.ends_with(".tseg");
-    hnsw || segment || legacy_segment
-}
-
-/// Segment-Id aus `wal_<id>.wal`, sonst `None`.
-fn wal_segment_id(name: &str) -> Option<u32> {
-    let digits = name.strip_prefix("wal_")?.strip_suffix(".wal")?;
-    // Fremde Namen sind keine Fehler, nur keine WAL-Segmente.
-    match digits.parse::<u32>() {
-        Ok(id) if digits.bytes().all(|b| b.is_ascii_digit()) => Some(id),
-        Ok(_) | Err(_) => None,
-    }
-}
-
-/// Entfernt überholte abgeleitete Dateien (ST-14) und WAL-Segmente unter dem neuen
-/// Checkpoint (ST-17, auch Reste früherer Läufe). Nur nach durablem Manifest aufrufen.
-///
-/// Arbeitet per Verzeichnis-Scan statt über eine Merkliste: Bleibt eine Datei nach einem
-/// Fehler liegen (oder stammt sie aus einem Lauf vor einem Absturz), räumt der nächste
-/// Flush sie mit ab. Gelöscht wird über `PendingDelete` (Liste, `remove`, `sync_dir`).
-pub(crate) async fn cleanup_obsolete_artifacts(
-    io: &crate::io_seam::StoreIo,
-    data_dir: &std::path::Path,
-    keep: &std::collections::BTreeSet<String>,
-    min_replay_seg_id: u32,
-    pending_delete: &PendingDelete,
-) -> Result<()> {
-    let obsolete: Vec<PathBuf> = io
-        .read_dir(data_dir)
-        .await?
-        .into_iter()
-        .filter(|path| {
-            path.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|name| {
-                    // WPS-05: Mengendifferenz „abgeleitete Dateien − Manifest-Referenzen“.
-                    let stale_artifact = is_derived_file(name) && !keep.contains(name);
-                    let stale_wal = wal_segment_id(name).is_some_and(|id| id < min_replay_seg_id);
-                    stale_artifact || stale_wal
-                })
-        })
-        .map(|path| data_dir.join(path.file_name().unwrap_or_default()))
-        .collect();
-    pending_delete
-        .remove_after_commit(&obsolete)
-        .await
-        .map_err(|e| ContextraError::Storage(format!("artifact cleanup: {e}").into()))?;
-    Ok(())
 }
 
 struct FlushCommit {

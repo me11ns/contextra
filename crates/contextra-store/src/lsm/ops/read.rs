@@ -58,6 +58,29 @@ pub(super) async fn get(storage: &LsmStorage, key: &[u8]) -> Result<Option<Bytes
     storage.get_at_seq(key, snapshot_seq).await
 }
 
+/// Prüft Tombstone-Bit und aktives Löschgate live für eine gefundene Version (`INV-DELETE-2`).
+///
+/// Liefert `Some(val)` nur, wenn die Version weder gelöscht noch durch das Gate gesperrt ist.
+#[inline]
+fn visible_value(
+    gate: &crate::erasure::gate::StoreGate,
+    key: &[u8],
+    val: Bytes,
+    seq: u64,
+) -> Option<Bytes> {
+    if (seq & TOMBSTONE_BIT) != 0 {
+        return None;
+    }
+    if gate.is_active()
+        && gate
+            .check_version(key, contextra_types::Seq(seq & !TOMBSTONE_BIT))
+            .is_blocked()
+    {
+        return None;
+    }
+    Some(val)
+}
+
 pub(super) async fn get_at_seq(
     storage: &LsmStorage,
     key: &[u8],
@@ -76,35 +99,14 @@ pub(super) async fn get_at_seq(
     };
 
     let gate = storage.erasure.gate_ref();
-    let gate_active = gate.is_active();
 
     if let Some((val, seq, _tx)) = memtable.get_at_seq(key, eff_seq, snapshot_tx) {
-        if (seq & TOMBSTONE_BIT) != 0 {
-            return Ok(None);
-        }
-        if gate_active
-            && gate
-                .check_version(key, contextra_types::Seq(seq & !TOMBSTONE_BIT))
-                .is_blocked()
-        {
-            return Ok(None);
-        }
-        return Ok(Some(val));
+        return Ok(visible_value(gate, key, val, seq));
     }
 
     for mt in immutable_memtables.iter().rev() {
         if let Some((val, seq, _tx)) = mt.get_at_seq(key, eff_seq, snapshot_tx) {
-            if (seq & TOMBSTONE_BIT) != 0 {
-                return Ok(None);
-            }
-            if gate_active
-                && gate
-                    .check_version(key, contextra_types::Seq(seq & !TOMBSTONE_BIT))
-                    .is_blocked()
-            {
-                return Ok(None);
-            }
-            return Ok(Some(val));
+            return Ok(visible_value(gate, key, val, seq));
         }
     }
 
@@ -119,17 +121,9 @@ pub(super) async fn get_at_seq(
             continue;
         }
         if let Some((val, seq, _tx)) = sst.get_at(key, eff_seq, snapshot_tx).await? {
-            if (seq & TOMBSTONE_BIT) != 0 {
-                return Ok(None);
-            }
-            if gate_active
-                && gate
-                    .check_version(key, contextra_types::Seq(seq & !TOMBSTONE_BIT))
-                    .is_blocked()
-            {
-                return Ok(None);
-            }
-            return Ok(Some(Bytes::copy_from_slice(&val)));
+            // `search_block` liefert ein `block.slice(..)`. Die Kopie löst den Wert vom
+            // gesamten SSTable-Block, damit dieser (samt Geschwistereinträgen) freigegeben wird.
+            return Ok(visible_value(gate, key, val, seq).map(|v| Bytes::copy_from_slice(&v)));
         }
     }
 
