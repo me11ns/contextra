@@ -167,6 +167,10 @@ fn run_command(cmd: Command, env: &BTreeMap<String, String>) -> Result<(), CliEr
             let (out, code) = build_runtime()?.block_on(commands::erase_tenant(&dir, args, env))?;
             emit_with_code(&out, code, "erase-tenant nicht vollständig (siehe Ausgabe)")
         }
+        Command::Hold(args) => {
+            let dir = resolve_existing_data_dir(args.data_dir.clone(), env)?;
+            emit(&build_runtime()?.block_on(commands::hold(&dir, args, env))?)
+        }
         Command::Purge(args) => {
             let dir = resolve_existing_data_dir(args.data_dir.clone(), env)?;
             let (out, code) = build_runtime()?.block_on(commands::purge(&dir, args, env))?;

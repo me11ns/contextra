@@ -38,6 +38,9 @@ pub struct ToolDefinition {
 /// | `contextra_drop_collection` | `DatabaseErase` | Delete entire collection |
 /// | `contextra_erase` | `DatabaseErase` | Permanently erase a scope |
 /// | `contextra_purge` | `DatabaseErase` | Physically purge all retired data and expired receipts |
+/// | `contextra_hold_set` | `DatabaseErase` | Set a legal hold on a source |
+/// | `contextra_hold_release` | `DatabaseErase` | Release a legal hold on a source |
+/// | `contextra_hold_state` | `DatabaseRead` | Read active legal holds for a source |
 /// | `contextra_erase_status` | `DatabaseRead` | Read erase progress |
 /// | `contextra_erase_dry_run` | `DatabaseRead` | Preview erase counts |
 /// | `contextra_recall` | `DatabaseRead` | Token-budgeted context packing with `install.key` framing |
@@ -194,6 +197,50 @@ pub const TOOL_REGISTRY: &[ToolDefinition] = &[
                 "confirm": { "type": "boolean" }
             },
             "required": ["confirm"]
+        }),
+    },
+    ToolDefinition {
+        name: "contextra_hold_set",
+        category: ToolCategory::DatabaseErase,
+        description: "Set a legal hold on all documents of a source. While any hold is active, updates and logical deletes fail and physical erase reports restricted. Requires --allow-write, --allow-erase, and confirm=true.",
+        input_schema: || json!({
+            "type": "object",
+            "properties": {
+                "collection": { "type": "string", "default": "default" },
+                "source":     { "type": "string" },
+                "hold_id":    { "type": "string" },
+                "reason":     { "type": "string" },
+                "confirm":    { "type": "boolean" }
+            },
+            "required": ["source", "hold_id", "reason", "confirm"]
+        }),
+    },
+    ToolDefinition {
+        name: "contextra_hold_release",
+        category: ToolCategory::DatabaseErase,
+        description: "Release a legal hold on a source. If it was the last hold and a physical erase was previously requested, that erase completes immediately. Requires --allow-write, --allow-erase, and confirm=true.",
+        input_schema: || json!({
+            "type": "object",
+            "properties": {
+                "collection": { "type": "string", "default": "default" },
+                "source":     { "type": "string" },
+                "hold_id":    { "type": "string" },
+                "confirm":    { "type": "boolean" }
+            },
+            "required": ["source", "hold_id", "confirm"]
+        }),
+    },
+    ToolDefinition {
+        name: "contextra_hold_state",
+        category: ToolCategory::DatabaseRead,
+        description: "Read the active legal holds and restricted flag for a source.",
+        input_schema: || json!({
+            "type": "object",
+            "properties": {
+                "collection": { "type": "string", "default": "default" },
+                "source":     { "type": "string" }
+            },
+            "required": ["source"]
         }),
     },
     ToolDefinition {

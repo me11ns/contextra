@@ -940,7 +940,9 @@ async fn absolute_path(source: &str) -> Result<String, ContextraError> {
 }
 
 /// Lebende Dokumente je Quellen-URI. Einmal je Auftrag gelesen, nicht je Quelle.
-fn keys_by_uri(col: &CollectionHandle) -> Result<BTreeMap<String, Vec<DocKey>>, ContextraError> {
+pub(crate) fn keys_by_uri(
+    col: &CollectionHandle,
+) -> Result<BTreeMap<String, Vec<DocKey>>, ContextraError> {
     let principal = Principal::for_tenant(col.tenant());
     let mut by_uri: BTreeMap<String, Vec<DocKey>> = BTreeMap::new();
     for (key, source) in col.sources(&principal)? {
@@ -953,7 +955,7 @@ fn keys_by_uri(col: &CollectionHandle) -> Result<BTreeMap<String, Vec<DocKey>>, 
 /// Vorschau) zählen auch ausgeblendete, gesperrte und unbelegt gelöschte Kandidaten (`B-1011`);
 /// ohne nur, wenn nichts Lebendes da ist. Nie leer: Eine unbekannte Quelle ergibt den
 /// abgeleiteten Schlüssel und damit `NotFound`.
-async fn resolve(
+pub(crate) async fn resolve(
     col: &CollectionHandle,
     by_uri: &BTreeMap<String, Vec<DocKey>>,
     source: &str,

@@ -2,7 +2,7 @@
 
 use contextra::{
     BatchEraseReport, ByteScanReport, ErasePreview, EraseReport, EraseStage, ErasureBacklog,
-    ErasureEvidence, IngestReport, PurgeBasis, SearchResponse, VerifyReport,
+    ErasureEvidence, HoldState, IngestReport, PurgeBasis, SearchResponse, VerifyReport,
 };
 use contextra::{DoctorReport, WalSegment};
 use contextra_mcp::runtime_helpers::{
@@ -383,6 +383,75 @@ fn basis_label(basis: PurgeBasis) -> &'static str {
         PurgeBasis::Seal => "seal",
         _ => "unbekannt",
     }
+}
+
+/// Formatiert die Bestätigung von `hold set`.
+///
+/// # Errors
+/// Bei einem Serialisierungsfehler.
+pub fn format_hold_set(
+    collection: &str,
+    source: &str,
+    hold_id: &str,
+    reason: &str,
+    json: bool,
+) -> Result<String, CliError> {
+    if json {
+        return to_json(&serde_json::json!({
+            "action": "set",
+            "collection": collection,
+            "source": source,
+            "hold_id": hold_id,
+            "reason": reason,
+            "ok": true,
+        }));
+    }
+    Ok(format!(
+        "hold=set collection={} source={} hold_id={} reason={}",
+        printable(collection),
+        printable(source),
+        printable(hold_id),
+        printable(reason),
+    ))
+}
+
+/// Formatiert den [`HoldState`] von `hold release` oder `hold state`.
+///
+/// # Errors
+/// Bei einem Serialisierungsfehler.
+pub fn format_hold_state(
+    action: &str,
+    collection: &str,
+    source: &str,
+    state: &HoldState,
+    json: bool,
+) -> Result<String, CliError> {
+    if json {
+        return to_json(&serde_json::json!({
+            "action": action,
+            "collection": collection,
+            "source": source,
+            "restricted": state.restricted,
+            "holds": state.holds,
+        }));
+    }
+    let holds = if state.holds.is_empty() {
+        "-".to_string()
+    } else {
+        state
+            .holds
+            .iter()
+            .map(|h| printable(h))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    Ok(format!(
+        "hold={} collection={} source={} restricted={} holds={holds}",
+        printable(action),
+        printable(collection),
+        printable(source),
+        state.restricted,
+    ))
 }
 
 /// Formatiert einen [`VerifyReport`] als JSON oder Zusammenfassung.

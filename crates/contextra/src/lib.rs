@@ -30,6 +30,7 @@
 #![forbid(unsafe_code)]
 
 pub mod builder;
+mod compliance;
 mod erase;
 mod health;
 mod ingest;
@@ -42,6 +43,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub use builder::ContextraBuilder;
+pub use compliance::{compliance, ComplianceHandle};
 use contextra_engine::Engine;
 pub use contextra_engine::{
     BatchEraseItem, DerivedPolicy, DiskFinding, EraseOptions, ErasePreview, ErasureBacklog,
@@ -63,7 +65,7 @@ pub use contextra_engine::{
 };
 pub use contextra_ingest::sections::Section;
 pub use contextra_ports::clock::Clock;
-pub use contextra_store::{OpenReport, WalTailLossReport, WalTailPolicy};
+pub use contextra_store::{HoldState, OpenReport, WalTailLossReport, WalTailPolicy};
 pub use contextra_types::{
     encode_hex, AwaitLevel, CollectionName, ContextraError, DocKey, ErasureException,
     ErasurePolicy, ErasureReason, ErrorClass, TenantId,

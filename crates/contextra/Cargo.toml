@@ -78,3 +78,7 @@ path = "tests/tenant.rs"
 [[test]]
 name = "reingest_nach_loeschung"
 path = "tests/reingest_nach_loeschung.rs"
+
+[[test]]
+name = "legal_hold"
+path = "tests/legal_hold.rs"

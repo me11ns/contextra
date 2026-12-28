@@ -30,6 +30,9 @@ Nutzung:
   contextra erase-tenant [--reason <GRUND>] [--cascade|--keep-derived --confirm-keep-derived] [--data-dir <PFAD>] [--json]
   contextra purge [--data-dir <PFAD>] [--json]
   contextra delete <QUELLE> [--cascade|--keep-derived --confirm-keep-derived] [--data-dir <PFAD>] [--collection <NAME>] [--report <DATEI.json>] [--json]
+  contextra hold set <QUELLE> --hold-id <ID> --reason <GRUND> [--collection <NAME>] [--data-dir <PFAD>] [--json]
+  contextra hold release <QUELLE> --hold-id <ID> [--collection <NAME>] [--data-dir <PFAD>] [--json]
+  contextra hold state <QUELLE> [--collection <NAME>] [--data-dir <PFAD>] [--json]
   contextra verify-erased <QUELLE> [--collection <NAME>] [--data-dir <PFAD>] [--json]
   contextra verify-erased --bytes <BYTEFOLGE> [--data-dir <PFAD>] [--json]
   contextra doctor [--data-dir <PFAD>] [--json] [--embedder ollama|openai|none] [--embed-url <URL>] [--embed-model <NAME>]
@@ -259,6 +262,42 @@ pub struct VerifyErasedArgs {
     pub json: bool,
 }
 
+/// Aktion von `contextra hold`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HoldAction {
+    /// Legal Hold setzen.
+    Set {
+        /// Eindeutige Hold-Kennung.
+        hold_id: String,
+        /// Begründung der Sperre.
+        reason: String,
+    },
+    /// Legal Hold aufheben.
+    Release {
+        /// Aufzuhebende Hold-Kennung.
+        hold_id: String,
+    },
+    /// Aktuellen Hold-Zustand abfragen.
+    State,
+}
+
+/// Argumente von `contextra hold`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HoldArgs {
+    /// Aktion (`set`, `release`, `state`).
+    pub action: HoldAction,
+    /// Quelle (Pfad oder URI wie beim Einlesen).
+    pub source: String,
+    /// Datenverzeichnis.
+    pub data_dir: Option<PathBuf>,
+    /// Optionales Betriebsprofil (`micro`, `edge`, `standard`, `regulated`).
+    pub profile: Option<String>,
+    /// Ziel-Collection.
+    pub collection: String,
+    /// Ausgabe als JSON.
+    pub json: bool,
+}
+
 /// Argumente von `contextra purge`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct PurgeArgs {
@@ -329,6 +368,8 @@ pub enum Command {
     DropCollection(DropCollectionArgs),
     /// `contextra erase-tenant`.
     EraseTenant(EraseTenantArgs),
+    /// `contextra hold`.
+    Hold(HoldArgs),
     /// `contextra purge`.
     Purge(PurgeArgs),
     /// `contextra verify-erased`.
@@ -419,6 +460,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, &'static s
             parse_drop_collection(args, profile).map(Command::DropCollection)
         }
         Some("erase-tenant") => parse_erase_tenant(args, profile).map(Command::EraseTenant),
+        Some("hold") => parse_hold(args, profile).map(Command::Hold),
         Some("purge") => parse_purge(args, profile).map(Command::Purge),
         Some("verify-erased") => parse_verify_erased(args, profile).map(Command::VerifyErased),
         Some("doctor") => parse_doctor(args, profile).map(Command::Doctor),
@@ -867,6 +909,74 @@ fn parse_erase_tenant(
     })
 }
 
+fn parse_hold(
+    mut args: impl Iterator<Item = OsString>,
+    profile: Option<String>,
+) -> Result<HoldArgs, &'static str> {
+    enum Kind {
+        Set,
+        Release,
+        State,
+    }
+    let kind = match args.next().as_deref().and_then(|a| a.to_str()) {
+        Some("set") => Kind::Set,
+        Some("release") => Kind::Release,
+        Some("state") => Kind::State,
+        _ => return Err(USAGE),
+    };
+    let mut source: Option<String> = None;
+    let mut hold_id: Option<String> = None;
+    let mut reason: Option<String> = None;
+    let mut data_dir: Option<PathBuf> = None;
+    let mut collection = DEFAULT_COLLECTION.to_string();
+    let mut json = false;
+
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--data-dir") => data_dir = Some(args.next().ok_or(USAGE)?.into()),
+            Some("--collection") => collection = next_text(&mut args)?,
+            Some("--json") => json = true,
+            Some("--hold-id") if !matches!(kind, Kind::State) => {
+                if hold_id.replace(next_text(&mut args)?).is_some() {
+                    return Err(USAGE);
+                }
+            }
+            Some("--reason") if matches!(kind, Kind::Set) => {
+                if reason.replace(next_text(&mut args)?).is_some() {
+                    return Err(USAGE);
+                }
+            }
+            _ if is_flag(&arg) => return Err(USAGE),
+            _ => {
+                if source.is_some() {
+                    return Err(USAGE);
+                }
+                source = Some(arg.into_string().map_err(|_| USAGE)?);
+            }
+        }
+    }
+
+    let source = source.ok_or(USAGE)?;
+    let action = match kind {
+        Kind::Set => HoldAction::Set {
+            hold_id: hold_id.ok_or(USAGE)?,
+            reason: reason.ok_or(USAGE)?,
+        },
+        Kind::Release => HoldAction::Release {
+            hold_id: hold_id.ok_or(USAGE)?,
+        },
+        Kind::State => HoldAction::State,
+    };
+    Ok(HoldArgs {
+        action,
+        source,
+        data_dir,
+        profile,
+        collection,
+        json,
+    })
+}
+
 fn parse_verify_erased(
     mut args: impl Iterator<Item = OsString>,
     profile: Option<String>,
@@ -1240,6 +1350,82 @@ mod tests {
             run(&["erase-tenant", "--cascade", "--keep-derived"]),
             Err(USAGE)
         );
+    }
+
+    #[test]
+    fn parses_hold_subcommand() {
+        assert_eq!(
+            run(&[
+                "hold",
+                "set",
+                "docs/a.md",
+                "--hold-id",
+                "h-1",
+                "--reason",
+                "rechtsstreit",
+                "--collection",
+                "akten",
+                "--data-dir",
+                "/d",
+                "--json",
+            ]),
+            Ok(Command::Hold(HoldArgs {
+                action: HoldAction::Set {
+                    hold_id: "h-1".to_string(),
+                    reason: "rechtsstreit".to_string(),
+                },
+                source: "docs/a.md".to_string(),
+                data_dir: Some(PathBuf::from("/d")),
+                profile: None,
+                collection: "akten".to_string(),
+                json: true,
+            }))
+        );
+        assert_eq!(
+            run(&["hold", "release", "docs/a.md", "--hold-id", "h-1"]),
+            Ok(Command::Hold(HoldArgs {
+                action: HoldAction::Release {
+                    hold_id: "h-1".to_string(),
+                },
+                source: "docs/a.md".to_string(),
+                data_dir: None,
+                profile: None,
+                collection: DEFAULT_COLLECTION.to_string(),
+                json: false,
+            }))
+        );
+        assert_eq!(
+            run(&["hold", "state", "docs/a.md", "--json"]),
+            Ok(Command::Hold(HoldArgs {
+                action: HoldAction::State,
+                source: "docs/a.md".to_string(),
+                data_dir: None,
+                profile: None,
+                collection: DEFAULT_COLLECTION.to_string(),
+                json: true,
+            }))
+        );
+        // Fehlfälle
+        assert_eq!(run(&["hold"]), Err(USAGE));
+        assert_eq!(run(&["hold", "unknown", "a"]), Err(USAGE));
+        assert_eq!(run(&["hold", "set", "a", "--hold-id", "h-1"]), Err(USAGE));
+        assert_eq!(run(&["hold", "set", "a", "--reason", "r"]), Err(USAGE));
+        assert_eq!(
+            run(&["hold", "set", "--hold-id", "h-1", "--reason", "r"]),
+            Err(USAGE)
+        );
+        assert_eq!(
+            run(&["hold", "set", "a", "b", "--hold-id", "h-1", "--reason", "r"]),
+            Err(USAGE)
+        );
+        assert_eq!(run(&["hold", "release", "a"]), Err(USAGE));
+        assert_eq!(
+            run(&["hold", "release", "a", "--hold-id", "h-1", "--reason", "r"]),
+            Err(USAGE)
+        );
+        assert_eq!(run(&["hold", "state", "a", "--hold-id", "h-1"]), Err(USAGE));
+        assert_eq!(run(&["hold", "state", "a", "--reason", "r"]), Err(USAGE));
+        assert_eq!(run(&["hold", "state"]), Err(USAGE));
     }
 
     #[test]

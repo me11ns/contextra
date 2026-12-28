@@ -93,7 +93,7 @@ async fn test_tools_list_returns_all_tools() {
         .unwrap() // unwrap
         .clone();
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-    assert_eq!(tools.len(), 15);
+    assert_eq!(tools.len(), 18);
     assert!(names.contains(&"contextra_search"));
     assert!(names.contains(&"contextra_insert"));
     assert!(names.contains(&"contextra_get"));
@@ -106,6 +106,9 @@ async fn test_tools_list_returns_all_tools() {
     assert!(names.contains(&"contextra_drop_collection"));
     assert!(names.contains(&"contextra_erase"));
     assert!(names.contains(&"contextra_purge"));
+    assert!(names.contains(&"contextra_hold_set"));
+    assert!(names.contains(&"contextra_hold_release"));
+    assert!(names.contains(&"contextra_hold_state"));
     assert!(names.contains(&"contextra_erase_status"));
     assert!(names.contains(&"contextra_erase_dry_run"));
     assert!(names.contains(&"contextra_recall"));
@@ -185,6 +188,9 @@ async fn test_inv_mcp_classify_1_tools_list_classification_completeness_and_mapp
         ("contextra_drop_collection", ToolCategory::DatabaseErase),
         ("contextra_erase", ToolCategory::DatabaseErase),
         ("contextra_purge", ToolCategory::DatabaseErase),
+        ("contextra_hold_set", ToolCategory::DatabaseErase),
+        ("contextra_hold_release", ToolCategory::DatabaseErase),
+        ("contextra_hold_state", ToolCategory::DatabaseRead),
         ("contextra_erase_status", ToolCategory::DatabaseRead),
         ("contextra_erase_dry_run", ToolCategory::DatabaseRead),
         ("contextra_recall", ToolCategory::DatabaseRead),
@@ -1296,6 +1302,7 @@ fn tools_list_entspricht_spec_9_3() {
         ("contextra_explain", ToolCategory::DatabaseRead),
         ("contextra_erase_status", ToolCategory::DatabaseRead),
         ("contextra_erase_dry_run", ToolCategory::DatabaseRead),
+        ("contextra_hold_state", ToolCategory::DatabaseRead),
         // DatabaseWrite (--allow-write)
         ("contextra_insert", ToolCategory::DatabaseWrite),
         ("contextra_upsert", ToolCategory::DatabaseWrite),
@@ -1306,6 +1313,8 @@ fn tools_list_entspricht_spec_9_3() {
         ("contextra_drop_collection", ToolCategory::DatabaseErase),
         ("contextra_erase", ToolCategory::DatabaseErase),
         ("contextra_purge", ToolCategory::DatabaseErase),
+        ("contextra_hold_set", ToolCategory::DatabaseErase),
+        ("contextra_hold_release", ToolCategory::DatabaseErase),
     ]);
 
     let actual: BTreeMap<&'static str, ToolCategory> = TOOL_REGISTRY
@@ -2330,4 +2339,219 @@ async fn d224_drop_collection_erfordert_allow_erase_und_sperrt_default() {
     assert_eq!(ok["ok"], true, "{ok}");
     assert_eq!(ok["collection"], "regulaer", "{ok}");
     assert_eq!(ok["stage"], "purged", "{ok}");
+}
+
+/// `D-231`: `contextra_hold_set` und `contextra_hold_release` verlangen `allow_db_writes`,
+/// `allow_erase` und `confirm: true`; `contextra_hold_state` bleibt lesend erreichbar.
+#[tokio::test]
+async fn d231_hold_berechtigung_und_confirm_gate() {
+    // 1. Read-Only-Server lehnt set/release ab.
+    let (ro, _tmp_ro) = create_mock_server_with_write(false).await;
+    for (tool, params) in [
+        (
+            "contextra_hold_set",
+            json!({"source": "d1", "hold_id": "h1", "reason": "az-1", "confirm": true}),
+        ),
+        (
+            "contextra_hold_release",
+            json!({"source": "d1", "hold_id": "h1", "confirm": true}),
+        ),
+    ] {
+        let err = ro
+            .handle(make_request(tool, params))
+            .await
+            .error
+            .expect("Read-Only muss Hold-Änderung sperren");
+        assert_eq!(err.code, -32602);
+        assert!(err.message.contains("erase disabled"), "{}", err.message);
+    }
+
+    // 2. Write-Server ohne allow_erase lehnt set/release ab.
+    let (no_erase, _tmp_ne) = create_mock_server_with_write(true).await;
+    tool_json(
+        no_erase
+            .handle(make_request(
+                "contextra_insert",
+                json!({"id": "d1", "text": "Beweisstueck"}),
+            ))
+            .await,
+    );
+    for (tool, params) in [
+        (
+            "contextra_hold_set",
+            json!({"source": "d1", "hold_id": "h1", "reason": "az-1", "confirm": true}),
+        ),
+        (
+            "contextra_hold_release",
+            json!({"source": "d1", "hold_id": "h1", "confirm": true}),
+        ),
+    ] {
+        let err = no_erase
+            .handle(make_request(tool, params))
+            .await
+            .error
+            .expect("ohne allow_erase muss Hold-Änderung abgelehnt werden");
+        assert_eq!(err.code, -32602);
+        assert!(err.message.contains("erase disabled"), "{}", err.message);
+    }
+    // `contextra_hold_state` bleibt auch ohne `allow_erase` abrufbar.
+    let state = tool_json(
+        no_erase
+            .handle(make_request(
+                "contextra_hold_state",
+                json!({"source": "d1"}),
+            ))
+            .await,
+    );
+    assert_eq!(state["holds"], json!([]));
+    assert_eq!(state["restricted"], false);
+
+    // 3. Mit allow_erase wird fehlendes oder falsches `confirm` abgelehnt.
+    let (base, _tmp) = create_mock_server_with_write(true).await;
+    let server =
+        McpServer::with_sandbox(base.db.clone(), base.embedder.clone(), base.sandbox.clone())
+            .with_erase_enabled(true);
+    for bad_confirm in [json!(false), json!("true"), Value::Null] {
+        let err = server
+            .handle(make_request(
+                "contextra_hold_set",
+                json!({"source": "d1", "hold_id": "h1", "reason": "az-1", "confirm": bad_confirm}),
+            ))
+            .await
+            .error
+            .expect("ohne confirm: true muss hold_set abgelehnt werden");
+        assert_eq!(err.code, -32602);
+        assert!(err.message.contains("confirm"), "{}", err.message);
+
+        let err_rel = server
+            .handle(make_request(
+                "contextra_hold_release",
+                json!({"source": "d1", "hold_id": "h1", "confirm": bad_confirm}),
+            ))
+            .await
+            .error
+            .expect("ohne confirm: true muss hold_release abgelehnt werden");
+        assert_eq!(err_rel.code, -32602);
+        assert!(err_rel.message.contains("confirm"), "{}", err_rel.message);
+    }
+}
+
+/// `D-231`: Vollständiger Ablauf `set` → `erase` (`restricted`) → `state` → `release` → `erase` (`purged`).
+#[tokio::test(flavor = "multi_thread")]
+async fn d231_hold_zyklus_set_restricted_state_release_purged() {
+    let (base, _tmp) = create_mock_server_with_write(true).await;
+    let server =
+        McpServer::with_sandbox(base.db.clone(), base.embedder.clone(), base.sandbox.clone())
+            .with_erase_enabled(true);
+
+    // 1. Dokument anlegen.
+    tool_json(
+        server
+            .handle(make_request(
+                "contextra_insert",
+                json!({"id": "hold-doc-1", "text": "Vertrauliche Akte fuer Legal Hold"}),
+            ))
+            .await,
+    );
+
+    // 2. Legal Hold setzen.
+    let set = tool_json(
+        server
+            .handle(make_request(
+                "contextra_hold_set",
+                json!({
+                    "source": "hold-doc-1",
+                    "hold_id": "az-2026-01",
+                    "reason": "Rechtsstreit",
+                    "confirm": true
+                }),
+            ))
+            .await,
+    );
+    assert_eq!(set["ok"], true, "{set}");
+    assert_eq!(set["hold_id"], "az-2026-01", "{set}");
+    assert_eq!(set["restricted"], true, "{set}");
+
+    // 3. Physisches Löschen unter aktivem Hold meldet `restricted` (nie `purged`).
+    let restricted = tool_json(
+        server
+            .handle(make_request(
+                "contextra_erase",
+                json!({
+                    "scope": "document",
+                    "id": "hold-doc-1",
+                    "reason": "user_request",
+                    "await": "purged",
+                    "confirm": true
+                }),
+            ))
+            .await,
+    );
+    assert_eq!(restricted["ok"], false, "{restricted}");
+    assert_eq!(restricted["restricted"], true, "{restricted}");
+    assert_eq!(restricted["purged"], false, "{restricted}");
+    assert_eq!(restricted["state"], "restricted", "{restricted}");
+
+    // 4. Zustand prüfen.
+    let state = tool_json(
+        server
+            .handle(make_request(
+                "contextra_hold_state",
+                json!({"source": "hold-doc-1"}),
+            ))
+            .await,
+    );
+    assert_eq!(state["holds"], json!(["az-2026-01"]), "{state}");
+    assert_eq!(state["restricted"], true, "{state}");
+
+    // 5. Hold aufheben.
+    let released = tool_json(
+        server
+            .handle(make_request(
+                "contextra_hold_release",
+                json!({
+                    "source": "hold-doc-1",
+                    "hold_id": "az-2026-01",
+                    "confirm": true
+                }),
+            ))
+            .await,
+    );
+    assert_eq!(released["ok"], true, "{released}");
+    assert_eq!(released["holds"], json!([]), "{released}");
+    assert_eq!(released["restricted"], false, "{released}");
+
+    // 6. Abschließendes physisches Löschen liefert `purged`.
+    let status_after_release = tool_json(
+        server
+            .handle(make_request(
+                "contextra_erase_status",
+                json!({"id": "hold-doc-1"}),
+            ))
+            .await,
+    );
+    if status_after_release["state"] != "purged" {
+        let erased = tool_json(
+            server
+                .handle(make_request(
+                    "contextra_erase",
+                    json!({
+                        "scope": "document",
+                        "id": "hold-doc-1",
+                        "reason": "user_request",
+                        "await": "purged",
+                        "confirm": true
+                    }),
+                ))
+                .await,
+        );
+        assert_eq!(erased["ok"], true, "{erased}");
+        assert_eq!(erased["purged"], true, "{erased}");
+        assert_eq!(erased["state"], "purged", "{erased}");
+    } else {
+        assert_eq!(
+            status_after_release["purged"], true,
+            "{status_after_release}"
+        );
+    }
 }

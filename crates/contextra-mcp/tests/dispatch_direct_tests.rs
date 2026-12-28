@@ -127,7 +127,7 @@ async fn test_dispatch_tools_list() {
 
     let result = resp.result.expect("result present");
     let tools = result["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 15);
+    assert_eq!(tools.len(), 18);
 
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(names.contains(&"contextra_search"));
@@ -142,6 +142,9 @@ async fn test_dispatch_tools_list() {
     assert!(names.contains(&"contextra_drop_collection"));
     assert!(names.contains(&"contextra_erase"));
     assert!(names.contains(&"contextra_purge"));
+    assert!(names.contains(&"contextra_hold_set"));
+    assert!(names.contains(&"contextra_hold_release"));
+    assert!(names.contains(&"contextra_hold_state"));
     assert!(names.contains(&"contextra_erase_status"));
     assert!(names.contains(&"contextra_erase_dry_run"));
 }

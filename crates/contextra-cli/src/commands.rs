@@ -24,8 +24,8 @@ use crate::error::{exit_code, exit_code_for, CliError, EXIT_POLICY};
 use crate::output;
 use crate::{
     DeleteArgs, DoctorArgs, DropCollectionArgs, EmbedderArgs, EraseArgs, EraseStageArg,
-    EraseTenantArgs, IngestArgs, PurgeArgs, ReembedArgs, SearchArgs, VerifyErasedArgs,
-    VerifyTarget, WalInspectArgs, WalRepairArgs,
+    EraseTenantArgs, HoldAction, HoldArgs, IngestArgs, PurgeArgs, ReembedArgs, SearchArgs,
+    VerifyErasedArgs, VerifyTarget, WalInspectArgs, WalRepairArgs,
 };
 
 async fn open_db(
@@ -527,6 +527,70 @@ fn erase_exit(residue: bool, failed: &[u8], stage: Option<EraseStage>, target: E
     } else {
         0
     }
+}
+
+/// Führt `contextra hold` aus: setzt, hebt auf oder liest einen Legal Hold über
+/// `contextra::compliance(&db)` (`D-231`, `L-8`).
+///
+/// # Errors
+/// `NotFound` ohne Datenverzeichnis, Collection, Quelle oder Hold; `PolicyViolation`
+/// (Exit `10`) bei Richtlinienverstoß; sonst Store-Fehler.
+pub async fn hold(
+    data_dir: &Path,
+    args: HoldArgs,
+    env: &BTreeMap<String, String>,
+) -> Result<String, CliError> {
+    let profile = config::resolve_profile(args.profile.as_deref(), env)?;
+    let _collection = collection_name(&args.collection)?;
+    require_data_dir(data_dir)?;
+    let db = open_db(data_dir, None, profile, env).await?;
+    let compliance = contextra::compliance(&db);
+    let (out, close_err) = match &args.action {
+        HoldAction::Set { hold_id, reason } => {
+            let result = compliance
+                .set_hold(&args.collection, &args.source, hold_id, reason)
+                .await;
+            let ((), close_err) = finish_db_preserving(db, result).await?;
+            let formatted = output::format_hold_set(
+                &args.collection,
+                &args.source,
+                hold_id,
+                reason,
+                args.json,
+            )?;
+            (formatted, close_err)
+        }
+        HoldAction::Release { hold_id } => {
+            let result = compliance
+                .release_hold(&args.collection, &args.source, hold_id)
+                .await;
+            let (state, close_err) = finish_db_preserving(db, result).await?;
+            let formatted = output::format_hold_state(
+                "release",
+                &args.collection,
+                &args.source,
+                &state,
+                args.json,
+            )?;
+            (formatted, close_err)
+        }
+        HoldAction::State => {
+            let result = compliance.hold_state(&args.collection, &args.source).await;
+            let (state, close_err) = finish_db_preserving(db, result).await?;
+            let formatted = output::format_hold_state(
+                "state",
+                &args.collection,
+                &args.source,
+                &state,
+                args.json,
+            )?;
+            (formatted, close_err)
+        }
+    };
+    if let Some(err) = close_err {
+        return Err(err.with_stdout(out));
+    }
+    Ok(out)
 }
 
 /// Führt `contextra purge` aus: entfernt alle zurückgezogenen Quellen und überschriebenen
