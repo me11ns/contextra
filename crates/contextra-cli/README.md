@@ -47,7 +47,6 @@ Ohne Schlüsselquelle speichert Contextra im Klartext. `--key-file <PFAD>` (bei 
 | `5` | Überlastet, später erneut versuchen |
 | `6` | Degradiert (`doctor`: Embedder nicht erreichbar oder Vektoren verloren) |
 | `7` | Integrität oder unklarer Ausgang; Reste nach dem Löschen oder Zielstufe von `erase`/`delete`/`purge` nicht erreicht; diese und `verify-erased`: Kopie unter zweitem Dateinamen (Hardlink); `doctor`: Zurückgezogenes über der Löschfrist (7 Tage) oder mit unbekanntem Alter; `verify-erased`: nicht belegt gelöscht oder Bytefolge gefunden bzw. nicht prüfbar; `erase --resume` und `doctor`: offene Löschung oder ausstehende Datei; `erase --resume`: Datei mit Hardlink; `wal inspect`: Befund |
-| `8` | Löschnachweis ungültig (`verify-proof`) |
 | `9` | Frist überschritten |
 | `10` | Richtlinie verletzt, auch bei einer einzelnen Quelle eines Löschauftrags |
 

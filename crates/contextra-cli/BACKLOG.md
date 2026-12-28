@@ -10,10 +10,10 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
-| `B-851` | P2 | Rest von CLI-Löschbefehl und Nachweis (`SPEC §9.3`): `export`/`import` (HPKE, 1.0). Erledigt (`AP5`/`AP7`): `verify-proof <datei> --pubkey <pfad-oder-hex> --store-id <hex> [--json]` (`EXIT_PROOF_INVALID = 8`), `--proof-out` bei `verify-erased`, `store_id`/`proof_verifying_key` in `doctor`, `delete` = logisches Retire (`Retired`), `--stage crypto-erased` (+ `crypto_erased`), `erase_exit` = `EXIT_POLICY` (`10`) bei `Restricted`, globales `--profile` / `CONTEXTRA_PROFILE`. | `B-301`, `B-302` | `D-203` | Soll |
+| `B-851` | P2 | Rest von CLI-Löschbefehl und Nachweis (`SPEC §9.3`): `export`/`import` (HPKE, 1.0). Erledigt (`AP7`): `delete` = logisches Retire (`Retired`), `--stage crypto-erased` (+ `crypto_erased`), `erase_exit` = `EXIT_POLICY` (`10`) bei `Restricted`, globales `--profile` / `CONTEXTRA_PROFILE`. (`verify-proof`, `EXIT_PROOF_INVALID = 8`, `--proof-out`, `store_id`/`proof_verifying_key` in `doctor` wurden in `8533f604e` als Eigennachweis entfernt.) | `B-301`, `B-302` | `D-203` | Soll |
 | `B-852` | P2 | `contextra doctor` um Linux-Hardware-Prüfungen (`/proc/mounts` `barrier=1`/`data=ordered`, `/sys/block/<dev>/queue/fua`, NVMe-VWC, `fsync`-Latenzprobe `< 20 µs`, RTC-/NTS-Prüfung in `Regulated`) erweitern. | `B-203` | `D-201`, `D-203` | Soll |
 | `B-857` | P3 | Schlüssel auf unverschlüsseltem Bestand meldet der Store als `UnsupportedStoreVersion` „verschlüsselter Store ohne keys.hdr“ (`contextra-store/src/lsm/recovery.rs:preflight`), was in die Irre führt. CLI/MCP ergänzen nur einen Hinweis (`contextra-mcp/src/key_source.rs:explain_open_error`). | `store` | Audit F4 | Statisch geprüft |
-| `B-872` | P2 | `verify-proof` bindet den Beleg nicht an Quelle oder Löschauftrag (`subject_hash` braucht den Installationsschlüssel). Der CLI-Teil ist erledigt: `verify-erased` zeigt unter `LegalHold` `stage=restricted` und endet mit `10`. | `contextra` | `L-7`, `L-8` | Statisch geprüft |
+| `B-872` | P2 | CLI-Teil erledigt: `verify-erased` zeigt unter `LegalHold` `stage=restricted` und endet mit `10`. (`verify-proof` wurde in `8533f604e` entfernt.) | `contextra` | `L-7`, `L-8` | Statisch geprüft |
 | `B-874` | P2 | `erase --resume`: Ein durch `LegalHold` gesperrter offener Auftrag zählt nur als Rückstand (Exit `7`, nie Erfolg), nicht als `10` (`D-230`). `ErasureBacklog` unterscheidet gesperrte Aufträge nicht. | `contextra-engine`, Hold-API | `D-230` | Statisch geprüft |
 | `B-875` | P3 | Audit 2026-12-28 (Tranche 1C + `encode_hex` erledigt): `resolve_data_dir`/`default_data_dir`, `shutdown_signal`, `EXIT_FINDING`/`close_conflict_message` und Lösch-Label-Helfer in `contextra-mcp/src/runtime_helpers.rs` dedupliziert; `parse_reason` (`b226079ef`) und `encode_hex` (`contextra::encode_hex`) auf `contextra-types` umgestellt. Offen: Entscheiden, ob manuelles CLI-Parsing (`src/lib.rs:407–920`) durch `clap` ersetzt wird. Verifiziert: `clippy --all-targets -D warnings`, `cli`-Suite grün. | — | Audit 2026-12-28 | Verifiziert |
 | `B-39c` | P4 | Unterkommando `wal repair`. | — | `D-171` | Soll |
@@ -24,7 +24,7 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 ### `B-851`: Eindeutige CLI-Semantik & Exit-Codes (`SPEC §9.3`)
 
 - **Zieldateien:** `src/lib.rs`, `src/commands.rs`, `src/error.rs`.
-- **Verbindliche Exit-Codes:** Tabelle in `SPEC §9.3` und `README.md` (`D-230`, `B-861` erledigt 2026-12-24; `EXIT_PROOF_INVALID = 8`, `verify-proof`, `--proof-out`, `Restricted` → `EXIT_POLICY = 10` erledigt in `AP5`/`AP7`); offen ist `export`/`import`.
+- **Verbindliche Exit-Codes:** Tabelle in `SPEC §9.3` und `README.md` (`0–7, 9, 10`; `D-230`, `B-861` erledigt 2026-12-24; `Restricted` → `EXIT_POLICY = 10` erledigt; `EXIT_PROOF_INVALID = 8`, `verify-proof` und `--proof-out` wurden in `8533f604e` entfernt); offen ist `export`/`import`.
 - **Erledigt (`AP7`):** `delete` löscht nur noch logisch (`Retired`), `--stage` akzeptiert `crypto-erased` und `crypto_erased`, globales `--profile micro|edge|standard|regulated` + `CONTEXTRA_PROFILE` steuert `builder.with_profile`, `enforce_deadline`, `doctor_exit` (24 h in `Regulated`) und `McpServer::with_purge_deadline`.
 
 ### `B-39c`: `wal repair`
