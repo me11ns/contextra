@@ -1677,3 +1677,167 @@ async fn loeschen_findet_den_selbst_gewaehlten_schluessel() {
         }
     }
 }
+
+/// Dokument mit selbst gewähltem Schlüssel und Quelle, wie es MCP und Bibliothek anlegen.
+async fn lege_unter_schluessel_an(db: &contextra::Contextra, key: &str, uri: &str, text: &str) {
+    let col = db.collection(&name()).await.unwrap();
+    col.upsert(DocumentWrite {
+        collection: name(),
+        doc_key: DocKey::try_new(key.as_bytes().to_vec()).unwrap(),
+        chunks: vec![IngestChunk {
+            chunk_index: 0,
+            section_id: "s0".to_string(),
+            text: text.to_string(),
+            vector: None,
+            metadata: std::collections::BTreeMap::new(),
+            flags: RecordFlags::new(false, 0),
+        }],
+        source: ManifestSource {
+            uri: uri.to_string(),
+            mime: "text/plain".to_string(),
+            pages: 1,
+        },
+        acl_labels: std::collections::BTreeSet::new(),
+        expected_version: ExpectedVersion::Any,
+        embedding_fingerprint: Vec::new(),
+        ingested_at_ms: 0,
+    })
+    .await
+    .unwrap();
+}
+
+/// `B-776`: Die von MCP vergebene Quellen-URI `mcp://<id>` trifft das Dokument unter dem
+/// Schlüssel `<id>`, lebend wie ausgeblendet, und der Beleg bleibt über sie auffindbar.
+#[tokio::test]
+async fn mcp_uri_findet_das_dokument_auch_nach_dem_purge() {
+    use contextra::{AwaitLevel, SourceEraseOptions};
+    for passphrase in [None, Some("b776-passphrase")] {
+        // Frühere Löschung: keine, weich (`soft`) oder nur bis zur Sperre.
+        for vorher in [None, Some(true), Some(false)] {
+            for neustart in [false, true] {
+                let fall = format!(
+                    "verschlüsselt={} weich={vorher:?} neustart={neustart}",
+                    passphrase.is_some()
+                );
+                let data = tempfile::tempdir().unwrap();
+                let oeffne = || async {
+                    let mut builder = contextra::builder(data.path());
+                    if let Some(passphrase) = passphrase {
+                        builder = builder.with_encryption_passphrase(passphrase);
+                    }
+                    builder.build().await.unwrap()
+                };
+                let mut db = oeffne().await;
+                db.create_collection(name(), 0, b"").await.unwrap();
+                let text = format!("Akte mit {CANARY} im Text.");
+                lege_unter_schluessel_an(&db, "m1", "mcp://m1", &text).await;
+                if let Some(soft) = vorher {
+                    let options = SourceEraseOptions {
+                        soft,
+                        await_level: AwaitLevel::Gated,
+                        ..SourceEraseOptions::default()
+                    };
+                    let key = DocKey::try_new(b"m1".to_vec()).unwrap();
+                    db.erase_batch(&name(), vec![key], options).await.unwrap();
+                }
+                if neustart {
+                    db.close().await.unwrap();
+                    db = oeffne().await;
+                }
+
+                let report = db
+                    .delete_source(&name(), "mcp://m1", false)
+                    .await
+                    .unwrap_or_else(|e| panic!("{fall}: {e:?}"));
+                assert_eq!(report.stage, Some(EraseStage::Purged), "{fall}: {report:?}");
+                let nach = db.verify_erased(Some(&name()), "mcp://m1").await.unwrap();
+                assert_eq!(nach.stage, Some(EraseStage::Purged), "{fall}: {nach:?}");
+                db.close().await.unwrap();
+                assert_eq!(occurrences(data.path(), CANARY), 0, "{fall}");
+            }
+        }
+    }
+}
+
+/// `B-776`: Ein Hold lässt sich über `mcp://<id>` setzen und wieder aufheben, obwohl die
+/// Sperre das Dokument vor der Quellenliste verbirgt.
+#[tokio::test]
+async fn hold_ueber_mcp_uri_bleibt_auffindbar() {
+    let data = tempfile::tempdir().unwrap();
+    let db = contextra::open(data.path()).await.unwrap();
+    db.create_collection(name(), 0, b"").await.unwrap();
+    lege_unter_schluessel_an(&db, "m1", "mcp://m1", &format!("Akte mit {CANARY}.")).await;
+    let holds = contextra::compliance(&db);
+    holds
+        .set_hold("notizen", "mcp://m1", "h1", "Pruefung")
+        .await
+        .unwrap();
+
+    let report = db.delete_source(&name(), "mcp://m1", false).await.unwrap();
+    assert_eq!(report.stage, Some(EraseStage::Restricted), "{report:?}");
+    let gesperrt = db.verify_erased(Some(&name()), "mcp://m1").await.unwrap();
+    assert_eq!(gesperrt.evidence, ErasureEvidence::Restricted);
+
+    let stand = holds
+        .release_hold("notizen", "mcp://m1", "h1")
+        .await
+        .unwrap();
+    assert!(!stand.restricted, "{stand:?}");
+    let nach = db.verify_erased(Some(&name()), "mcp://m1").await.unwrap();
+    assert!(
+        !matches!(
+            nach.evidence,
+            ErasureEvidence::Unknown | ErasureEvidence::Active
+        ),
+        "{nach:?}"
+    );
+    db.close().await.unwrap();
+}
+
+/// `B-776`: Liegt unter `<id>` ein Dokument aus anderer Quelle, erfasst `mcp://<id>` es
+/// weder beim Löschen noch beim Prüfen oder beim Hold, lebend wie ausgeblendet.
+#[tokio::test]
+async fn mcp_uri_laesst_fremde_quelle_mit_gleichem_schluessel_stehen() {
+    use contextra::SourceEraseOptions;
+    for ausgeblendet in [false, true] {
+        let data = tempfile::tempdir().unwrap();
+        let db = contextra::open(data.path()).await.unwrap();
+        db.create_collection(name(), 0, b"").await.unwrap();
+        lege_unter_schluessel_an(&db, "m1", "file:///fremd", &format!("Akte mit {CANARY}.")).await;
+        let key = DocKey::try_new(b"m1".to_vec()).unwrap();
+        if ausgeblendet {
+            let options = SourceEraseOptions {
+                soft: true,
+                ..SourceEraseOptions::default()
+            };
+            db.erase_batch(&name(), vec![key.clone()], options)
+                .await
+                .unwrap();
+        }
+
+        let geloescht = db.delete_source(&name(), "mcp://m1", false).await;
+        assert!(
+            matches!(geloescht, Err(ContextraError::NotFound(_))),
+            "ausgeblendet={ausgeblendet}: {geloescht:?}"
+        );
+        let beleg = db.verify_erased(Some(&name()), "mcp://m1").await.unwrap();
+        assert_eq!(beleg.evidence, ErasureEvidence::Unknown, "{beleg:?}");
+        if !ausgeblendet {
+            let hold = contextra::compliance(&db)
+                .set_hold("notizen", "mcp://m1", "h1", "Pruefung")
+                .await;
+            assert!(matches!(hold, Err(ContextraError::NotFound(_))), "{hold:?}");
+        }
+        let col = db.collection(&name()).await.unwrap();
+        let fremd = col.erasure_evidence(&key).await.unwrap();
+        if ausgeblendet {
+            assert!(
+                matches!(fremd, ErasureEvidence::Retired { .. }),
+                "{fremd:?}"
+            );
+        } else {
+            assert_eq!(fremd, ErasureEvidence::Active);
+        }
+        db.close().await.unwrap();
+    }
+}
