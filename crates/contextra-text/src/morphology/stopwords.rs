@@ -1,27 +1,4 @@
-//! Deutsche Stoppwörter und Umlaut-Normalisierung.
-
-use std::collections::BTreeSet;
-use std::sync::OnceLock;
-
-static GERMAN_STOPWORDS: OnceLock<BTreeSet<String>> = OnceLock::new();
-
-// ANCHOR[contextra-text:MORPH-007]
-/// Liefert die statische deutsche Stoppwort-Liste.
-///
-/// Wird per [`OnceLock`] beim ersten Zugriff lazy initialisiert.
-/// Erweitert um hochfrequente deutsche Funktionswörter gemäß DACH-KMU-Domänenanalyse, 2026-09-01.
-pub fn get_german_stopwords() -> &'static BTreeSet<String> {
-    GERMAN_STOPWORDS.get_or_init(|| {
-        let words = [
-            "nicht", "auch", "noch", "sehr", "mehr", "dann", "beim", "nach", "wenn", "aber",
-            "durch", "für", "mit", "von", "zum", "zur", "ist", "sind", "war", "waren", "wird",
-            "werden", "kann", "können", "soll", "sollen", "muss", "müssen", "hat", "haben", "ein",
-            "eine", "einen", "einem", "einer", "des", "dem", "den", "der", "die", "das", "eines",
-            "am", "im", "in", "an", "zu", "und", "oder", "auf", "über",
-        ];
-        words.iter().map(|w| (*w).to_string()).collect()
-    })
-}
+//! Umlaut-Normalisierung.
 
 // ANCHOR[contextra-text:MORPH-009]
 /// Normalisiert deutsche Umlaute und Sonderzeichen für robusten Volltextabgleich.
@@ -35,7 +12,6 @@ pub fn get_german_stopwords() -> &'static BTreeSet<String> {
 /// # Beispiel
 /// ```
 /// use contextra_text::morphology::{normalize_umlauts, GermanCompoundSplitter};
-/// use contextra_text::morphology::MorphologicalTokenizer;
 ///
 /// let splitter = GermanCompoundSplitter::new();
 /// let normalized = normalize_umlauts("Bundesverfassungsgericht");

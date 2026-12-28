@@ -7,17 +7,29 @@
 // FILE-CONTEXT: Integrationspruefung fuer GermanCompoundSplitter mit Domaenenvokabularen.
 // ZWECK: Verifiziert, dass der GermanCompoundSplitter mit den ausgebauten Vokabularen mindestens 20 reprasentative Komposita je Domaene (Recht & Medizin) korrekt zerlegt und geschuetzte Begriffe unangetastet laesst.
 
-use contextra_text::morphology::{
-    normalize_umlauts, GermanCompoundSplitter, MorphologicalTokenizer,
-};
+use contextra_text::domain::DomainVocabulary;
+use contextra_text::morphology::{normalize_umlauts, GermanCompoundSplitter};
 use proptest::prelude::*;
+
+/// Derselbe Aufbau wie im Analyzer bei `DomainSet { legal: true, medical: true }`.
+fn alle_domaenen() -> GermanCompoundSplitter {
+    #[cfg(feature = "domain-vocabs")]
+    {
+        use contextra_text::{LegalDomainVocabulary, MedicalDomainVocabulary};
+        GermanCompoundSplitter::with_domains(3, &[&LegalDomainVocabulary, &MedicalDomainVocabulary])
+    }
+    #[cfg(not(feature = "domain-vocabs"))]
+    {
+        GermanCompoundSplitter::with_domains(3, &[])
+    }
+}
 
 // ANCHOR[contextra-text:TEST-156]
 // Testfall `test_legal_compounds_decomposition_at_least_20_cases`: Prüft das Verhalten und Invarianten der Textverarbeitung.
 #[cfg(feature = "domain-vocabs")]
 #[test]
 fn test_legal_compounds_decomposition_at_least_20_cases() {
-    let splitter = GermanCompoundSplitter::new_with_all_domains();
+    let splitter = alle_domaenen();
 
     let legal_cases: &[(&str, usize)] = &[
         ("kaufvertrag", 2),
@@ -65,7 +77,7 @@ fn test_legal_compounds_decomposition_at_least_20_cases() {
 #[cfg(feature = "domain-vocabs")]
 #[test]
 fn test_medical_compounds_decomposition_at_least_20_cases() {
-    let splitter = GermanCompoundSplitter::new_with_all_domains();
+    let splitter = alle_domaenen();
 
     let medical_cases: &[(&str, usize)] = &[
         ("herzmuskelentzuendung", 2),
@@ -112,7 +124,7 @@ fn test_medical_compounds_decomposition_at_least_20_cases() {
 // Testfall `test_protected_terms_are_not_decomposed`: Prüft das Verhalten und Invarianten der Textverarbeitung.
 #[test]
 fn test_protected_terms_are_not_decomposed() {
-    let splitter = GermanCompoundSplitter::new_with_all_domains();
+    let splitter = alle_domaenen();
 
     let legal_protected = &[
         "akte", "eid", "frist", "klage", "notar", "recht", "urteil", "sorge", "kraft", "pacht",
@@ -225,24 +237,42 @@ fn test_compound_splitter_edge_case_german_umlauts_and_sz() {
 }
 
 // ANCHOR[contextra-text:TEST-181]
-// Testfall `test_german_compound_splitter_with_min_length_boundaries`: Prüft das Verhalten und Invarianten der Textverarbeitung.
+// Wörter bis zur Mindestlänge bleiben ungeteilt.
 #[test]
 fn test_german_compound_splitter_with_min_length_boundaries() {
-    let splitter = GermanCompoundSplitter::with_min_length(2);
-    assert_eq!(splitter.min_component_len(), 2);
+    let knapp_darunter = GermanCompoundSplitter::with_min_length(7);
+    assert_eq!(knapp_darunter.decompose("handtuch"), vec!["hand", "tuch"]);
 
-    let splitter_4 = GermanCompoundSplitter::with_min_length(4);
-    assert_eq!(splitter_4.min_component_len(), 4);
+    let gleich_lang = GermanCompoundSplitter::with_min_length(8);
+    assert_eq!(gleich_lang.decompose("handtuch"), vec!["handtuch"]);
+}
+
+/// Zusatzwörter, die nicht im Basiswörterbuch stehen.
+struct Zusatz;
+
+impl DomainVocabulary for Zusatz {
+    fn compound_stems(&self) -> &'static [&'static str] {
+        &["customstem"]
+    }
+    fn protected_terms(&self) -> &'static [&'static str] {
+        &["customroot"]
+    }
+    fn domain_id(&self) -> &'static str {
+        "zusatz"
+    }
 }
 
 // ANCHOR[contextra-text:TEST-182]
-// Testfall `test_german_compound_splitter_extend_vocabulary`: Prüft das Verhalten und Invarianten der Textverarbeitung.
+// Vokabulare erweitern das Basiswörterbuch um Stämme und geschützte Begriffe.
 #[test]
 fn test_german_compound_splitter_extend_vocabulary() {
-    let mut splitter = GermanCompoundSplitter::with_min_length(3);
-    splitter.extend_vocabulary(["customstem", "customroot"]);
+    let splitter = GermanCompoundSplitter::with_domains(3, &[&Zusatz]);
     let decomp = splitter.decompose("customstemcustomroot");
     assert_eq!(decomp, vec!["customstem", "customroot"]);
+    assert_eq!(
+        splitter.decompose("datenbankserver"),
+        vec!["datenbank", "server"]
+    );
 }
 
 // ANCHOR[contextra-text:TEST-183]

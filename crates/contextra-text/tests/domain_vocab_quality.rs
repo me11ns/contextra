@@ -7,14 +7,8 @@
 // FILE-CONTEXT: Qualitaetstest fuer domaenenspezifische Vokabulare (Medizin & Recht).
 // ZWECK: Verifiziert Invarianten (keine Duplikate, Kleinschreibung, Disjunktheit, Mindestgroessen, exakte Sortierung) und Zerlegungsverhalten.
 
-use contextra_text::domain::{
-    legal_de::{LEGAL_COMPOUND_STEMS, LEGAL_PROTECTED_TERMS},
-    medical_de::{MEDICAL_COMPOUND_STEMS, MEDICAL_PROTECTED_TERMS},
-    DomainVocabulary, LegalDomainVocabulary, MedicalDomainVocabulary,
-};
-use contextra_text::morphology::{
-    normalize_umlauts, GermanCompoundSplitter, MorphologicalTokenizer,
-};
+use contextra_text::domain::{DomainVocabulary, LegalDomainVocabulary, MedicalDomainVocabulary};
+use contextra_text::morphology::{normalize_umlauts, GermanCompoundSplitter};
 use std::collections::BTreeSet;
 
 const MIN_LEGAL_STEMS: usize = 2000;
@@ -73,11 +67,6 @@ fn test_no_duplicates_and_valid_formatting() {
     check_list("medical protected terms", medical.protected_terms());
     check_list("legal compound stems", legal.compound_stems());
     check_list("legal protected terms", legal.protected_terms());
-
-    check_list("MEDICAL_COMPOUND_STEMS", *MEDICAL_COMPOUND_STEMS);
-    check_list("MEDICAL_PROTECTED_TERMS", *MEDICAL_PROTECTED_TERMS);
-    check_list("LEGAL_COMPOUND_STEMS", *LEGAL_COMPOUND_STEMS);
-    check_list("LEGAL_PROTECTED_TERMS", *LEGAL_PROTECTED_TERMS);
 }
 
 // ANCHOR[contextra-text:TEST-160]
@@ -294,7 +283,10 @@ fn test_compound_splitter_before_after_domain_expansion_comparison() {
     let old_splitter = GermanCompoundSplitter::new();
 
     // Nachher: Erweiterter Splitter mit beiden Domaenenvokabularen (Legal & Medical)
-    let expanded_splitter = GermanCompoundSplitter::new_with_all_domains();
+    let expanded_splitter = GermanCompoundSplitter::with_domains(
+        3,
+        &[&LegalDomainVocabulary, &MedicalDomainVocabulary],
+    );
 
     // Medizinische Fachbegriff-Komposita (mindestens 5 konstruierte Testfaelle)
     let med_test_cases = [

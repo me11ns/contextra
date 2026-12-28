@@ -36,14 +36,6 @@ fn to_u32(value: usize) -> u32 {
 }
 
 impl FlatTrie {
-    /// Erzeugt einen leeren [`FlatTrie`].
-    pub fn empty() -> Self {
-        Self {
-            nodes: vec![FlatTrieNode::default()],
-            edges: Vec::new(),
-        }
-    }
-
     /// Baut einen kompakten [`FlatTrie`] aus einem Iterator über Wörter (UTF-8-Bytes).
     pub fn from_words<I, S>(words: I) -> Self
     where
@@ -217,31 +209,5 @@ impl FlatTrie {
                 .and_then(|idx| slice.get(idx))
                 .map(|&(_, next)| next)
         }
-    }
-
-    /// Prüft, ob ein Wort exakt im FlatTrie enthalten ist.
-    #[inline]
-    pub fn contains(&self, word: &str) -> bool {
-        let mut curr = self.root();
-        for &b in word.as_bytes() {
-            match self.step(curr, b) {
-                Some(next) => curr = next,
-                None => return false,
-            }
-        }
-        self.is_terminal(curr)
-    }
-
-    /// Prüft, ob ein Präfix im FlatTrie existiert.
-    #[inline]
-    pub fn starts_with(&self, prefix: &str) -> bool {
-        let mut curr = self.root();
-        for &b in prefix.as_bytes() {
-            match self.step(curr, b) {
-                Some(next) => curr = next,
-                None => return false,
-            }
-        }
-        true
     }
 }

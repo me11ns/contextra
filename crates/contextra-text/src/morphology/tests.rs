@@ -2,10 +2,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use super::compound_splitter::{GermanCompoundSplitter, MorphologicalTokenizer};
-use super::stopwords::{get_german_stopwords, normalize_umlauts};
+use super::compound_splitter::GermanCompoundSplitter;
+use super::stopwords::normalize_umlauts;
 use super::trie::FlatTrie;
-use std::collections::BTreeSet;
 
 // ANCHOR[contextra-text:TEST-MORPH-001]
 // Komposita und Umlaute über den Analyzer, den das Produkt benutzt.
@@ -153,26 +152,22 @@ fn test_german_stopwords_extension_bug_txt_004() {
         "einem", "einer", "des", "dem", "den",
     ];
 
+    let cfg = crate::analyzer::AnalyzerConfig::default();
+    let terme = |text: &str| crate::analyzer::analyze_query(text, &cfg).unwrap();
     for &word in &required_stopwords {
-        assert!(
-            get_german_stopwords().contains(word),
-            "Stopword '{}' should be recognized in german stopwords set",
-            word
-        );
+        assert!(terme(word).is_empty(), "Stopword '{word}' nicht verworfen");
     }
 
     // Test filtering on a sample sentence
-    let sample_sentence =
-        "das system muss auch nach dem update sehr schnell und sicher funktionieren";
-    let filtered_words: Vec<&str> = sample_sentence
-        .split_whitespace()
-        .filter(|w| !get_german_stopwords().contains(*w))
-        .collect();
-
-    assert_eq!(
-        filtered_words,
-        vec!["system", "update", "schnell", "sicher", "funktionieren"]
-    );
+    let sample =
+        terme("das system muss auch nach dem update sehr schnell und sicher funktionieren");
+    let hat = |w: &str| sample.iter().any(|t| t.as_str() == w);
+    for word in ["system", "update", "schnell", "sicher", "funktionieren"] {
+        assert!(hat(word), "{word} fehlt: {sample:?}");
+    }
+    for word in ["das", "muss", "auch", "nach", "dem", "sehr", "und"] {
+        assert!(!hat(word), "{word} nicht verworfen: {sample:?}");
+    }
 }
 
 #[test]
@@ -568,35 +563,25 @@ fn test_decompose_oversized_token_early_exit() {
 
 #[test]
 fn test_trie_case_empty_single_and_multibyte() {
-    let empty = FlatTrie::empty();
-    assert!(!empty.contains("a"));
-    assert!(!empty.starts_with("a"));
-    assert!(empty.starts_with("")); // empty string is prefix of empty trie root
+    let walk = |trie: &FlatTrie, word: &str| {
+        word.bytes()
+            .try_fold(trie.root(), |node, b| trie.step(node, b))
+    };
+    let contains =
+        |trie: &FlatTrie, word: &str| walk(trie, word).is_some_and(|n| trie.is_terminal(n));
+    let starts_with = |trie: &FlatTrie, word: &str| walk(trie, word).is_some();
+
+    let empty = FlatTrie::from_words(Vec::<&str>::new());
+    assert!(!contains(&empty, "a"));
+    assert!(!starts_with(&empty, "a"));
+    assert!(starts_with(&empty, "")); // empty string is prefix of empty trie root
 
     let trie = FlatTrie::from_words(["a", "über"]);
-    assert!(trie.contains("a"));
-    assert!(trie.starts_with("a"));
-    assert!(trie.contains("über"));
-    assert!(trie.starts_with("üb"));
-    assert!(!trie.contains("üb"));
-}
-
-#[test]
-fn test_german_compound_splitter_case_constructors() {
-    let default_splitter = GermanCompoundSplitter::new();
-    assert_eq!(default_splitter.min_component_len(), 3);
-
-    let custom_min = GermanCompoundSplitter::with_min_length(4);
-    assert_eq!(custom_min.min_component_len(), 4);
-
-    let mut custom_words = BTreeSet::new();
-    custom_words.insert("super".to_string());
-    custom_words.insert("kauf".to_string());
-
-    let dict_splitter = GermanCompoundSplitter::with_dictionary(3, custom_words);
-    assert_eq!(dict_splitter.min_component_len(), 3);
-    let parts = dict_splitter.decompose("superkauf");
-    assert_eq!(parts, vec!["super", "kauf"]);
+    assert!(contains(&trie, "a"));
+    assert!(starts_with(&trie, "a"));
+    assert!(contains(&trie, "über"));
+    assert!(starts_with(&trie, "üb"));
+    assert!(!contains(&trie, "üb"));
 }
 
 #[test]

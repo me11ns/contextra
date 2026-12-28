@@ -29,7 +29,7 @@ pub use domain::DomainVocabulary;
 #[cfg(feature = "domain-vocabs")]
 pub use domain::{LegalDomainVocabulary, MedicalDomainVocabulary};
 pub use error::{Result as LocalResult, TextError};
-pub use morphology::{normalize_umlauts, GermanCompoundSplitter, MorphologicalTokenizer};
+pub use morphology::{normalize_umlauts, GermanCompoundSplitter};
 pub use search::{search, search_stoppable, Bm25Params, CorpusStats, SlotHit, LOCAL_MAX_SEARCH_K};
 pub use tail::{
     FrozenPostings, FrozenTextParts, InsertOutcome, PostingCursor, PostingSource, SegmentPostings,

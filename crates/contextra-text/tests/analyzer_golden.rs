@@ -266,7 +266,7 @@ fn tail_entfernen_und_umschluesseln() {
     assert_eq!(moved.totals(), tail.totals());
 }
 
-/// TX-5: Wörter unter 128 Byte, die an `max_depth = 8` scheitern, zählen in `splitter_limit_hits`.
+/// TX-5: Wörter unter 128 Byte, die an der Segmentgrenze (8) scheitern, zählen in `splitter_limit_hits`.
 #[test]
 fn segmentgrenze_wird_in_splitter_limit_hits_gezaehlt() {
     let mut out = Analysis::default();
@@ -289,7 +289,7 @@ fn segmentgrenze_wird_in_splitter_limit_hits_gezaehlt() {
 /// Bekannte Abweichungen des Zerlegers stehen getrennt in `golden/compounds_de_deviations.tsv`.
 #[test]
 fn komposita_golden_liste_und_abweichungen() {
-    use contextra_text::morphology::{GermanCompoundSplitter, MorphologicalTokenizer};
+    use contextra_text::morphology::GermanCompoundSplitter;
     use std::collections::BTreeMap;
 
     const GOLDEN_RAW: &str = include_str!("golden/compounds_de.tsv");
@@ -363,6 +363,22 @@ fn komposita_golden_liste_und_abweichungen() {
         unexpected.len(),
         unexpected.join("\n")
     );
+}
+
+/// Pin für den Zerlegerpfad mit Umlauten und ß, den die ASCII-Golden-Liste nicht erreicht.
+#[test]
+fn komposita_mit_umlauten_bleiben_gleich() {
+    let splitter = contextra_text::morphology::GermanCompoundSplitter::new();
+    let mut faelle = 0usize;
+    for line in include_str!("golden/compounds_de_umlaut.tsv").lines() {
+        let Some((word, expected)) = line.split_once('\t').filter(|_| !line.starts_with('#'))
+        else {
+            continue;
+        };
+        assert_eq!(splitter.decompose(word).join("+"), expected, "{word}");
+        faelle += 1;
+    }
+    assert!(faelle >= 80, "zu wenige Fälle: {faelle}");
 }
 
 /// B-403: Jeder verhaltensrelevante Eingang geht in den Abdruck ein; Grenzen nicht.

@@ -3,7 +3,6 @@
 // INVARIANTEN: Decompose arbeitet ausschließlich auf Kleinbuchstaben und prüft Mindestkomponentenlänge.
 // NICHT-OFFENSICHTLICH: KMU-Wörterbuch aus data/german_words.txt via include_str! geladen.
 // HOTSPOTS: GermanCompoundSplitter::decompose, normalize_umlauts
-// STAND: TS:2026-09-10T19:21:35Z (SESSION: 4dd1c98c)
 
 //! # Morphologische Analyse & Komposita-Zerlegung (`morphology`)
 //!
@@ -15,7 +14,6 @@
 //! - Normalisierung von Umlauten (`ä -> ae`, `ö -> oe`, `ü -> ue`, `ß -> ss`).
 //! - Zerlegung deutscher Mehrwortzusammensetzungen (Komposita) wie *Bundesverfassungsgericht*
 //!   mittels Präfixbaum (Trie) und dynamischer Programmierung (DP).
-//! - Verwaltung deutscher Stoppwortlisten.
 
 mod compound_splitter;
 mod stopwords;
@@ -24,6 +22,5 @@ mod trie;
 #[cfg(test)]
 mod tests;
 
-pub use compound_splitter::{GermanCompoundSplitter, MorphologicalTokenizer};
-pub use stopwords::{get_german_stopwords, normalize_umlauts};
-pub use trie::FlatTrie;
+pub use compound_splitter::GermanCompoundSplitter;
+pub use stopwords::normalize_umlauts;

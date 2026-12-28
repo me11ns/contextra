@@ -3,8 +3,6 @@
 use super::stopwords::normalize_umlauts;
 use super::trie::FlatTrie;
 use crate::domain::DomainVocabulary;
-#[cfg(feature = "domain-vocabs")]
-use crate::domain::{LegalDomainVocabulary, MedicalDomainVocabulary};
 use std::sync::{Arc, OnceLock};
 
 // ANCHOR[contextra-text:MORPH-016]
@@ -35,25 +33,11 @@ fn default_flat_trie() -> Arc<FlatTrie> {
 /// Fugenelemente zwischen Kompositum-Komponenten (Längste zuerst).
 const INTERFIXES: &[&[u8]] = &[b"en", b"er", b"es", b"e", b"n", b"s"];
 
+/// Höchste Segmentzahl einer Zerlegung; darüber bleibt das Wort ungeteilt.
+const MAX_DEPTH: u16 = 8;
+
 /// Sentinel-Wert für Byte-Offsets im normalisierten Puffer, die keiner Original-Zeichengrenze entsprechen.
 const INVALID_ORIG_OFFSET: u16 = u16::MAX;
-
-// ANCHOR[contextra-text:MORPH-017]
-/// Trait für morphologische Zerlegung von Wörtern in ihre Grundbestandteile.
-///
-/// # Eingabevertrag
-/// Eingegebene Wörter MÜSSEN vor dem Aufruf von `decompose` in Kleinbuchstaben
-/// vorliegen und idealerweise mit [`normalize_umlauts`] vorbereitet sein.
-/// Bei Großbuchstaben oder ungültigen Zeichenfolgen wird das Token unzerlegt zurückgegeben.
-///
-/// Beispiel: "bundesverfassungsgericht" -> \["bundes", "verfassungs", "gericht"\]
-pub trait MorphologicalTokenizer: Send + Sync {
-    /// Zerlegt ein Token in morphologische Komponenten (Teilwörter).
-    fn decompose<'a>(&self, token: &'a str) -> Vec<&'a str>;
-
-    /// Liefert den Sprachcode (z. B. "de").
-    fn language(&self) -> &str;
-}
 
 // ANCHOR[contextra-text:MORPH-018]
 /// Deutscher Komposita-Zerleger basierend auf Dynamischer Programmierung und Fugenanalyse.
@@ -68,8 +52,6 @@ pub trait MorphologicalTokenizer: Send + Sync {
 pub struct GermanCompoundSplitter {
     /// Minimum component length for splitting.
     min_component_len: usize,
-    /// Maximum decomposition depth (number of segments).
-    max_depth: usize,
     /// Cache-lokaler Flat-Byte-Trie für inkrementelles Präfix-Stepping ohne Allokationen (WP-15).
     trie: Arc<FlatTrie>,
 }
@@ -86,25 +68,7 @@ impl GermanCompoundSplitter {
     pub fn with_min_length(min_len: usize) -> Self {
         Self {
             min_component_len: min_len,
-            max_depth: 8,
             trie: default_flat_trie(),
-        }
-    }
-
-    // ANCHOR[contextra-text:MORPH-021]
-    /// Erzeugt einen Zerleger mit benutzerdefiniertem Wörterbuch.
-    pub fn with_dictionary(
-        min_len: usize,
-        custom_words: impl IntoIterator<Item = impl AsRef<str>>,
-    ) -> Self {
-        let words = custom_words.into_iter().filter_map(|word| {
-            let norm = normalize_umlauts(word.as_ref());
-            (norm.len() >= 2).then_some(norm)
-        });
-        Self {
-            min_component_len: min_len,
-            max_depth: 8,
-            trie: Arc::new(FlatTrie::from_words(words)),
         }
     }
 
@@ -134,60 +98,28 @@ impl GermanCompoundSplitter {
         };
         Self {
             min_component_len: min_len,
-            max_depth: 8,
             trie,
         }
     }
 
-    // ANCHOR[contextra-text:MORPH-023]
-    /// Erzeugt einen Zerleger mit allen eingebauten Fachdomänen (Recht & Medizin, sofern Feature `domain-vocabs` aktiv).
-    pub fn new_with_all_domains() -> Self {
-        #[cfg(feature = "domain-vocabs")]
-        {
-            let legal = LegalDomainVocabulary;
-            let medical = MedicalDomainVocabulary;
-            Self::with_domains(3, &[&legal, &medical])
-        }
-        #[cfg(not(feature = "domain-vocabs"))]
-        {
-            Self::with_domains(3, &[])
-        }
+    // ANCHOR[contextra-text:MORPH-027]
+    /// Zerlegt ein Token in Teilwörter, z. B. "bundesverfassungsgericht" in
+    /// \["bundes", "verfassungs", "gericht"\].
+    ///
+    /// Eingaben müssen kleingeschrieben sein; sonst, ohne Treffer oder über 128 Byte kommt das
+    /// Token unzerlegt zurück.
+    pub fn decompose<'a>(&self, token: &'a str) -> Vec<&'a str> {
+        self.decompose_with_limit(token).0
     }
 
-    // ANCHOR[contextra-text:MORPH-024]
-    /// Erweitert das Wörterbuch des Zerlegers dynamisch um zusätzliche Begriffe.
-    pub fn extend_vocabulary(&mut self, words: impl IntoIterator<Item = impl AsRef<str>>) {
-        let extra: Vec<String> = words
-            .into_iter()
-            .filter_map(|word| {
-                let norm = normalize_umlauts(word.as_ref());
-                (norm.len() >= 2).then_some(norm)
-            })
-            .collect();
-        if !extra.is_empty() {
-            self.trie = Arc::new(self.trie.extended_with(extra));
-        }
+    // ANCHOR[contextra-text:MORPH-028]
+    /// Sprachcode des Zerlegers.
+    pub fn language(&self) -> &str {
+        "de"
     }
 
-    // ANCHOR[contextra-text:MORPH-025]
-    /// Liefert die Mindestlänge für Teilkomponenten.
-    pub fn min_component_len(&self) -> usize {
-        self.min_component_len
-    }
-
-    /// Setzt die maximale Rekursions-/Segmenttiefe für Zerlegungen.
-    pub fn with_max_depth(mut self, max_depth: usize) -> Self {
-        self.max_depth = max_depth;
-        self
-    }
-
-    /// Liefert die maximale Segmenttiefe.
-    pub fn max_depth(&self) -> usize {
-        self.max_depth
-    }
-
-    /// Wie [`MorphologicalTokenizer::decompose`], meldet aber zusätzlich, ob die
-    /// Segmentgrenze (`max_depth`) erreicht wurde.
+    /// Wie [`Self::decompose`], meldet aber zusätzlich, ob die
+    /// Segmentgrenze (`MAX_DEPTH`) erreicht wurde.
     pub(crate) fn decompose_with_limit<'a>(&self, token: &'a str) -> (Vec<&'a str>, bool) {
         let n = token.len();
         if n <= self.min_component_len || n > 128 {
@@ -214,7 +146,6 @@ impl GermanCompoundSplitter {
             });
         }
 
-        let max_depth = to_u16(self.max_depth);
         let mut hit_depth_limit = false;
 
         if is_ascii {
@@ -225,7 +156,7 @@ impl GermanCompoundSplitter {
                 let Some(current_node) = dp.get(i).copied().flatten() else {
                     continue;
                 };
-                if current_node.segment_count >= max_depth {
+                if current_node.segment_count >= MAX_DEPTH {
                     hit_depth_limit = true;
                     continue;
                 }
@@ -273,7 +204,7 @@ impl GermanCompoundSplitter {
                 let Some(current_node) = dp.get(i_orig).copied().flatten() else {
                     continue;
                 };
-                if current_node.segment_count >= max_depth {
+                if current_node.segment_count >= MAX_DEPTH {
                     hit_depth_limit = true;
                     continue;
                 }
@@ -473,25 +404,5 @@ impl NormMap {
     /// Anzahl Zeichen im Originalbereich `[from, to)`.
     fn chars_between(&self, from: usize, to: usize) -> usize {
         usize::from(at(&self.char_prefix, to, 0).saturating_sub(at(&self.char_prefix, from, 0)))
-    }
-}
-
-impl MorphologicalTokenizer for GermanCompoundSplitter {
-    // ANCHOR[contextra-text:MORPH-027]
-    // Ablauf der Komposita-Zerlegung (WP-15: 0-Allokation inkrementelle DP auf FlatTrie):
-    // 1. Validierung: Abbruch falls Großbuchstaben vorhanden, Token zu kurz (<= min_component_len) oder > 128 Bytes.
-    // 2. Einmalige Umlaut-Normalisierung in einen Stack-Puffer (Fast-Path ohne Kopie für reines ASCII)
-    //    inkl. Mapping `norm_to_orig` und `orig_to_norm` sowie `char_prefix`.
-    // 3. Stack-DP-Tabelle `dp: [Option<PathNode>; 129]` initialisieren.
-    // 4. Für jede erreichbare Startposition `i` genau EIN inkrementeller `FlatTrie::step`-Walk mit
-    //    sofortigem `break` bei fehlender Kante und direkter Fugenprüfung ohne zusätzlichen Trie-Lookup.
-    // 5. Backtracking: Falls `dp[n]` mindestens 2 Segmente aufweist, Komponenten rekonstruieren.
-    fn decompose<'a>(&self, token: &'a str) -> Vec<&'a str> {
-        self.decompose_with_limit(token).0
-    }
-
-    // ANCHOR[contextra-text:MORPH-028]
-    fn language(&self) -> &str {
-        "de"
     }
 }

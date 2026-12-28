@@ -36,25 +36,3 @@ impl DomainVocabulary for MedicalDomainVocabulary {
         "medical_de"
     }
 }
-
-// ANCHOR[contextra-text:DOM-008]
-/// Liefert den statischen Slice aller medizinischen Komposita-Wortstämme.
-pub fn get_medical_compound_stems() -> &'static [&'static str] {
-    &get_parsed_medical().compound_stems
-}
-
-// ANCHOR[contextra-text:DOM-009]
-/// Liefert den statischen Slice aller medizinischen geschützten Fachbegriffe.
-pub fn get_medical_protected_terms() -> &'static [&'static str] {
-    &get_parsed_medical().protected_terms
-}
-
-// ANCHOR[contextra-text:DOM-010]
-/// Statische Referenz-Slices für Abwärtskompatibilität in vorhandenen Tests.
-pub static MEDICAL_COMPOUND_STEMS: std::sync::LazyLock<&'static [&'static str]> =
-    std::sync::LazyLock::new(get_medical_compound_stems);
-
-// ANCHOR[contextra-text:DOM-011]
-/// Statische Referenz-Slices geschützter Fachbegriffe für Abwärtskompatibilität.
-pub static MEDICAL_PROTECTED_TERMS: std::sync::LazyLock<&'static [&'static str]> =
-    std::sync::LazyLock::new(get_medical_protected_terms);
