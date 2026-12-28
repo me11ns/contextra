@@ -606,7 +606,11 @@ fn require_data_dir(data_dir: &Path) -> Result<(), CliError> {
     match std::fs::metadata(data_dir) {
         Ok(meta) if meta.is_dir() => Ok(()),
         Ok(_) => Err(unusable("ist kein Verzeichnis".into())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        // Windows meldet auch einen Pfad unter einer Datei als `NotFound`.
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && !data_dir.ancestors().skip(1).any(Path::is_file) =>
+        {
             Err(CliError::from_contextra(&ContextraError::NotFound(
                 format!("Datenverzeichnis fehlt: {}", data_dir.display()).into(),
             )))

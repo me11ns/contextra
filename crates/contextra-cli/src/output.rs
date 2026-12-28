@@ -61,6 +61,8 @@ struct DeleteJson {
     derived_kept: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     disk_check: Option<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unreadable: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -76,6 +78,8 @@ struct DeleteReportJson {
     derived_kept: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     disk_check: Option<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unreadable: Vec<String>,
 }
 
 /// Fremdtext für das Terminal: Steuerzeichen außer Zeilenumbruch und Tabulator könnten die
@@ -239,6 +243,7 @@ pub fn format_delete(report: &EraseReport, json: bool) -> Result<String, CliErro
             derived_erased: report.derived_erased,
             derived_kept: report.derived_kept,
             disk_check,
+            unreadable: unreadable_names(report),
         };
         return to_json(&payload);
     }
@@ -253,9 +258,20 @@ pub fn format_delete(report: &EraseReport, json: bool) -> Result<String, CliErro
     ))
 }
 
+fn unreadable_names(report: &EraseReport) -> Vec<String> {
+    report
+        .unreadable
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect()
+}
+
 /// Ausnahmen und Ableitungen als Textzusatz, leer ohne Befund.
 fn notes(report: &EraseReport) -> String {
     let mut out = String::new();
+    for name in unreadable_names(report) {
+        out.push_str(&format!(" unreadable={}", printable(&name)));
+    }
     if report.derived_erased > 0 {
         out.push_str(&format!(" derived_erased={}", report.derived_erased));
     }
@@ -313,6 +329,7 @@ pub fn format_erase_batch(
             "timestamp": timestamp,
             "disk_check": report.disk_check.map(disk_check_label),
             "shared_marks": report.shared_marks,
+            "unreadable": unreadable_names(report),
             "derived_erased": report.derived_erased,
             "derived_kept": report.derived_kept,
             "exceptions": report_exceptions(report, "unknown"),
@@ -367,6 +384,7 @@ pub fn format_delete_report(report: &EraseReport, timestamp: u64) -> Result<Stri
         derived_erased: report.derived_erased,
         derived_kept: report.derived_kept,
         disk_check: report.disk_check.map(disk_check_label),
+        unreadable: unreadable_names(report),
     };
     serde_json::to_string_pretty(&payload).map_err(|e| {
         CliError::internal(

@@ -56,6 +56,9 @@ pub enum NotCheckable {
     NotConfirmed,
     /// Alle Marken kommen auch in noch gespeicherten Quellen vor.
     SharedText,
+    /// Mindestens eine Datei ließ sich nicht lesen (Sperre, fehlendes Recht); sie steht in
+    /// [`EraseReport::unreadable`].
+    Unreadable,
 }
 
 /// Ehrliches Ergebnis des Plattenscans nach einer Löschung (`SPEC-HO A1a`).
@@ -214,6 +217,8 @@ pub struct EraseReport {
     pub shared_marks: usize,
     /// Ergebnis des Plattenscans (`None` bei weichem Löschen ohne Scan).
     pub disk_check: Option<DiskCheck>,
+    /// Dateien, die der Plattenscan nicht lesen konnte. Nicht leer: nie `Clean` oder `Purged`.
+    pub unreadable: Vec<PathBuf>,
 }
 
 /// Ergebnis von [`Contextra::verify_erased`](crate::Contextra::verify_erased).
@@ -301,6 +306,7 @@ fn scope_outcome_to_report(outcome: EraseOutcome, encrypted: bool, data_dir: &Pa
         occurrences: 0,
         shared_marks: 0,
         disk_check,
+        unreadable: Vec::new(),
     }
 }
 
@@ -614,7 +620,7 @@ pub(crate) async fn erase_batch(
     if physical && by_key.values().any(Result::is_ok) {
         let marks = check_disk(&scan, marks, &mut report).await?;
         record_check(col, &marks, &checked, &report).await?;
-        if report.occurrences > 0 {
+        if report.occurrences > 0 || !report.unreadable.is_empty() {
             stage = stage.map(|s| lower_stage(s, EraseStage::Purging));
             for detail in details.values_mut() {
                 detail.stage = lower_stage(detail.stage, EraseStage::Purging);
@@ -1050,7 +1056,12 @@ async fn check_disk(
         }
         if marks.is_empty() {
             report.occurrences = 0;
-            report.disk_check = not_possible(NotCheckable::SharedText);
+            report.disk_check = not_possible(if report.unreadable.is_empty() {
+                NotCheckable::SharedText
+            } else {
+                NotCheckable::Unreadable
+            });
+            cap_unproven(report);
             return Ok(marks);
         }
         marks = scan_marks(scan.data_dir, marks, report).await?;
@@ -1061,6 +1072,7 @@ async fn check_disk(
         NonZeroUsize::new(marks.len()).filter(|_| marks.text_len() > 0),
     ) {
         (Some(occurrences), _) => Some(DiskCheck::Residue { occurrences }),
+        _ if !report.unreadable.is_empty() => not_possible(NotCheckable::Unreadable),
         (None, Some(marks)) => Some(DiskCheck::Clean {
             files: report.files_scanned,
             marks,
@@ -1069,11 +1081,15 @@ async fn check_disk(
         (None, None) if marks.unconfirmed_count() > 0 => not_possible(NotCheckable::NotConfirmed),
         (None, None) => not_possible(NotCheckable::TextTooShort),
     };
-    // Bei gefundenem Rest nie `Purged` melden (`D-222` Nr. 9).
-    if report.occurrences > 0 {
+    cap_unproven(report);
+    Ok(marks)
+}
+
+/// Bei gefundenem Rest oder ungeprüfter Datei nie `Purged` melden (`D-222` Nr. 9).
+fn cap_unproven(report: &mut EraseReport) {
+    if report.occurrences > 0 || !report.unreadable.is_empty() {
         report.stage = report.stage.map(|s| lower_stage(s, EraseStage::Purging));
     }
-    Ok(marks)
 }
 
 async fn scan_marks(
@@ -1083,7 +1099,7 @@ async fn scan_marks(
 ) -> Result<ErasureMarks, ContextraError> {
     let root = data_dir.to_path_buf();
     let (marks, scan) = crate::ingest::blocking(move || {
-        let scan = marks.scan_dir(&root);
+        let scan = marks.scan_dir_with_unreadable(&root);
         (marks, scan)
     })
     .await?;
@@ -1091,6 +1107,7 @@ async fn scan_marks(
         report.files_scanned,
         report.bytes_scanned,
         report.occurrences,
+        report.unreadable,
     ) = scan?;
     Ok(marks)
 }

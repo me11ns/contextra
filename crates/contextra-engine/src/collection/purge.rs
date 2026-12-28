@@ -284,7 +284,23 @@ impl ErasureMarks {
     /// verschwindet (Flush, Verdichtung), enthält nichts mehr und wird übergangen.
     pub fn scan_dir(&self, root: &Path) -> Result<(usize, u64, usize)> {
         let scan = self.scan(root, usize::MAX)?;
-        Ok((scan.files, scan.bytes, scan.occurrences))
+        match scan.error {
+            Some(e) => Err(e),
+            None => Ok((scan.files, scan.bytes, scan.occurrences)),
+        }
+    }
+
+    /// Wie [`Self::scan_dir`], nennt nicht lesbare Dateien aber, statt abzubrechen. Wer eine
+    /// bekommt, darf den Bestand nicht als sauber melden.
+    ///
+    /// # Errors
+    /// I/O-Fehler beim Auflisten eines Verzeichnisses.
+    pub fn scan_dir_with_unreadable(
+        &self,
+        root: &Path,
+    ) -> Result<(usize, u64, usize, Vec<PathBuf>)> {
+        let scan = self.scan(root, usize::MAX)?;
+        Ok((scan.files, scan.bytes, scan.occurrences, scan.unreadable))
     }
 
     /// Positivkontrolle vor dem Purge: Behält nur Marken, die jetzt als Klartext auf der Platte
@@ -344,11 +360,19 @@ impl ErasureMarks {
                     open.push(entry.path());
                     continue;
                 }
-                match open_for_scan(&entry.path()) {
+                let read = match open_for_scan(&entry.path()) {
                     Err(e) if e.kind() == ErrorKind::NotFound => continue,
-                    Ok(None) => scan.files = scan.files.saturating_add(1),
-                    Ok(Some(file)) => scan.file(file, &needles, enough)?,
-                    Err(e) => return Err(e.into()),
+                    Ok(None) => {
+                        scan.files = scan.files.saturating_add(1);
+                        Ok(())
+                    }
+                    Ok(Some(file)) => scan.file(file, &needles, enough),
+                    Err(e) => Err(e.into()),
+                };
+                // Gesperrt (Windows: erst beim Lesen) oder ohne Leserecht: weitersuchen.
+                if let Err(e) = read {
+                    scan.unreadable.push(entry.path());
+                    scan.error.get_or_insert(e);
                 }
                 if scan.found.len() >= enough {
                     return Ok(scan);
@@ -453,6 +477,9 @@ struct DiskScan<'a> {
     bytes: u64,
     occurrences: usize,
     found: BTreeSet<&'a Vec<u8>>,
+    unreadable: Vec<PathBuf>,
+    /// Erster Lesefehler, für den strengen [`ErasureMarks::scan_dir`].
+    error: Option<ContextraError>,
 }
 
 impl<'a> DiskScan<'a> {

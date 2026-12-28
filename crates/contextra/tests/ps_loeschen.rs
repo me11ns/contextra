@@ -32,7 +32,8 @@ fn occurrences(dir: &Path, needle: &str) -> usize {
         let path = entry.unwrap().path();
         if path.is_dir() {
             found += occurrences(&path, std::str::from_utf8(&needle).unwrap());
-        } else {
+        } else if std::fs::metadata(&path).unwrap().len() > 0 {
+            // Leere Sperrdateien nicht öffnen: Windows sperrt sie verbindlich (`os error 33`).
             let bytes = std::fs::read(&path).unwrap().to_ascii_lowercase();
             found += bytes.windows(needle.len()).filter(|w| *w == needle).count();
         }
@@ -525,7 +526,7 @@ async fn rest_nach_purge_widerlegt_den_beleg() {
 /// sind, und erreicht `keys/` deshalb nicht.
 #[cfg(unix)]
 #[tokio::test]
-async fn abgebrochener_scan_ergibt_nie_purged() {
+async fn nicht_lesbare_datei_wird_genannt_und_ergibt_nie_purged() {
     use std::os::unix::fs::PermissionsExt;
 
     let data = tempfile::tempdir().unwrap();
@@ -542,11 +543,21 @@ async fn abgebrochener_scan_ergibt_nie_purged() {
     let rest = data.path().join("keys/.subjects.kdb.0.0.tmp");
     std::fs::set_permissions(&rest, std::fs::Permissions::from_mode(0o000)).unwrap();
 
-    let abbruch = db.purge().await;
-    std::fs::set_permissions(&rest, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(
-        abbruch.is_err(),
-        "Scan lief trotz Sperre (root?): {abbruch:?}"
+        std::fs::File::open(&rest).is_err(),
+        "Test braucht einen Lauf ohne Root"
+    );
+    let report = db.purge().await;
+    std::fs::set_permissions(&rest, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let report = report.unwrap();
+    assert_eq!(report.unreadable, vec![rest.clone()], "{report:?}");
+    assert_eq!(report.stage, Some(EraseStage::Purging), "{report:?}");
+    assert_eq!(
+        report.disk_check,
+        Some(contextra::DiskCheck::NotPossible(
+            contextra::NotCheckable::Unreadable
+        )),
+        "{report:?}"
     );
 
     let verify = db.verify_erased(Some(&name()), source).await.unwrap();
@@ -575,6 +586,40 @@ async fn abgebrochener_scan_ergibt_nie_purged() {
         ),
         "{verify:?}"
     );
+    db.close().await.unwrap();
+}
+
+/// Der Stapellauf bricht an einer nicht lesbaren Datei nicht ab, nennt sie und meldet nie
+/// `Purged` (CLI: Exit 7).
+#[cfg(unix)]
+#[tokio::test]
+async fn stapel_nennt_nicht_lesbare_datei() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let data = tempfile::tempdir().unwrap();
+    let docs = tempfile::tempdir().unwrap();
+    let text = format!("Notiz mit {CANARY} im Text.");
+    let datei = docs.path().join("geheim.txt");
+    std::fs::write(&datei, &text).unwrap();
+
+    let db = contextra::open(data.path()).await.unwrap();
+    db.ingest_path(&name(), docs.path()).await.unwrap();
+    plant_residue(data.path(), &text);
+    let rest = data.path().join("keys/.subjects.kdb.0.0.tmp");
+    std::fs::set_permissions(&rest, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(
+        std::fs::File::open(&rest).is_err(),
+        "Test braucht einen Lauf ohne Root"
+    );
+
+    let source = datei.to_str().unwrap().to_string();
+    let batch = db.erase_batch(&name(), vec![source], false).await;
+    std::fs::set_permissions(&rest, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let batch = batch.unwrap();
+    assert_eq!(batch.report.unreadable, vec![rest], "{batch:?}");
+    assert_eq!(batch.report.stage, Some(EraseStage::Purging), "{batch:?}");
+    let detail = batch.sources[0].detail.as_ref().unwrap();
+    assert_eq!(detail.stage, EraseStage::Purging, "{batch:?}");
     db.close().await.unwrap();
 }
 
