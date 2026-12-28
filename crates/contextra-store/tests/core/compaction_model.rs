@@ -20,7 +20,6 @@ async fn check(rounds: Vec<Vec<(u8, usize)>>) {
         ..Default::default()
     };
     config.compaction.min_sstables_per_tier = 3;
-    config.compaction.l0_compaction_trigger = 3;
     config.compaction.size_ratio = 2.0;
     let storage = LsmStorage::open(config.clone()).await.expect("open");
     let mut model = BTreeMap::<u8, Vec<u8>>::new();

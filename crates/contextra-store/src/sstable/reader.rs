@@ -674,47 +674,52 @@ impl SstableReader {
         &self,
         mut on_key: impl FnMut(&[u8], u64) -> Result<bool>,
     ) -> Result<()> {
+        /// Begrenzt die pro Runde parallel vorgeladenen Datenblöcke (Peak-RSS-Schutz).
+        const PREFETCH_CHUNK: usize = 4;
+
         if self.index.is_empty() {
             return Ok(());
         }
         let is_v3 = self.format_version >= 3;
-        for idx in 0..self.index.len() {
-            let offset = self
-                .index
-                .get(idx)
-                .ok_or_else(|| ContextraError::Storage("index out of bounds".into()))?
-                .1;
-            let next_offset = if let Some((_, off)) = self.index.get(idx + 1) {
-                *off
-            } else {
-                self.index_offset
-            };
-            let block_data = self.get_block_sync(offset, next_offset)?;
-            let (num_offsets, offsets_start, _) =
-                parse_block_trailer(&block_data, self.format_version)?;
-            for i in 0..num_offsets {
-                let (entry_off, k_len) = get_entry_at_index(&block_data, offsets_start, i, is_v3)?;
-                let ep = entry_off.checked_add(2).ok_or_else(|| {
-                    ContextraError::Storage("overflow calculating entry offset".into())
-                })?;
-                let end_k = ep.checked_add(k_len).ok_or_else(|| {
-                    ContextraError::Storage("overflow calculating entry key length".into())
-                })?;
-                let entry_key = block_data
-                    .get(ep..end_k)
-                    .ok_or_else(|| ContextraError::Storage("malformed block: entry_key".into()))?;
-                let end_seq = end_k.checked_add(8).ok_or_else(|| {
-                    ContextraError::Storage("overflow calculating seq position".into())
-                })?;
-                let seq_no = u64::from_le_bytes(
-                    block_data
-                        .get(end_k..end_seq)
-                        .ok_or_else(|| ContextraError::Storage("malformed block: seq_no".into()))?
-                        .try_into()
-                        .map_err(|_| ContextraError::Storage("invalid slice".into()))?,
-                );
-                if !on_key(entry_key, seq_no)? {
-                    return Ok(());
+        let ranges = self.block_ranges();
+        let mut loaded: Vec<Option<Bytes>> = Vec::with_capacity(PREFETCH_CHUNK);
+        for chunk in ranges.chunks(PREFETCH_CHUNK) {
+            loaded.clear();
+            loaded.resize(chunk.len(), None);
+            self.get_blocks_sync_with_qd(chunk, &mut loaded, PREFETCH_CHUNK)?;
+            for slot in &mut loaded {
+                let block_data = slot
+                    .take()
+                    .ok_or_else(|| ContextraError::Storage("prefetched block missing".into()))?;
+                let (num_offsets, offsets_start, _) =
+                    parse_block_trailer(&block_data, self.format_version)?;
+                for i in 0..num_offsets {
+                    let (entry_off, k_len) =
+                        get_entry_at_index(&block_data, offsets_start, i, is_v3)?;
+                    let ep = entry_off.checked_add(2).ok_or_else(|| {
+                        ContextraError::Storage("overflow calculating entry offset".into())
+                    })?;
+                    let end_k = ep.checked_add(k_len).ok_or_else(|| {
+                        ContextraError::Storage("overflow calculating entry key length".into())
+                    })?;
+                    let entry_key = block_data.get(ep..end_k).ok_or_else(|| {
+                        ContextraError::Storage("malformed block: entry_key".into())
+                    })?;
+                    let end_seq = end_k.checked_add(8).ok_or_else(|| {
+                        ContextraError::Storage("overflow calculating seq position".into())
+                    })?;
+                    let seq_no = u64::from_le_bytes(
+                        block_data
+                            .get(end_k..end_seq)
+                            .ok_or_else(|| {
+                                ContextraError::Storage("malformed block: seq_no".into())
+                            })?
+                            .try_into()
+                            .map_err(|_| ContextraError::Storage("invalid slice".into()))?,
+                    );
+                    if !on_key(entry_key, seq_no)? {
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -1635,6 +1640,95 @@ where
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod b590b_scan_keys_sync_tests {
+    use super::{BlockCache, SstableReader};
+    use crate::sstable::builder::SstableBuilder;
+    use contextra_types::ContextraError;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn b590b_scan_keys_sync_prefetches_in_order_and_respects_early_stop_and_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Arc::new(BlockCache::new(4 * 1024 * 1024));
+
+        // 1. Leere SSTable liefert 0 Schlüssel.
+        let empty_path = dir.path().join("empty.sst");
+        let empty_builder = SstableBuilder::create_with_key_manager(&empty_path, None)
+            .await
+            .unwrap();
+        empty_builder.finish().await.unwrap();
+        let empty_reader = SstableReader::open(&empty_path, Arc::clone(&cache))
+            .await
+            .unwrap();
+        let mut empty_seen = Vec::new();
+        empty_reader
+            .scan_keys_sync(|k, seq| {
+                empty_seen.push((k.to_vec(), seq));
+                Ok(true)
+            })
+            .unwrap();
+        assert!(empty_seen.is_empty());
+
+        // 2. SSTable mit > 4 Blöcken (je 4 KiB Wert -> mehrere Chunks à 4 Blöcke).
+        let multi_path = dir.path().join("multi.sst");
+        let mut builder = SstableBuilder::create_with_key_manager(&multi_path, None)
+            .await
+            .unwrap();
+        let payload = vec![0x5Au8; 4096];
+        let mut expected = Vec::new();
+        for i in 0u64..40 {
+            let key = format!("k-{i:04}");
+            let seq = 100 + i;
+            builder.add(key.as_bytes(), &payload, seq, 1).await.unwrap();
+            expected.push((key.into_bytes(), seq));
+        }
+        builder.finish().await.unwrap();
+
+        let reader = SstableReader::open(&multi_path, cache).await.unwrap();
+        assert!(
+            reader.block_ranges().len() > 4,
+            "Test braucht > 4 Blöcke für mehrere Prefetch-Chunks, hat {}",
+            reader.block_ranges().len()
+        );
+
+        let mut seen = Vec::new();
+        reader
+            .scan_keys_sync(|k, seq| {
+                seen.push((k.to_vec(), seq));
+                Ok(true)
+            })
+            .unwrap();
+        assert_eq!(seen, expected);
+
+        // 3. Früher Abbruch mitten im Chunk stoppt exakt am gewünschten Schlüssel.
+        let mut partial = Vec::new();
+        reader
+            .scan_keys_sync(|k, seq| {
+                partial.push((k.to_vec(), seq));
+                Ok(partial.len() < 7)
+            })
+            .unwrap();
+        assert_eq!(partial.len(), 7);
+        assert_eq!(
+            partial,
+            expected.iter().take(7).cloned().collect::<Vec<_>>()
+        );
+
+        // 4. Fehler aus dem Callback wird unverändert durchgereicht und bricht ab.
+        let mut calls = 0usize;
+        let err = reader.scan_keys_sync(|_k, _seq| {
+            calls += 1;
+            if calls == 3 {
+                return Err(ContextraError::InvalidInput("stop-test".into()));
+            }
+            Ok(true)
+        });
+        assert!(matches!(err, Err(ContextraError::InvalidInput(_))));
+        assert_eq!(calls, 3);
+    }
 }
 
 #[cfg(test)]

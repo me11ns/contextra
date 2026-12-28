@@ -399,27 +399,82 @@ impl StoreErasureKernel {
         &self,
         id: ErasureId,
     ) -> Result<(Arc<ResolvedScope>, u32), ErasureError> {
+        let mut batch = self.begin_purge_batch(std::slice::from_ref(&id)).await?;
+        batch
+            .pop()
+            .map(|(_, scope, attempt)| (scope, attempt))
+            .ok_or(ErasureError::NotFound)
+    }
+
+    /// `B-590a`: Schaltet mehrere bereite Löschaufträge atomar nach `Purging` um.
+    ///
+    /// - Prüft jeden Auftrag vorab gegen `revoke_targets`/`keys_destroyed` (Fail-Closed `B-573`/`L-7`)
+    ///   sowie gegen aktive `LegalHold`s (`AP4`).
+    /// - Führt `erase_wal_cut` genau einmal aus, falls irgendein Auftrag `first_start` ist (`B-585`).
+    /// - Schreibt alle fehlenden `JournalRecord::PurgeStart`-Einträge atomar in einem `append_batch`.
+    /// - Schaltet alle betroffenen Jobs in genau einem `GateSnapshot`-Wechsel auf `GatePhase::Erased`.
+    pub(crate) async fn begin_purge_batch(
+        &self,
+        ids: &[ErasureId],
+    ) -> Result<Vec<(ErasureId, Arc<ResolvedScope>, u32)>, ErasureError> {
+        let mut unique_ids = Vec::with_capacity(ids.len());
+        let mut seen = std::collections::BTreeSet::new();
+        for &id in ids {
+            if seen.insert(id) {
+                unique_ids.push(id);
+            }
+        }
+        if unique_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Phase 1: Fail-Closed-Vorprüfung und Feststellung, ob ein WAL-Schnitt nötig ist.
         // Vor `PurgeStart` steht alles bis zum Gate in den SSTables und hinter dem WAL-Schnitt
         // (`B-585`). Ab dann darf die Bereinigung Katalogzeilen entfernen und das Öffnen sie
         // verwerfen; stünde das Ausblenden nur im WAL, träfe der Replay auf eine unbekannte
         // Quelle. Ohne `state`-Sperre, der Schnitt nimmt eigene.
-        let first_start = {
+        let (first_start, hold_checks) = {
             let ks = self.state.lock().await;
             if ks.journal.is_poisoned() {
                 return Err(ErasureError::JournalPoisoned);
             }
-            let job = ks.jobs.get(&id).ok_or(ErasureError::NotFound)?;
-            // Fail-Closed-Guard: Ein Auftrag mit Widerrufsplan darf niemals an `destroy_keys`
-            // vorbei in `Purging` übergehen (`B-573`, `L-7`).
-            if !job.revoke_targets.is_empty() && !job.keys_destroyed {
+            let mut any_first_start = false;
+            let mut checks = Vec::with_capacity(unique_ids.len());
+            for &id in &unique_ids {
+                let job = ks.jobs.get(&id).ok_or(ErasureError::NotFound)?;
+                // Fail-Closed-Guard: Ein Auftrag mit Widerrufsplan darf niemals an `destroy_keys`
+                // vorbei in `Purging` übergehen (`B-573`, `L-7`).
+                if !job.revoke_targets.is_empty() && !job.keys_destroyed {
+                    return Err(ErasureError::InvalidTransition);
+                }
+                if job.holds > 0 {
+                    return Err(ErasureError::InvalidTransition);
+                }
+                if job.gated_seq.is_some() && !job.purge_started {
+                    any_first_start = true;
+                }
+                checks.push((job.revoke_targets.clone(), Arc::clone(&job.plan)));
+            }
+            (any_first_start, checks)
+        };
+
+        // `AP4`: Keinen Auftrag starten, dessen Ziele oder Scope unter einem aktiven Legal Hold
+        // stehen — ein dritter gehaltener Schlüssel außerhalb der Scopes bleibt unberührt.
+        for (revoke_targets, plan) in &hold_checks {
+            if !self
+                .active_holds_blocking_job(revoke_targets, plan)
+                .await
+                .is_empty()
+            {
                 return Err(ErasureError::InvalidTransition);
             }
-            job.gated_seq.is_some() && !job.purge_started
-        };
+        }
+
         if first_start {
             let filter = build_filter(&self.gate, &self.collapse_snapshot());
             erase_wal_cut(self.deps_ref()?, &self.gate, &filter, None, &self.pending).await?;
         }
+
         // `AP4`: Vor dem Umschalten auf `GatePhase::Erased` prüfen, welche ehemals als
         // `Restricted` gesperrten Dokumente inzwischen ohne aktiven Hold sind (`ReadyToPurge`),
         // damit `DiscardRule::MayDrop` sie nun physisch bereinigen darf. Aktive Holds bleiben
@@ -441,52 +496,58 @@ impl StoreErasureKernel {
                 (unheld, drop_ids)
             }
         };
+
         let mut ks = self.state.lock().await;
         if ks.journal.is_poisoned() {
             return Err(ErasureError::JournalPoisoned);
         }
-        let job = ks.jobs.get(&id).ok_or(ErasureError::NotFound)?;
-        if !job.revoke_targets.is_empty() && !job.keys_destroyed {
-            return Err(ErasureError::InvalidTransition);
-        }
-        let valid_state = transitions::is_valid_begin_purge_state(&job.state);
-        if !valid_state || job.gated_seq.is_none() {
-            return Err(ErasureError::InvalidTransition);
-        }
-        let resume_transition = !matches!(&job.state, ErasureState::Purging);
-        let scope = Arc::clone(&job.plan);
-        let attempt = job.attempt;
 
-        if !job.purge_started || resume_transition {
-            transitions::check_transition(&job.state, &ErasureState::Purging)?;
-            let now = self.clock.read().now_unix_nanos();
-            let rec = JournalRecord::PurgeStart { id, ts: now };
-            if let Err(e) = ks.journal.append_batch(std::slice::from_ref(&rec)).await {
+        let now = self.clock.read().now_unix_nanos();
+        let mut results = Vec::with_capacity(unique_ids.len());
+        let mut to_start: Vec<(ErasureId, JournalRecord)> = Vec::new();
+
+        for &id in &unique_ids {
+            let job = ks.jobs.get(&id).ok_or(ErasureError::NotFound)?;
+            if !job.revoke_targets.is_empty() && !job.keys_destroyed {
+                return Err(ErasureError::InvalidTransition);
+            }
+            if job.holds > 0 {
+                return Err(ErasureError::InvalidTransition);
+            }
+            let valid_state = transitions::is_valid_begin_purge_state(&job.state);
+            if !valid_state || job.gated_seq.is_none() {
+                return Err(ErasureError::InvalidTransition);
+            }
+            let resume_transition = !matches!(&job.state, ErasureState::Purging);
+            if !job.purge_started || resume_transition {
+                transitions::check_transition(&job.state, &ErasureState::Purging)?;
+                to_start.push((id, JournalRecord::PurgeStart { id, ts: now }));
+            }
+            results.push((id, Arc::clone(&job.plan), job.attempt));
+        }
+
+        if !to_start.is_empty() {
+            let records: Vec<JournalRecord> = to_start.iter().map(|(_, rec)| rec.clone()).collect();
+            if let Err(e) = ks.journal.append_batch(&records).await {
                 self.health.poison_journal();
                 return Err(e);
             }
-            if let Some(job_mut) = ks.jobs.get_mut(&id) {
-                job_mut.purge_started = true;
-                job_mut.transition_to(ErasureState::Purging)?;
-                job_mut.raw_records.push(rec);
-                let jg = job_mut.to_job_gate();
-                if clear_hashes.is_empty() {
-                    self.gate
-                        .install_snapshot(|s, ep| s.with_upserted_job(ep, jg.clone()));
-                } else {
-                    self.gate.install_snapshot(|s, ep| {
-                        s.with_upserted_job_clearing_unheld(
-                            ep,
-                            jg.clone(),
-                            &clear_hashes,
-                            &drop_hold_gates,
-                        )
-                    });
+            let mut upserted_gates = Vec::with_capacity(to_start.len());
+            for (id, rec) in to_start {
+                if let Some(job_mut) = ks.jobs.get_mut(&id) {
+                    job_mut.purge_started = true;
+                    job_mut.transition_to(ErasureState::Purging)?;
+                    job_mut.raw_records.push(rec);
+                    upserted_gates.push(job_mut.to_job_gate());
                 }
             }
+            self.gate.install_snapshot(|s, ep| {
+                s.with_upserted_jobs(ep, upserted_gates.clone(), &clear_hashes, &drop_hold_gates)
+            });
             self.refresh_caches(&ks);
         }
-        Ok((scope, attempt))
+
+        Ok(results)
     }
     /// Öffnet den Erasure-Kernel im Klartext-Journal-Modus (`v1`), validiert das Journal
     /// und rekonstruiert aktive Gates (§5.4).
@@ -2815,6 +2876,233 @@ mod unfinished_tests {
             "alter Hardlink-Befund darf Folgesiegel nicht kontaminieren: {:?}",
             receipt2.exceptions
         );
+
+        drop(kernel);
+        storage.close().await.unwrap();
+    }
+
+    /// `B-590a`: Zwei gleichzeitig bereite Löschaufträge auf derselben SSTable werden in
+    /// genau einer Gate-Epoche auf `Erased` geschaltet und in einem einzigen
+    /// `erase_compact_tick_for_scopes`-Durchlauf mit nur 1× SSTable-Rewrite bereinigt.
+    /// Ein dritter gehaltener (`LegalHold`) Schlüssel bleibt unberührt, und ein Batch mit
+    /// einem Auftrag auf diesem gehaltenen Schlüssel wird fail-closed abgelehnt.
+    #[cfg_attr(miri, ignore = "requires OS fsync")]
+    #[tokio::test]
+    async fn begin_purge_batch_buendelt_sst_rewrite_und_schuetzt_legal_hold() {
+        use super::purge_lsm::{build_filter, erase_compact_tick_for_scopes, CompactTickJob};
+        use super::{StoreErasureConfig, StoreErasureKernel};
+        use contextra_ports::erasure::{
+            Cancel, ErasureKernel, IoBudget, IoClass, PressureHint, ProgressSink, PurgeCx,
+        };
+        use contextra_ports::gate::{DiscardRule, ReadGate};
+        use contextra_ports::scanner::WitnessLayer;
+        use contextra_ports::{BoxFuture, StorageEngine};
+        use contextra_types::{ErasureError, LayerProgress, Seq, TxId};
+
+        struct NoCancel;
+        impl Cancel for NoCancel {
+            fn is_cancelled(&self) -> bool {
+                false
+            }
+            fn cancelled(&self) -> BoxFuture<'_, ()> {
+                Box::pin(std::future::pending())
+            }
+        }
+
+        struct UnlimitedBudget;
+        impl IoBudget for UnlimitedBudget {
+            fn acquire<'a>(
+                &'a self,
+                _class: IoClass,
+                _bytes: u64,
+            ) -> BoxFuture<'a, Result<(), ErasureError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn pressure(&self) -> PressureHint {
+                PressureHint::Normal
+            }
+        }
+
+        struct NoopProgress;
+        impl ProgressSink for NoopProgress {
+            fn record<'a>(
+                &'a self,
+                _layer: &'a WitnessLayer,
+                _p: &'a LayerProgress,
+            ) -> BoxFuture<'a, Result<(), ErasureError>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let dir_store = tempfile::tempdir().unwrap();
+        let dir_kernel = tempfile::tempdir().unwrap();
+        let storage = LsmStorage::open(LsmConfig {
+            path: dir_store.path().to_path_buf(),
+            ..LsmConfig::default()
+        })
+        .await
+        .unwrap();
+
+        storage.put(TxId(1), b"victim-1", b"val-1").await.unwrap();
+        storage.put(TxId(1), b"victim-2", b"val-2").await.unwrap();
+        storage.put(TxId(1), b"held-3", b"val-3").await.unwrap();
+        storage.commit(TxId(1)).await.unwrap();
+        storage.flush().await.unwrap();
+
+        let deps = storage.store_deps_for_test();
+        let ssts_before = deps.sstables.read().await.clone();
+        assert_eq!(ssts_before.len(), 1, "genau eine SSTable erwartet");
+        let sst_path_before = ssts_before[0].file_path().to_path_buf();
+
+        let clock: Arc<dyn contextra_ports::Clock> =
+            Arc::new(contextra_ports::clock::SystemClock::new());
+        let clock_lock = Arc::new(parking_lot::RwLock::new(Arc::clone(&clock)));
+        let health = Arc::new(crate::health::HealthState::default());
+
+        let (kernel, report, _) = StoreErasureKernel::open_early(
+            StoreErasureConfig::for_data_dir(dir_kernel.path()),
+            dir_store.path().to_path_buf(),
+            deps.io.clone(),
+            health,
+            clock_lock,
+        )
+        .await
+        .unwrap();
+        assert!(!report.fail_closed);
+        kernel.attach_deps(deps.clone());
+
+        let make_job = |id_byte: u8, key: &[u8]| {
+            let id = ErasureId([id_byte; 16]);
+            let target = EraseTarget::Tenant {
+                tenant: TenantId(9),
+            };
+            let keys = KeyScope::new(vec![(KeyPattern::Exact(key.to_vec()), Verdict::In)]).unwrap();
+            let plan = ResolvedScope::new(id, TargetKind::Tenant, &target, keys, vec![], 0);
+            let req = EraseRequest {
+                id,
+                target,
+                reason: ErasureReason::LegalRequest,
+                policy: ErasurePolicy::default(),
+            };
+            (req, plan)
+        };
+
+        let (req1, plan1) = make_job(0x11, b"victim-1");
+        let (req2, plan2) = make_job(0x22, b"victim-2");
+        let (req_held, plan_held) = make_job(0x33, b"held-3");
+        let (id1, id2, id_held) = (req1.id, req2.id, req_held.id);
+
+        kernel.accept(&req1, &plan1).await.unwrap();
+        kernel.accept(&req2, &plan2).await.unwrap();
+        kernel.accept(&req_held, &plan_held).await.unwrap();
+        kernel.publish_gate(id1).await.unwrap();
+        kernel.publish_gate(id2).await.unwrap();
+        kernel.publish_gate(id_held).await.unwrap();
+
+        // Dritten Auftrag über `holds` sperren: ein Batch mit ihm muss fail-closed ablehnen.
+        {
+            let mut ks = kernel.state.lock().await;
+            ks.jobs.get_mut(&id_held).unwrap().holds = 1;
+        }
+        let err = kernel
+            .begin_purge_batch(&[id1, id_held])
+            .await
+            .expect_err("Batch mit gehaltenem Job muss abgelehnt werden");
+        assert!(matches!(err, ErasureError::InvalidTransition), "{err:?}");
+        assert_eq!(kernel.status(id1).unwrap().state, ErasureState::Gated);
+        assert_eq!(kernel.status(id_held).unwrap().state, ErasureState::Gated);
+
+        // Die beiden bereiten Jobs werden atomar in genau einer neuen Epoche auf `Erased` geschaltet.
+        let epoch_before = kernel.gate_ref().epoch();
+        let started = kernel.begin_purge_batch(&[id1, id2]).await.unwrap();
+        let epoch_after = kernel.gate_ref().epoch();
+        assert_eq!(started.len(), 2);
+        assert_eq!(
+            epoch_after,
+            epoch_before + 1,
+            "beide Jobs müssen in genau einem Gate-Snapshot-Wechsel umgeschaltet werden"
+        );
+        assert_eq!(kernel.status(id1).unwrap().state, ErasureState::Purging);
+        assert_eq!(kernel.status(id2).unwrap().state, ErasureState::Purging);
+        assert_eq!(kernel.status(id_held).unwrap().state, ErasureState::Gated);
+
+        assert_eq!(
+            kernel.gate_ref().discard_rule(b"victim-1", Seq(1)),
+            DiscardRule::MayDrop
+        );
+        assert_eq!(
+            kernel.gate_ref().discard_rule(b"victim-2", Seq(1)),
+            DiscardRule::MayDrop
+        );
+        assert_eq!(
+            kernel.gate_ref().discard_rule(b"held-3", Seq(1)),
+            DiscardRule::Keep
+        );
+
+        let collapse = kernel.collapse_snapshot();
+        let filter = build_filter(kernel.gate_ref(), &collapse);
+        let budget = UnlimitedBudget;
+        let cancel = NoCancel;
+        let progress = NoopProgress;
+        let reader = kernel.privileged_reader(started[0].0).unwrap();
+        let cx = PurgeCx {
+            erasure_id: started[0].0,
+            clock: clock.as_ref(),
+            cancel: &cancel,
+            budget: &budget,
+            cursor: None,
+            reader: reader.as_ref(),
+            progress: &progress,
+            max_units: 16,
+        };
+        let scopes: Vec<&ResolvedScope> = started.iter().map(|(_, s, _)| s.as_ref()).collect();
+        let (next_cursor, units, _freed) = erase_compact_tick_for_scopes(
+            &deps,
+            CompactTickJob {
+                id: started[0].0,
+                scope: scopes[0],
+                filter: &filter,
+                collapse: &collapse,
+                reserve_bytes: kernel.cfg.reserve_bytes,
+                attempt: started[0].2,
+            },
+            &scopes,
+            &cx,
+            kernel.pending_ref(),
+            kernel.state_ref(),
+        )
+        .await
+        .unwrap();
+
+        assert!(next_cursor.is_none());
+        assert_eq!(
+            units, 1,
+            "die gemeinsame SSTable darf nur genau 1× umgeschrieben werden"
+        );
+
+        let ssts_after = deps.sstables.read().await.clone();
+        assert_eq!(ssts_after.len(), 1);
+        assert_ne!(
+            ssts_after[0].file_path(),
+            sst_path_before.as_path(),
+            "SSTable muss ersetzt worden sein"
+        );
+        assert!(ssts_after[0]
+            .get_at(b"victim-1", u64::MAX, u64::MAX)
+            .await
+            .unwrap()
+            .is_none());
+        assert!(ssts_after[0]
+            .get_at(b"victim-2", u64::MAX, u64::MAX)
+            .await
+            .unwrap()
+            .is_none());
+        let kept = ssts_after[0]
+            .get_at(b"held-3", u64::MAX, u64::MAX)
+            .await
+            .unwrap()
+            .expect("gehaltener Schlüssel muss erhalten bleiben");
+        assert_eq!(kept.0.as_ref(), b"val-3");
 
         drop(kernel);
         storage.close().await.unwrap();

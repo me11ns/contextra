@@ -48,7 +48,11 @@ impl TokenBucket {
     }
 
     /// Wie [`Self::charge_step`], jedoch mit einem dynamischen effektiven Limit `effective_bps`.
-    pub(crate) fn charge_step_with_limit(&mut self, bytes: u64, effective_bps: u64) -> Option<Duration> {
+    pub(crate) fn charge_step_with_limit(
+        &mut self,
+        bytes: u64,
+        effective_bps: u64,
+    ) -> Option<Duration> {
         if effective_bps == 0 {
             return None;
         }

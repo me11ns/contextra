@@ -104,7 +104,6 @@ fn config(vfs: Arc<dyn Vfs>, dir: &Path) -> LsmConfig {
         max_ram_mb: 64,
         compaction: CompactionConfig {
             min_sstables_per_tier: 2,
-            l0_compaction_trigger: 2,
             ..Default::default()
         },
         ..Default::default()

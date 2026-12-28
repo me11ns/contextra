@@ -160,12 +160,15 @@ pub(crate) async fn purge_memtables(deps: &StoreDeps, filter: &EraseFilter) -> (
 
 fn sstable_overlaps_filter(
     sst: &SstableReader,
-    scope: &ResolvedScope,
+    scopes: &[&ResolvedScope],
     collapse: &CollapseMap,
 ) -> bool {
     let first = sst.first_key().as_ref();
     let last = sst.last_key().as_ref();
-    if crate::erasure::gate::scope_touches_sstable(&scope.keys, sst) {
+    if scopes
+        .iter()
+        .any(|scope| crate::erasure::gate::scope_touches_sstable(&scope.keys, sst))
+    {
         return true;
     }
     collapse
@@ -200,11 +203,11 @@ enum CompactUnitOutcome {
     Replaced { bytes_freed: u64 },
 }
 
-/// Ermittelt die vom Filter betroffenen SSTables in deterministischer Pfadreihenfolge
-/// ab `cursor` für die Cursor-Wiederaufnahme (§7.3.2).
-async fn collect_compact_candidates(
+/// Ermittelt die von mindestens einem Scope oder `collapse` betroffenen SSTables
+/// in deterministischer Pfadreihenfolge ab `cursor` für die Cursor-Wiederaufnahme (§7.3.2, `B-590a`).
+pub(crate) async fn collect_compact_candidates_for_scopes(
     deps: &StoreDeps,
-    scope: &ResolvedScope,
+    scopes: &[&ResolvedScope],
     collapse: &CollapseMap,
     cursor: Option<&Cursor>,
 ) -> Vec<Arc<SstableReader>> {
@@ -215,7 +218,7 @@ async fn collect_compact_candidates(
     };
     let mut candidates: Vec<Arc<SstableReader>> = all_ssts
         .into_iter()
-        .filter(|sst| sstable_overlaps_filter(sst, scope, collapse))
+        .filter(|sst| sstable_overlaps_filter(sst, scopes, collapse))
         .collect();
 
     // Deterministische Sortierung nach Dateipfad für Cursor-Wiederaufnahme (§7.3.2).
@@ -422,9 +425,26 @@ pub(crate) async fn erase_compact_tick(
     pending: &Arc<PendingDelete>,
     journal: &crate::locking::lock_order::OrderedMutex<crate::erasure::KernelState>,
 ) -> Result<(Option<Cursor>, u64, u64), ErasureError> {
+    erase_compact_tick_for_scopes(deps, job, &[job.scope], cx, pending, journal).await
+}
+
+/// Führt einen einzelnen Erase-Compaction-Tick über die Vereinigung aller SSTables aus,
+/// die mindestens einen der übergebenen `scopes` berühren (`B-590a`).
+///
+/// Jede betroffene SSTable wird genau einmal umgeschrieben; `job.filter` muss dafür alle
+/// zugehörigen `GatePhase::Erased`-Einträge enthalten.
+pub(crate) async fn erase_compact_tick_for_scopes(
+    deps: &StoreDeps,
+    job: CompactTickJob<'_>,
+    scopes: &[&ResolvedScope],
+    cx: &PurgeCx<'_>,
+    pending: &Arc<PendingDelete>,
+    journal: &crate::locking::lock_order::OrderedMutex<crate::erasure::KernelState>,
+) -> Result<(Option<Cursor>, u64, u64), ErasureError> {
     crate::locking::lock_order::operation(async move {
         let candidates =
-            collect_compact_candidates(deps, job.scope, job.collapse, cx.cursor.as_ref()).await;
+            collect_compact_candidates_for_scopes(deps, scopes, job.collapse, cx.cursor.as_ref())
+                .await;
 
         if candidates.is_empty() {
             return Ok((None, 0, 0));

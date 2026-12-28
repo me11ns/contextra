@@ -414,27 +414,33 @@ impl GateSnapshot {
         snap
     }
 
-    #[cfg(not(contextra_loom))]
-    pub(crate) fn with_upserted_job_clearing_unheld(
+    /// Ersetzt oder ergänzt mehrere Gate-Einträge atomar in einer neuen Epoche
+    /// und entfernt optional nicht mehr gehaltene Dokument-Hashes samt ihren
+    /// synthetischen Hold-Gates (`B-590a`, `AP4`).
+    pub(crate) fn with_upserted_jobs(
         &self,
         new_epoch: u64,
-        job: JobGate,
+        upserted: Vec<JobGate>,
         clear_hashes: &[[u8; 32]],
         drop_job_ids: &[ErasureId],
     ) -> Self {
+        let upserted_ids: BTreeSet<ErasureId> = upserted.iter().map(|j| j.id).collect();
         let mut jobs: Vec<Arc<JobGate>> = self
             .jobs
             .iter()
-            .filter(|j| j.id != job.id && !drop_job_ids.contains(&j.id))
+            .filter(|j| !upserted_ids.contains(&j.id) && !drop_job_ids.contains(&j.id))
             .cloned()
             .collect();
-        jobs.push(Arc::new(job));
+        jobs.extend(upserted.into_iter().map(Arc::new));
         let mut snap = Self::from_jobs(new_epoch, jobs);
         snap.restricted_doc_hashes = self.restricted_doc_hashes.clone();
         for hash in clear_hashes {
             snap.restricted_doc_hashes.remove(hash);
         }
-        snap.store_id = Arc::clone(&self.store_id);
+        #[cfg(not(contextra_loom))]
+        {
+            snap.store_id = Arc::clone(&self.store_id);
+        }
         snap
     }
 
