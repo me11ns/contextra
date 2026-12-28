@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_lib.stats import git_state  # noqa: E402
 from bench_lib import hygiene, testparse  # noqa: E402
 from bench_lib.hardware import host_info  # noqa: E402
+from bench_lib.stats import evaluate_fsync_trace  # noqa: E402
 from bench_lib import (  # noqa: E402
     E2E_BIN_CMD,
     E2E_CRATE,
@@ -81,46 +82,6 @@ def _host_triple(root: Path, env: dict[str, str]) -> str:
     except (subprocess.SubprocessError, OSError):
         pass
     return "x86_64-unknown-linux-gnu"
-
-FSYNC_TRACE_LINE = re.compile(
-    r"^\s*(?:\[pid\s+\d+\]\s+|\d+\s+)?"
-    r"(?:(?P<call>fsync|fdatasync|sync_file_range)\(|<\.\.\. (?P<resumed>fsync|fdatasync|sync_file_range) resumed)"
-    r".*?\)\s+=\s+(?P<ret>-?\d+).*<(?P<secs>\d+\.\d+)>\s*$",
-    re.M,
-)
-
-
-def parse_fsync_trace(text: str) -> dict:
-    calls, failed, latency_us = 0, 0, []
-    for m in FSYNC_TRACE_LINE.finditer(text):
-        if int(m["ret"]) < 0:
-            failed += 1
-            continue
-        calls += 1
-        if (m["call"] or m["resumed"]) != "sync_file_range":
-            latency_us.append(float(m["secs"]) * 1e6)
-    return {"calls": calls, "failed": failed, "latency_us": latency_us}
-
-
-def evaluate_fsync_trace(rc: Optional[int], trace: str, stderr: str, min_us: float) -> tuple[str, str, dict]:
-    parsed = parse_fsync_trace(trace)
-    lat = sorted(parsed["latency_us"])
-    median = lat[len(lat) // 2] if lat else 0.0
-    metrics = {"fsync_calls": parsed["calls"], "fsync_fehlgeschlagen": parsed["failed"], "fsync_median_us": round(median, 1)}
-    if rc != 0:
-        if "Operation not permitted" in stderr and not parsed["calls"]:
-            return "SKIPPED", "strace nicht erlaubt (ptrace)", metrics
-        return "FAIL", f"Bench unter strace abgebrochen (rc={rc})", metrics
-    if parsed["failed"]:
-        return "FAIL", f"{parsed['failed']} Sync-Syscalls mit Fehler", metrics
-    if not parsed["calls"]:
-        return "FAIL", "KEIN fsync/fdatasync-Syscall im Always-Sync-Pfad (P0)", metrics
-    if not lat:
-        return "UNGUELTIG", "nur sync_file_range beobachtet", metrics
-    if median < min_us:
-        return "UNGUELTIG", f"Median {median:.1f} us < {min_us:g} us (kein wirksamer Flush)", metrics
-    return "PASS", f"{parsed['calls']} Sync-Syscalls, Median {median:.1f} us", metrics
-
 
 def _first_errors(text: str, n: int = 3) -> str:
     errs = re.findall(r"^error(?:\[\w+\])?: .+$", text, re.M)

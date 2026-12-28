@@ -18,7 +18,6 @@ import csv
 import datetime as dt
 import json
 import os
-import re
 import shutil
 import statistics
 import sys
@@ -40,7 +39,6 @@ from bench_lib import (  # noqa: E402
     FSYNC_MIN_US,
     SignalAbort,
     TelemetryWindow,
-    add_cargo_to_path,
     aggregate_criterion_rows,
     classify_bench,
     compare_bench_runs,
@@ -56,7 +54,6 @@ from bench_lib import (  # noqa: E402
     install_signal_handlers,
     load_workspace_metadata,
     md_cell,
-    mount_info,
     read_meminfo,
     read_text,
     restore_signal_handlers,

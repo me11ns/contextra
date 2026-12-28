@@ -26,6 +26,7 @@ ba = _load("contextra_bench_all_mf2", "bench_all.py")
 
 from bench_lib import testparse  # noqa: E402
 from bench_lib.hardware import grade_quality  # noqa: E402
+from bench_lib.proc import RunResult  # noqa: E402
 
 RUN = "     Running tests/arch.rs (target/release/deps/arch-1)\n"
 ENDE_OK = "test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.1s\n"
@@ -50,7 +51,7 @@ def stress_lauf(tmp: Path, ausgabe, targets=None, quelle: str = "", features=())
         rc, text = ausgabe(cmd)
         fh.write(text)
         fh.flush()
-        r = ba.Res()
+        r = RunResult()
         r.rc = rc
         return r
 

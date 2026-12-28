@@ -507,3 +507,55 @@ def compare_bench_runs(
         "warnings": warnings,
     }
     return (1 if regressions else 0), text, summary
+
+
+FSYNC_TRACE_LINE = re.compile(
+    r"^\s*(?:\[pid\s+\d+\]\s+|\d+\s+)?"
+    r"(?:(?P<call>fsync|fdatasync|sync_file_range)\(|<\.\.\. (?P<resumed>fsync|fdatasync|sync_file_range) resumed)"
+    r".*?\)\s+=\s+(?P<ret>-?\d+).*<(?P<secs>\d+\.\d+)>\s*$",
+    re.M,
+)
+
+
+def parse_fsync_trace(text: str) -> dict:
+    """Wertet Rohzeilen von `strace -T` aus. Zeiten sind Wanduhrzeit je Aufruf.
+
+    calls: erfolgreiche Sync-Aufrufe; failed: Aufrufe mit negativem Rueckgabewert;
+    latency_us: Dauer der erfolgreichen fsync/fdatasync-Aufrufe in Mikrosekunden
+    (sync_file_range erzwingt keinen Geraete-Flush und zaehlt hier nicht).
+    """
+    calls, failed, latency_us = 0, 0, []
+    for m in FSYNC_TRACE_LINE.finditer(text):
+        if int(m["ret"]) < 0:
+            failed += 1
+            continue
+        calls += 1
+        if (m["call"] or m["resumed"]) != "sync_file_range":
+            latency_us.append(float(m["secs"]) * 1e6)
+    return dict(calls=calls, failed=failed, latency_us=latency_us)
+
+
+def evaluate_fsync_trace(rc: Optional[int], trace: str, stderr: str, min_us: float) -> tuple:
+    """(Status, Meldung, Metriken). Ausgewertet wird nur ein Lauf mit rc == 0."""
+    parsed = parse_fsync_trace(trace)
+    lat = sorted(parsed["latency_us"])
+    median = lat[len(lat) // 2] if lat else 0.0
+    metrics = dict(fsync_calls=parsed["calls"], fsync_fehlgeschlagen=parsed["failed"],
+                   fsync_median_us=round(median, 1))
+    if rc != 0:
+        if "Operation not permitted" in stderr and not parsed["calls"]:
+            return "SKIPPED", "LUECKE: strace nicht erlaubt (ptrace-Rechte): " + stderr[-120:], metrics
+        return ("FAIL", f"Bench-Lauf unter strace abgebrochen (rc={rc}); fsync-Nachweis nicht ausgewertet: "
+                        + stderr[-120:], metrics)
+    if parsed["failed"]:
+        return "FAIL", f"{parsed['failed']} Sync-Syscalls mit Fehler (siehe Log)", metrics
+    if not parsed["calls"]:
+        return ("FAIL", "KEIN fsync/fdatasync-Syscall im Always-Sync-Pfad: echter Durability-Defekt (P0), "
+                        "nicht nur Medium", metrics)
+    if not lat:
+        return "UNGUELTIG", "nur sync_file_range beobachtet; keine Flush-Latenz messbar", metrics
+    if median < min_us:
+        return ("UNGUELTIG", f"{parsed['calls']} Sync-Syscalls, aber Median {median:.1f} us < {min_us:g} us: "
+                             "Medium ohne wirksamen Flush (Durability-Zahlen sind Obergrenzen)", metrics)
+    return ("PASS", f"{parsed['calls']} Sync-Syscalls, fsync/fdatasync-Median {median:.1f} us "
+                    "(Wanduhrzeit, inklusive strace-Overhead)", metrics)

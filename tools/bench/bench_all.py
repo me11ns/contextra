@@ -53,11 +53,9 @@ import difflib
 import hashlib
 import inspect
 import json
-import math
 import os
 import platform
 import re
-import shlex
 import shutil
 import signal
 import statistics
@@ -83,11 +81,24 @@ except ImportError:
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_lib import hygiene, testparse  # noqa: E402
-from bench_lib.stats import (comparability_conflict, only_one_side, parse_custom_bench_metrics,  # noqa: E402
-                             scale_findings)
+from bench_lib.hardware import FAST_FS_TYPES, FSYNC_MIN_US  # noqa: E402
+from bench_lib.proc import SignalAbort as _SignalAbort, install_signal_handlers  # noqa: E402
+from bench_lib.stats import (FSYNC_TRACE_LINE, NOISY_CV, aggregate_criterion_rows, comparability_conflict,  # noqa: E402,F401
+                             criterion_collect, evaluate_fsync_trace, fmt_ns, mad, only_one_side,
+                             parse_custom_bench_metrics, parse_fsync_trace, scale_findings, wilson)
 from bench_lib import (  # noqa: E402
     E2E_BIN_CMD,
     E2E_CRATE,
+    classify_bench,
+    compute_safe_build_jobs,
+    fsync_is_effective,
+    fsync_probe,
+    mount_info,
+    parse_bench_entries,
+    required_features,
+    sanitize_paths,
+    src_files,
+    toolchain_pin,
     mask_rust_noise,
     panic_surface,
     unsafe_count,
@@ -197,10 +208,7 @@ CRASH_MIN_ACKED = 3500     # Mindestzahl bestaetigter Schreibvorgaenge fuer eine
 THERMAL_RETRIES = 2        # Wiederholungen eines Schritts nach einem Thermik-Abbruch
 THERMAL_COOL_MAX_SEC = 1800.0
 LOAD_PER_CPU_MAX = 0.25
-FSYNC_MIN_US = 20.0
-NOISY_CV = 30.0
 MIRI_MAX_SKIPS = 40
-FAST_FS_TYPES = {"tmpfs", "ramfs"}
 RED = {"FAIL", "TIMEOUT", "PARTIAL", "UNGUELTIG", "ABGEBROCHEN"}
 GAP = {"SKIPPED", "PENDING"}
 STATUS_ORDER = {"FAIL": 0, "TIMEOUT": 1, "ABGEBROCHEN": 2, "UNGUELTIG": 3, "PARTIAL": 4, "SKIPPED": 5, "PENDING": 6,
@@ -213,11 +221,6 @@ STATUS_ORDER = {"FAIL": 0, "TIMEOUT": 1, "ABGEBROCHEN": 2, "UNGUELTIG": 3, "PART
 
 def cell(s) -> str:
     return str(s).replace("|", "\\|").replace("\n", " ")
-
-
-def toolchain_pin(root: Path) -> str:
-    m = re.search(r'channel\s*=\s*"([^"]+)"', read(root / "rust-toolchain.toml"))
-    return m.group(1) if m else "stable"
 
 
 def add_cargo_to_path(ctx: Ctx) -> None:
@@ -235,27 +238,6 @@ def capture(cmd: list, cwd: Path, env: dict, timeout: int):
         return None, "", "Zeitlimit"
     except OSError as e:
         return 127, "", str(e)
-
-
-def criterion_collect(home: Path, target: str) -> list:
-    rows = []
-    for est in home.rglob("new/estimates.json"):
-        try:
-            d = json.loads(est.read_text(encoding="utf-8"))
-            name = "/".join(est.relative_to(home).parts[:-2])
-            row = dict(benchmark=name, target=target, mean_ns=d["mean"]["point_estimate"],
-                       median_ns=d["median"]["point_estimate"], std_ns=d["std_dev"]["point_estimate"],
-                       mad_ns=d.get("median_abs_dev", {}).get("point_estimate"),
-                       ci_low_ns=d["mean"]["confidence_interval"]["lower_bound"],
-                       ci_high_ns=d["mean"]["confidence_interval"]["upper_bound"], tp_elems=None, tp_bytes=None)
-            bm = est.parent / "benchmark.json"
-            if bm.exists():
-                tp = json.loads(bm.read_text(encoding="utf-8")).get("throughput") or {}
-                row["tp_elems"], row["tp_bytes"] = tp.get("Elements"), tp.get("Bytes")
-            rows.append(row)
-        except (OSError, KeyError, ValueError):
-            continue
-    return rows
 
 
 def find_root(args) -> Path:
@@ -292,13 +274,6 @@ def flatten(obj, prefix="", out=None, limit=300):
         for i, v in enumerate(obj):
             flatten(v, f"{prefix}[{i}]", out, limit)
     return out
-
-
-def fmt_ns(ns: float) -> str:
-    for unit, div in (("s", 1e9), ("ms", 1e6), ("us", 1e3)):
-        if abs(ns) >= div:
-            return f"{ns / div:.3g} {unit}"
-    return f"{ns:.3g} ns"
 
 
 def free_gb(path: Path) -> float:
@@ -536,24 +511,6 @@ def write_csv(path: Path, header: list, rows: list, root: Optional[Path] = None)
 
 
 
-def wilson(k: float, n: int, z: float = 1.96) -> tuple:
-    """Wilson-Intervall (95 %) fuer einen Anteil k/n."""
-    if n <= 0:
-        return 0.0, 1.0
-    p = k / n
-    d = 1 + z * z / n
-    c = (p + z * z / (2 * n)) / d
-    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
-    return max(0.0, c - h), min(1.0, c + h)
-
-
-def mad(xs: list) -> float:
-    if not xs:
-        return 0.0
-    m = statistics.median(xs)
-    return statistics.median([abs(x - m) for x in xs])
-
-
 def swap_used_mb() -> float:
     v = {m.group(1): int(m.group(2)) for m in
          re.finditer(r"^(SwapTotal|SwapFree):\s+(\d+)", read(Path("/proc/meminfo")), re.M)}
@@ -563,49 +520,6 @@ def swap_used_mb() -> float:
 def mem_available_mb() -> float:
     m = re.search(r"MemAvailable:\s+(\d+)", read(Path("/proc/meminfo")))
     return int(m.group(1)) / 1024 if m else 0.0
-
-
-def compute_safe_build_jobs(ncpu: int, mem_avail_gib: float, max_cap: Optional[int] = None) -> int:
-    if mem_avail_gib <= 0:
-        return 1
-    jobs = max(1, min(max(1, ncpu), int(mem_avail_gib // 3.5)))
-    if max_cap is not None and max_cap > 0:
-        jobs = min(jobs, max_cap)
-    return max(1, jobs)
-
-
-def sanitize_paths(text: str, root: Path, home: Optional[Path] = None) -> str:
-    """Ersetzt absolute Repo- und Home-Pfade durch neutrale Platzhalter (<REPO>, <HOME>)."""
-    if not text:
-        return text
-    h = home or Path.home()
-    pairs = []
-    for raw_path, token in (
-        (str(root.resolve()), "<REPO>"),
-        (str(root), "<REPO>"),
-        (str(h.resolve()), "<HOME>"),
-        (str(h), "<HOME>"),
-    ):
-        if raw_path and raw_path != "/":
-            pairs.append((raw_path, token))
-    # Laengere Pfade zuerst (z. B. Repo innerhalb von $HOME vor $HOME selbst).
-    seen = set()
-    for raw_path, token in sorted(pairs, key=lambda kv: -len(kv[0])):
-        if raw_path in seen:
-            continue
-        seen.add(raw_path)
-        text = text.replace(raw_path, token)
-    return text
-
-
-class _SignalAbort(BaseException):
-    def __init__(self, signum: int):
-        try:
-            self.signame = signal.Signals(signum).name
-        except ValueError:
-            self.signame = f"SIG{signum}"
-        self.signum = signum
-        super().__init__(self.signame)
 
 
 class _LowMemoryAbort(BaseException):
@@ -632,73 +546,12 @@ class _SwapThrashAbort(BaseException):  # wie Speicherdruck: beendet den Lauf ge
 RUN_ABORTS = (_LowMemoryAbort, _ThermalAbort, _SwapThrashAbort)
 
 
-def install_signal_handlers() -> list:
-    """Registriert SIGTERM/SIGHUP-Handler fuer geordnete Finalisierung; gibt alte Handler zurueck."""
-    def _handler(signum, _frame):
-        raise _SignalAbort(signum)
-
-    saved = []
-    for sig_name in ("SIGTERM", "SIGHUP"):
-        sig = getattr(signal, sig_name, None)
-        if sig is not None:
-            saved.append((sig, signal.getsignal(sig)))
-            signal.signal(sig, _handler)
-    return saved
-
-
 def finalize_pending_steps(steps: list, stop_reason: str) -> None:
     """Setzt alle verbliebenen PENDING-Schritte explizit auf ABGEBROCHEN (kein stilles PENDING)."""
     for s in steps:
         if s.status == "PENDING":
             s.status, s.detail = "ABGEBROCHEN", stop_reason or "Lauf endete vor diesem Schritt"
             s.log = s.log or ""
-
-
-def mount_info(p: Path) -> dict:
-    q = shlex.quote(str(p))
-    fstype = sh(f"findmnt -no FSTYPE -T {q} 2>/dev/null") or sh(f"stat -f -c %T {q} 2>/dev/null")
-    return dict(fstype=fstype, source=sh(f"findmnt -no SOURCE -T {q} 2>/dev/null"),
-                options=sh(f"findmnt -no OPTIONS -T {q} 2>/dev/null"))
-
-
-def fsync_probe(d: Path, n: int = 200) -> dict:
-    """Misst die echte fsync-Latenz im Messverzeichnis (Plan C5). 'append' ahmt ein Journal nach (Dateigroesse waechst)."""
-    d.mkdir(parents=True, exist_ok=True)
-    out: dict = {}
-    for mode in ("overwrite", "append"):
-        p = d / f".fsync_probe_{mode}"
-        lat = []
-        fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        try:
-            for i in range(n):
-                os.pwrite(fd, os.urandom(4096), 0 if mode == "overwrite" else i * 4096)
-                t = time.perf_counter_ns()
-                os.fsync(fd)
-                lat.append(time.perf_counter_ns() - t)
-        finally:
-            os.close(fd)
-            try:
-                p.unlink()
-            except OSError:
-                pass
-        lat.sort()
-        out[mode] = dict(min_us=lat[0] / 1e3, median_us=lat[len(lat) // 2] / 1e3,
-                         p99_us=lat[min(len(lat) - 1, int(len(lat) * 0.99))] / 1e3)
-    out.update(mount_info(d))
-    out["eatmydata"] = "eatmydata" in os.environ.get("LD_PRELOAD", "")
-    return out
-
-
-def fsync_is_effective(probe: dict, min_us: float) -> tuple:
-    why = []
-    if probe.get("fstype") in FAST_FS_TYPES:
-        why.append(f"Dateisystem {probe['fstype']}")
-    if probe.get("eatmydata"):
-        why.append("LD_PRELOAD eatmydata")
-    med = probe["append"]["median_us"]
-    if med < min_us:
-        why.append(f"fsync-Median {med:.1f} us < {min_us:g} us")
-    return (not why), "; ".join(why)
 
 
 def wait_quiet(ctx, max_min: float) -> tuple:
@@ -745,77 +598,6 @@ def diagnose(text: str, rc: Optional[int]) -> str:
 # ---------------------------------------------------------------------------------------------
 # Prozesse: Prozessgruppe beenden bei Timeout, CPU und Spitzen-RSS per wait4, Speicher-Watchdog
 # ---------------------------------------------------------------------------------------------
-
-class Res:
-    def __init__(self):
-        self.rc: Optional[int] = None
-        self.timeout = False
-        self.mem_exceeded = False
-        self.wall = self.user = self.sys = self.rss_mb = 0.0
-
-
-def group_rss_mb(pgid: int) -> float:
-    """Summe des residenten Speichers aller Prozesse der Prozessgruppe (Linux /proc)."""
-    try:
-        names = os.listdir("/proc")
-        page = os.sysconf("SC_PAGE_SIZE")
-    except (OSError, ValueError):
-        return 0.0
-    total = 0
-    for n in names:
-        if not n.isdigit():
-            continue
-        try:
-            st = read(Path(f"/proc/{n}/stat"))
-            if not st or int(st.rsplit(")", 1)[1].split()[2]) != pgid:
-                continue
-            total += int(read(Path(f"/proc/{n}/statm")).split()[1])
-        except (ValueError, IndexError):
-            continue
-    return total * page / 1048576
-
-
-def kill_group(p: subprocess.Popen):
-    """SIGTERM, dann SIGKILL an die Gruppe; liefert rusage des Leiters (oder None)."""
-    ru = None
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(p.pid, sig)
-        except ProcessLookupError:
-            pass
-        t_end = time.monotonic() + 15
-        while time.monotonic() < t_end:
-            try:
-                pid, _status, ru = os.wait4(p.pid, os.WNOHANG)
-            except ChildProcessError:
-                return ru
-            if pid == p.pid:
-                try:
-                    os.killpg(p.pid, signal.SIGKILL)  # uebrig gebliebene Kinder
-                except ProcessLookupError:
-                    pass
-                return ru
-            time.sleep(0.1)
-    return ru
-
-
-def _child_limits(mem_limit_mb: float = 0.0) -> None:
-    """Raise memlock and optionally hard-cap virtual address space in the child."""
-    if resource is not None:
-        try:
-            _soft, hard = resource.getrlimit(resource.RLIMIT_MEMLOCK)
-            resource.setrlimit(resource.RLIMIT_MEMLOCK, (hard, hard))
-        except (ValueError, OSError):
-            pass
-        if mem_limit_mb > 0:
-            try:
-                _soft, hard = resource.getrlimit(resource.RLIMIT_AS)
-                requested = int(mem_limit_mb * 1024 * 1024)
-                limit = min(requested, hard) if hard != resource.RLIM_INFINITY else requested
-                resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
-            except (ValueError, OSError) as exc:
-                raise RuntimeError(f"cannot enforce benchmark address-space limit: {exc}") from exc
-
 
 def run_proc(cmd: list, cwd: Path, env: dict, fh, timeout: int, mem_limit_mb: float = 0.0,
              hard_mem_limit: bool = False, sample_sensors: bool = False,
@@ -1082,19 +864,9 @@ def parse_failures(text: str) -> dict:
     return out
 
 
-def required_features(pkg: dict, kinds=("test", "bin", "lib")) -> set:
-    """required-features aller Test-/Bin-Ziele (Plan C2)."""
-    return {f for t in pkg["targets"] if set(kinds) & set(t["kind"]) for f in (t.get("req") or [])}
-
-
 # ---------------------------------------------------------------------------------------------
 # Quelltext-Inventar (nur Lesen)
 # ---------------------------------------------------------------------------------------------
-
-def src_files(pkgdir: Path) -> list:
-    d = pkgdir / "src"
-    return sorted(d.rglob("*.rs")) if d.is_dir() else []
-
 
 def audit_unsafe_crate(pkgdir: Path, crate_name: str) -> dict:
     """Prueft Produktions- und Test-unsafe, `// SAFETY:`-Nachweise und `#![forbid(unsafe_code)]`."""
@@ -1147,25 +919,6 @@ def uses_fs(pkgdir: Path) -> bool:
 # ---------------------------------------------------------------------------------------------
 # Cargo.toml: [[bench]] harness = false (Plan C1)
 # ---------------------------------------------------------------------------------------------
-
-def parse_bench_entries(text: str) -> dict:
-    ents = {}
-    for m in re.finditer(r"^\[\[bench\]\]\s*\n(.*?)(?=^\[|\Z)", text, re.M | re.S):
-        nm = re.search(r'^\s*name\s*=\s*"([^"]+)"', m.group(1), re.M)
-        if nm:
-            ents[nm.group(1)] = m.group(1)
-    return ents
-
-
-def classify_bench(pkgdir: Path, t: dict) -> tuple:
-    """-> (art, braucht_manifest_patch). art: criterion | custom (eigenes main) | libtest."""
-    src = read(Path(t["src"]))
-    ents = parse_bench_entries(read(pkgdir / "Cargo.toml"))
-    harness_off = t["name"] in ents and re.search(r"^\s*harness\s*=\s*false", ents[t["name"]], re.M) is not None
-    if "criterion_main!" in src or "criterion_group!" in src or "configure_from_args" in src:
-        return "criterion", not harness_off
-    return ("custom", False) if harness_off else ("libtest", False)
-
 
 def patch_manifest_text(text: str, names: list) -> str:
     ents = parse_bench_entries(text)
@@ -1312,7 +1065,7 @@ def step_messumgebung(ctx: Ctx, step: Step):
         elif soft != lim and soft < 256 * 2**20:
             info.append(f"RLIMIT_MEMLOCK soft={soft // 1024} KiB wird fuer Kindprozesse auf hard angehoben")
     try:
-        probe = fsync_probe(ctx.data_dir)
+        probe = fsync_probe(ctx.data_dir, n=200)
         ok, why = fsync_is_effective(probe, a.fsync_min_us)
     except OSError as e:
         probe, ok, why = {"error": str(e)}, False, f"fsync-Probe fehlgeschlagen: {e}"
@@ -1616,22 +1369,6 @@ def post_build_size(step: Step, text: str, ctx: Ctx, run: int) -> None:
         p = ctx.target_dir / "release" / b
         if p.exists():
             step.metrics[f"bin_mb_{b}"] = round(p.stat().st_size / 1048576, 2)
-
-
-def post_beir(step: Step, text: str, ctx: Ctx, run: int) -> None:
-    f = step.cwd / "benchmarks" / "results" / "beir_results.json"
-    try:
-        d = json.loads(f.read_text())
-    except (OSError, ValueError):
-        step.force_fail = True
-        step.detail = "keine beir_results.json erzeugt"
-        return
-    step.metrics.update(flatten(d))
-    step.detail = (
-        f"BEIR nfcorpus (BM25): NDCG@10={d.get('ndcg_at_10', 0):.4f} "
-        f"Recall@10={d.get('recall_at_10', 0):.4f} MAP@100={d.get('map_at_100', 0):.4f} "
-        f"n={d.get('num_queries', 0)}"
-    )
 
 
 def apply_post(step: Step, label: str, fn: Callable, *args) -> bool:
@@ -3380,58 +3117,6 @@ def step_check_tooling(ctx: Ctx, step: Step):
 
 
 # Abgeschlossene Aufrufe aus `strace -f -T`: vollstaendige Zeilen und "<... X resumed>"-Fortsetzungen.
-FSYNC_TRACE_LINE = re.compile(
-    r"^\s*(?:\[pid\s+\d+\]\s+|\d+\s+)?"
-    r"(?:(?P<call>fsync|fdatasync|sync_file_range)\(|<\.\.\. (?P<resumed>fsync|fdatasync|sync_file_range) resumed)"
-    r".*?\)\s+=\s+(?P<ret>-?\d+).*<(?P<secs>\d+\.\d+)>\s*$",
-    re.M,
-)
-
-
-def parse_fsync_trace(text: str) -> dict:
-    """Wertet Rohzeilen von `strace -T` aus. Zeiten sind Wanduhrzeit je Aufruf.
-
-    calls: erfolgreiche Sync-Aufrufe; failed: Aufrufe mit negativem Rueckgabewert;
-    latency_us: Dauer der erfolgreichen fsync/fdatasync-Aufrufe in Mikrosekunden
-    (sync_file_range erzwingt keinen Geraete-Flush und zaehlt hier nicht).
-    """
-    calls, failed, latency_us = 0, 0, []
-    for m in FSYNC_TRACE_LINE.finditer(text):
-        if int(m["ret"]) < 0:
-            failed += 1
-            continue
-        calls += 1
-        if (m["call"] or m["resumed"]) != "sync_file_range":
-            latency_us.append(float(m["secs"]) * 1e6)
-    return dict(calls=calls, failed=failed, latency_us=latency_us)
-
-
-def evaluate_fsync_trace(rc: Optional[int], trace: str, stderr: str, min_us: float) -> tuple:
-    """(Status, Meldung, Metriken). Ausgewertet wird nur ein Lauf mit rc == 0."""
-    parsed = parse_fsync_trace(trace)
-    lat = sorted(parsed["latency_us"])
-    median = lat[len(lat) // 2] if lat else 0.0
-    metrics = dict(fsync_calls=parsed["calls"], fsync_fehlgeschlagen=parsed["failed"],
-                   fsync_median_us=round(median, 1))
-    if rc != 0:
-        if "Operation not permitted" in stderr and not parsed["calls"]:
-            return "SKIPPED", "LUECKE: strace nicht erlaubt (ptrace-Rechte): " + stderr[-120:], metrics
-        return ("FAIL", f"Bench-Lauf unter strace abgebrochen (rc={rc}); fsync-Nachweis nicht ausgewertet: "
-                        + stderr[-120:], metrics)
-    if parsed["failed"]:
-        return "FAIL", f"{parsed['failed']} Sync-Syscalls mit Fehler (siehe Log)", metrics
-    if not parsed["calls"]:
-        return ("FAIL", "KEIN fsync/fdatasync-Syscall im Always-Sync-Pfad: echter Durability-Defekt (P0), "
-                        "nicht nur Medium", metrics)
-    if not lat:
-        return "UNGUELTIG", "nur sync_file_range beobachtet; keine Flush-Latenz messbar", metrics
-    if median < min_us:
-        return ("UNGUELTIG", f"{parsed['calls']} Sync-Syscalls, aber Median {median:.1f} us < {min_us:g} us: "
-                             "Medium ohne wirksamen Flush (Durability-Zahlen sind Obergrenzen)", metrics)
-    return ("PASS", f"{parsed['calls']} Sync-Syscalls, fsync/fdatasync-Median {median:.1f} us "
-                    "(Wanduhrzeit, inklusive strace-Overhead)", metrics)
-
-
 FSYNC_BENCH = "lsm_commit_probe_bench"
 FSYNC_FILTER = "single_writer_1put_per_commit"
 
@@ -4178,52 +3863,6 @@ def run_step_guarded(step: Step, idx: int, ctx: Ctx, by_name: dict) -> None:
 # Auswertung
 # ---------------------------------------------------------------------------------------------
 
-SYNC_PAT = re.compile(r"(always_sync|fsync|durable_flush|sync_all|flush_file)", re.I)
-
-
-def plausibility(agg: list, recall_steps: set) -> None:
-    """Haengt jedem Benchmark Messfehler-Hinweise an (x['flags'])."""
-    groups = defaultdict(list)
-    by_name = {(x["step"], x["benchmark"]): x for x in agg}
-    for x in agg:
-        x["flags"] = []
-        if x["runs"] == 1:
-            x["flags"].append("EINZELLAUF")
-        elif x["cv_pct"] is not None and x["cv_pct"] > NOISY_CV:
-            x["flags"].append(f"NICHT BELASTBAR (CV {x['cv_pct']:.0f} %)")
-        if SYNC_PAT.search(x["benchmark"]) and x["median_ns"] < FSYNC_MIN_US * 1000:
-            x["flags"].append(f"SYNC<{FSYNC_MIN_US:g}us: kein wirksames fsync bzw. No-Op")
-        if "recall" in x["benchmark"].lower() and x["step"] not in recall_steps:
-            x["flags"].append("NUR_ZEIT: heisst Recall, exportiert aber keinen Recall")
-        if "always_sync" in x["benchmark"]:
-            for alt in ("manual_sync", "no_sync"):
-                o = by_name.get((x["step"], x["benchmark"].replace("always_sync", alt)))
-                if o and o["median_ns"] > x["median_ns"]:
-                    x["flags"].append(f"PAARUNG: {alt} langsamer als always_sync (Messartefakt)")
-                    o["flags"].append("PAARUNG: ohne Sync langsamer als mit Sync (Messartefakt)")
-        m = re.match(r"^(.*[/_=])(\d+)$", x["benchmark"])
-        if m:
-            groups[(x["step"], m.group(1))].append((int(m.group(2)), x))
-    for (_step, _g), items in groups.items():
-        items.sort(key=lambda t: t[0])
-        if len(items) < 3:
-            continue
-        p0, p1 = items[0][0], items[-1][0]
-        if p0 <= 0 or p1 / p0 < 8:
-            continue
-        tps = [x["tp_elems"] for _, x in items]
-        if not all(tps) or tps[-1] / tps[0] < 0.5 * (p1 / p0):
-            continue  # Arbeit waechst nicht mit dem Parameter: flache Kurve ist legitim (z. B. O(1)-Strukturen)
-        meds = [x["median_ns"] for _, x in items]
-        b = (meds[-1] - meds[0]) / (p1 - p0)
-        a = meds[0] - b * p0
-        share = max(0.0, min(1.0, a / meds[-1])) if meds[-1] > 0 else 0.0
-        if max(meds) / min(meds) < 1.25 or share > 0.8:
-            for _, x in items:
-                x["flags"].append(f"SETUP_DOMINIERT: Arbeit x{p1 / p0:.0f}, Zeit x{meds[-1] / meds[0]:.2f}, "
-                                  f"Fixanteil ~{share:.0%}: Bench misst Oeffnen/Schliessen, nicht die Last")
-
-
 def apply_step_quality(agg: list, steps: list, smoke: bool = False) -> None:
     """Uebertraegt Schritt-Qualitaet und -Validitaet auf jede Benchmark-Zeile."""
     by = {s.name: s for s in steps}
@@ -4256,24 +3895,8 @@ def aggregate_bench(outdir: Path, steps: list = (), smoke: bool = False) -> list
               [[r["step"], r["benchmark"], r["run"], r["mean_ns"], r["median_ns"], r["std_ns"], r.get("mad_ns"),
                 r["ci_low_ns"], r["ci_high_ns"], r["tp_elems"], r["tp_bytes"]]
                for r in sorted(raw, key=lambda x: (x["step"], x["benchmark"], x["run"]))])
-    groups = defaultdict(list)
-    for r in raw:
-        groups[(r["step"], r["benchmark"])].append(r)
-    agg = []
-    for (step, name), rs in sorted(groups.items()):
-        meds = [x["median_ns"] for x in rs]
-        means = [x["mean_ns"] for x in rs]
-        med = statistics.median(meds)
-        mean = statistics.mean(meds)
-        cv = statistics.stdev(meds) / mean * 100 if len(meds) > 1 and mean > 0 else None
-        last = rs[-1]
-        agg.append(dict(crate=step.split("__")[1], step=step, benchmark=name, runs=len(rs), median_ns=med,
-                        min_ns=min(meds), max_ns=max(meds), mad_ns=mad(meds), cv_pct=cv,
-                        skew=statistics.mean(means) / med if med > 0 else None, tp_elems=last["tp_elems"],
-                        tp_elems_s=(last["tp_elems"] / (med * 1e-9)) if last["tp_elems"] and med > 0 else None,
-                        tp_bytes_s=(last["tp_bytes"] / (med * 1e-9)) if last["tp_bytes"] and med > 0 else None))
     recall_steps = {st for st, rows in get_data(outdir, "recall") if rows}
-    plausibility(agg, recall_steps)
+    agg = aggregate_criterion_rows(raw, recall_steps)
     apply_step_quality(agg, steps, smoke)
     write_csv(outdir / "bench_results.csv",
               ["crate", "step", "benchmark", "laeufe", "median_ns", "min_ns", "max_ns", "mad_ns", "cv_pct", "mean_zu_median",
@@ -4735,7 +4358,6 @@ def _pid_alive(pid: int) -> bool:
         return True
     except OSError:
         return False
-
 
 def classify_run_state(
     outdir: Path,
