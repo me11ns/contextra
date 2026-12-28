@@ -467,19 +467,14 @@ struct StartupCleanup {
     cleanup_sync_dir_failed: u64,
 }
 
-/// Räumt nicht veröffentlichte Reste (`staging/`, `.tmp`, verwaiste SSTables sowie Temp-Reste
-/// in `erasure/` und `keys/`) vor dem Start der Schreiber auf (`B-41a`, `B-555`, `B-597`).
-async fn cleanup_startup_dir(
-    config: &LsmConfig,
+/// Räumt nicht veröffentlichte Merge-Reste in `staging/` beim Öffnen ab (eigene Regel
+/// außerhalb von `is_derived_file`).
+async fn clear_staging_dir(
     store_io: &crate::io_seam::StoreIo,
     pending: &crate::erasure::pending::PendingDelete,
-    listed_ssts: &std::collections::BTreeSet<String>,
-    recovery_policy: super::config::RecoveryPolicy,
-    clock: &dyn contextra_ports::Clock,
-) -> Result<StartupCleanup> {
-    // P1 Stufe 1: Nicht veröffentlichte Merge-Reste in `staging/` beim Öffnen abräumen
-    // (eigene Regel außerhalb von `is_derived_file`).
-    let staging_dir = config.path.join("staging");
+    data_dir: &std::path::Path,
+) -> Result<()> {
+    let staging_dir = data_dir.join("staging");
     match store_io.read_dir(&staging_dir).await {
         Ok(entries) => {
             let mut staged_deleted = 0u64;
@@ -500,6 +495,94 @@ async fn cleanup_startup_dir(
         Err(ContextraError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
+    Ok(())
+}
+
+/// Verschiebt eine nicht manifestierte SSTable nach `quarantine/` und synchronisiert beide
+/// Verzeichnisse.
+async fn quarantine_unmanifested_sst(
+    store_io: &crate::io_seam::StoreIo,
+    data_dir: &std::path::Path,
+    path: &std::path::Path,
+    file_name: &str,
+    clock: &dyn contextra_ports::Clock,
+) -> Result<()> {
+    let quarantine_dir = data_dir.join("quarantine");
+    store_io
+        .create_dir_all(&quarantine_dir)
+        .await
+        .map_err(|e| {
+            ContextraError::Storage(
+                format!("Failed to create orphan quarantine directory: {e}").into(),
+            )
+        })?;
+    let quarantine_path = quarantine_dir.join(format!(
+        "{}.{}.{}",
+        file_name,
+        clock.now_unix_nanos(),
+        next_temp_file_counter()
+    ));
+    store_io.rename(path, &quarantine_path).await.map_err(|e| {
+        ContextraError::Storage(
+            format!("Failed to quarantine unmanifested SSTable {path:?}: {e}").into(),
+        )
+    })?;
+    store_io.sync_dir(&quarantine_dir).await?;
+    store_io.sync_dir(data_dir).await?;
+    Ok(())
+}
+
+/// `B-597` (`D-222` Nr. 3): Die Positivliste des Siegels lässt Temp-Reste in `erasure/`
+/// und `keys/` zu; vor dem ersten Schreiber müssen die eines Absturzes weg.
+async fn cleanup_subdir_tmps(
+    store_io: &crate::io_seam::StoreIo,
+    data_dir: &std::path::Path,
+    unremoved: &mut Vec<std::path::PathBuf>,
+    cleanup_failed_total: &mut u64,
+    cleanup_sync_dir_failed: &mut u64,
+) -> Result<()> {
+    for sub in ["erasure", "keys"] {
+        let dir = data_dir.join(sub);
+        let entries = match store_io.read_dir(&dir).await {
+            Ok(entries) => entries,
+            Err(ContextraError::NotFound(_)) => continue,
+            Err(ContextraError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        let mut removed = false;
+        for path in entries {
+            if path.extension().is_none_or(|ext| ext != "tmp") {
+                continue;
+            }
+            match store_io.remove_file(&path).await {
+                Ok(()) => removed = true,
+                Err(e) => {
+                    note_cleanup_failure(cleanup_failed_total, &path, &e);
+                    unremoved.push(path);
+                }
+            }
+        }
+        if removed {
+            if let Err(e) = store_io.sync_dir(&dir).await {
+                *cleanup_sync_dir_failed = cleanup_sync_dir_failed.saturating_add(1);
+                tracing::warn!(dir = ?dir, error = %e, "B-597: sync_dir nach Temp-Aufräumen fehlgeschlagen");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Räumt nicht veröffentlichte Reste (`staging/`, `.tmp`, verwaiste SSTables sowie Temp-Reste
+/// in `erasure/` und `keys/`) vor dem Start der Schreiber auf (`B-41a`, `B-555`, `B-597`).
+async fn cleanup_startup_dir(
+    config: &LsmConfig,
+    store_io: &crate::io_seam::StoreIo,
+    pending: &crate::erasure::pending::PendingDelete,
+    listed_ssts: &std::collections::BTreeSet<String>,
+    recovery_policy: super::config::RecoveryPolicy,
+    clock: &dyn contextra_ports::Clock,
+) -> Result<StartupCleanup> {
+    clear_staging_dir(store_io, pending, &config.path).await?;
 
     let mut sst_files = Vec::new();
     let mut reported_orphans = Vec::new();
@@ -550,72 +633,28 @@ async fn cleanup_startup_dir(
                         ));
                     }
                     super::config::RecoveryPolicy::Quarantine => {
-                        let quarantine_dir = config.path.join("quarantine");
-                        store_io
-                            .create_dir_all(&quarantine_dir)
-                            .await
-                            .map_err(|e| {
-                                ContextraError::Storage(
-                                    format!("Failed to create orphan quarantine directory: {e}")
-                                        .into(),
-                                )
-                            })?;
-                        let quarantine_path = quarantine_dir.join(format!(
-                            "{}.{}.{}",
+                        quarantine_unmanifested_sst(
+                            store_io,
+                            &config.path,
+                            &path,
                             file_name,
-                            clock.now_unix_nanos(),
-                            next_temp_file_counter()
-                        ));
-                        store_io
-                            .rename(&path, &quarantine_path)
-                            .await
-                            .map_err(|e| {
-                                ContextraError::Storage(
-                                    format!(
-                                        "Failed to quarantine unmanifested SSTable {:?}: {e}",
-                                        path
-                                    )
-                                    .into(),
-                                )
-                            })?;
-                        store_io.sync_dir(&quarantine_dir).await?;
-                        store_io.sync_dir(&config.path).await?;
+                            clock,
+                        )
+                        .await?;
                         reported_orphans.push(path.clone());
                     }
                 }
             }
         }
     }
-    // `B-597` (`D-222` Nr. 3): Die Positivliste des Siegels lässt Temp-Reste in diesen
-    // Verzeichnissen zu; vor dem ersten Schreiber müssen die eines Absturzes weg.
-    for sub in ["erasure", "keys"] {
-        let dir = config.path.join(sub);
-        let entries = match store_io.read_dir(&dir).await {
-            Ok(entries) => entries,
-            Err(ContextraError::NotFound(_)) => continue,
-            Err(ContextraError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
-        };
-        let mut removed = false;
-        for path in entries {
-            if path.extension().is_none_or(|ext| ext != "tmp") {
-                continue;
-            }
-            match store_io.remove_file(&path).await {
-                Ok(()) => removed = true,
-                Err(e) => {
-                    note_cleanup_failure(&mut cleanup_failed_total, &path, &e);
-                    unremoved.push(path);
-                }
-            }
-        }
-        if removed {
-            if let Err(e) = store_io.sync_dir(&dir).await {
-                cleanup_sync_dir_failed = cleanup_sync_dir_failed.saturating_add(1);
-                tracing::warn!(dir = ?dir, error = %e, "B-597: sync_dir nach Temp-Aufräumen fehlgeschlagen");
-            }
-        }
-    }
+    cleanup_subdir_tmps(
+        store_io,
+        &config.path,
+        &mut unremoved,
+        &mut cleanup_failed_total,
+        &mut cleanup_sync_dir_failed,
+    )
+    .await?;
     if !unremoved.is_empty() {
         pending
             .remove_after_commit(&unremoved)
@@ -1608,6 +1647,20 @@ async fn finalize_after_replay(
     Ok((sstables, pins))
 }
 
+type FlushCtxInit = (
+    TxBuffer<(Vec<u8>, Vec<u8>)>,
+    super::ops::compaction::FlushCtx,
+);
+
+struct RuntimeLocks {
+    staged_ssts: Arc<crate::lsm::ops::cutover::StagedSsts>,
+    catalog_mutex: Arc<crate::lsm::lock_order::OrderedMutex<()>>,
+    rewrite_gate: Arc<crate::lsm::lock_order::OrderedRwLock<()>>,
+    flush_mutex: Arc<crate::lsm::lock_order::OrderedMutex<()>>,
+    read_view: super::ops::read::ReadViewSlot,
+    state: Arc<crate::lsm::lock_order::OrderedRwLock<LsmState>>,
+}
+
 struct InitialWalSegment {
     active_seg_id: u32,
     active_seg_path: std::path::PathBuf,
@@ -1615,6 +1668,149 @@ struct InitialWalSegment {
     active_header_written: bool,
     initial_prev_tag: [u8; 16],
     initial_sealed_wal_paths: Vec<std::path::PathBuf>,
+}
+
+struct OpenReplayStage<'a> {
+    config: &'a LsmConfig,
+    store_io: &'a crate::io_seam::StoreIo,
+    vfs: &'a Arc<dyn Vfs>,
+    key_manager: Option<&'a Arc<contextra_crypto::KeyManager>>,
+    key_registry: Option<&'a super::keys::KeyRegistry>,
+    erasure: &'a crate::erasure::StoreErasureKernel,
+    erasure_boot_report: &'a crate::erasure::BootReport,
+    health: &'a super::health::HealthState,
+    manifest: &'a crate::manifest::Manifest,
+    applier: &'a dyn CommitApplier,
+    clock: &'a dyn contextra_ports::Clock,
+    snapshot_registry: &'a Arc<SnapshotRegistry>,
+    wal_checkpoint_present: bool,
+    manifest_applied_seq: CommitSeq,
+    confirmed_wal: WalPosition,
+    latest_artifacts: &'a crate::manifest::FusedFlushArtifacts,
+    restorable_views_seq: Option<CommitSeq>,
+    recovery_policy: super::config::RecoveryPolicy,
+    sealed_since_genesis: bool,
+}
+
+struct ReplayedOpenState {
+    sstables: Arc<crate::lsm::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
+    pins: Arc<super::pins::DurablePins>,
+    replay_memtable: MemTable,
+    initial_state: super::catalog_state::CatalogState,
+    time_index: TimeIndex,
+    open_report: OpenReport,
+    lost_vector_segments: Vec<super::ops::segment_restore::LostVectorSegment>,
+    derived_rebuild_needed: bool,
+    current_tag: [u8; 16],
+    highest_seq: CommitSeq,
+    last_seg_info: Option<(u32, std::path::PathBuf, u64, [u8; 16], bool)>,
+}
+
+/// Führt Segment-Wiederherstellung, WAL-Replay und Abschlussphase nach `prepare_replay_state`
+/// in unveränderter Reihenfolge aus.
+async fn replay_and_finalize_open(
+    stage: OpenReplayStage<'_>,
+    prepared: &mut PreparedReplay,
+) -> Result<ReplayedOpenState> {
+    let mut replay_memtable = MemTable::new();
+    let effective_tail_policy =
+        if matches!(stage.recovery_policy, super::config::RecoveryPolicy::Fail) {
+            crate::wal::mfw5::WalTailPolicy::Fail
+        } else {
+            stage.config.wal_tail_policy
+        };
+
+    let (derived_rebuild_needed, lost_vector_segments) = restore_initial_segments(
+        stage.store_io,
+        &stage.config.path,
+        stage.manifest,
+        stage.latest_artifacts,
+        stage.restorable_views_seq,
+        stage.key_manager,
+        &prepared.initial_state,
+        stage.applier,
+        stage.clock.now_unix_nanos(),
+        &mut prepared.open_report,
+    )
+    .await?;
+    let applier_from_seq = stage.restorable_views_seq.unwrap_or(CommitSeq::ZERO);
+
+    let WalReplayOutcome {
+        current_tag,
+        highest_seq,
+        last_seg_info,
+    } = replay_wal_segments(
+        WalReplayCtx {
+            config: stage.config,
+            store_io: stage.store_io,
+            vfs: stage.vfs,
+            key_manager: stage.key_manager,
+            manifest: stage.manifest,
+            block_cache: &prepared.block_cache,
+            applier: stage.applier,
+            gate: stage.erasure.gate_ref(),
+            wal_segments: &prepared.wal_segments,
+            min_replay_seg_id: prepared.min_replay_seg_id,
+            has_wal_checkpoint: stage.wal_checkpoint_present,
+            manifest_applied_seq: stage.manifest_applied_seq,
+            confirmed_wal: stage.confirmed_wal,
+            applier_from_seq,
+            effective_tail_policy,
+            replay_flush_threshold: prepared.replay_flush_threshold,
+            sealed_since_genesis: stage.sealed_since_genesis,
+            sst_hwm: prepared.sst_hwm,
+        },
+        WalReplayState {
+            initial_state: &mut prepared.initial_state,
+            time_index: &mut prepared.time_index,
+            replay_memtable: &mut replay_memtable,
+            sstables_vec: &mut prepared.sstables_vec,
+            open_report: &mut prepared.open_report,
+            current_tag: prepared.wal_anchor_tag,
+            next_expected_seq: prepared.next_expected_seq,
+            highest_seq: prepared.highest_seq,
+        },
+    )
+    .await?;
+
+    let sstables_vec = std::mem::take(&mut prepared.sstables_vec);
+    let (sstables, pins) = finalize_after_replay(
+        PostReplayCtx {
+            config: stage.config,
+            store_io: stage.store_io,
+            manifest: stage.manifest,
+            block_cache: &prepared.block_cache,
+            erasure: stage.erasure,
+            erasure_boot_report: stage.erasure_boot_report,
+            health: stage.health,
+            key_registry: stage.key_registry,
+            budget_ledger: &prepared.budget_ledger,
+            resource_tracker: &prepared.resource_tracker,
+            snapshot_registry: stage.snapshot_registry,
+            max_ram_bytes: prepared.max_ram_bytes,
+            derived_rebuild_needed,
+            highest_seq,
+        },
+        sstables_vec,
+        &mut prepared.initial_state,
+        &replay_memtable,
+        &mut prepared.open_report,
+    )
+    .await?;
+
+    Ok(ReplayedOpenState {
+        sstables,
+        pins,
+        replay_memtable,
+        initial_state: std::mem::take(&mut prepared.initial_state),
+        time_index: std::mem::replace(&mut prepared.time_index, TimeIndex::new()),
+        open_report: std::mem::take(&mut prepared.open_report),
+        lost_vector_segments,
+        derived_rebuild_needed,
+        current_tag,
+        highest_seq,
+        last_seg_info,
+    })
 }
 
 impl LsmStorage {
@@ -1713,30 +1909,8 @@ impl LsmStorage {
         .await?;
 
         let manifest_state = manifest.state();
-        let wal_checkpoint = manifest_state.wal_checkpoint();
-        let manifest_applied_seq = manifest_state.applied_seq();
-        let confirmed_wal = manifest_state.confirmed_wal();
         let latest_artifacts = manifest_state.latest_artifacts().clone();
-        let restorable_views_seq = manifest_state.restorable_views_seq();
-
-        let PreparedReplay {
-            block_cache,
-            mut sstables_vec,
-            max_ram_bytes,
-            budget_ledger,
-            resource_tracker,
-            replay_flush_threshold,
-            mut initial_state,
-            mut time_index,
-            persisted_time_entries,
-            wal_segments,
-            min_replay_seg_id,
-            wal_anchor_tag,
-            sst_hwm,
-            next_expected_seq,
-            highest_seq,
-            mut open_report,
-        } = prepare_replay_state(
+        let mut prepared = prepare_replay_state(
             &config,
             &store_io,
             &vfs,
@@ -1749,92 +1923,32 @@ impl LsmStorage {
             clock_arc.as_ref(),
         )
         .await?;
-        let current_tag = wal_anchor_tag;
-        let mut replay_memtable = MemTable::new();
         let segment_counter = Arc::new(AtomicU64::new(0));
         let snapshot_registry = Arc::new(SnapshotRegistry::with_clock(Arc::clone(&clock_arc)));
 
-        let effective_tail_policy =
-            if matches!(recovery_policy, super::config::RecoveryPolicy::Fail) {
-                crate::wal::mfw5::WalTailPolicy::Fail
-            } else {
-                config.wal_tail_policy
-            };
-
-        let (derived_rebuild_needed, lost_vector_segments) = restore_initial_segments(
-            &store_io,
-            &config.path,
-            &manifest,
-            &latest_artifacts,
-            restorable_views_seq,
-            key_manager.as_ref(),
-            &initial_state,
-            applier.as_ref(),
-            clock_arc.now_unix_nanos(),
-            &mut open_report,
-        )
-        .await?;
-        let applier_from_seq = restorable_views_seq.unwrap_or(CommitSeq::ZERO);
-
-        let WalReplayOutcome {
-            current_tag,
-            highest_seq,
-            last_seg_info,
-        } = replay_wal_segments(
-            WalReplayCtx {
+        let replayed = replay_and_finalize_open(
+            OpenReplayStage {
                 config: &config,
                 store_io: &store_io,
                 vfs: &vfs,
                 key_manager: key_manager.as_ref(),
-                manifest: &manifest,
-                block_cache: &block_cache,
-                applier: applier.as_ref(),
-                gate: erasure.gate_ref(),
-                wal_segments: &wal_segments,
-                min_replay_seg_id,
-                has_wal_checkpoint: wal_checkpoint.is_some(),
-                manifest_applied_seq,
-                confirmed_wal,
-                applier_from_seq,
-                effective_tail_policy,
-                replay_flush_threshold,
-                sealed_since_genesis,
-                sst_hwm,
-            },
-            WalReplayState {
-                initial_state: &mut initial_state,
-                time_index: &mut time_index,
-                replay_memtable: &mut replay_memtable,
-                sstables_vec: &mut sstables_vec,
-                open_report: &mut open_report,
-                current_tag,
-                next_expected_seq,
-                highest_seq,
-            },
-        )
-        .await?;
-
-        let (sstables, pins) = finalize_after_replay(
-            PostReplayCtx {
-                config: &config,
-                store_io: &store_io,
-                manifest: &manifest,
-                block_cache: &block_cache,
+                key_registry: key_registry.as_ref(),
                 erasure: &erasure,
                 erasure_boot_report: &erasure_boot_report,
                 health: &health,
-                key_registry: key_registry.as_ref(),
-                budget_ledger: &budget_ledger,
-                resource_tracker: &resource_tracker,
+                manifest: &manifest,
+                applier: applier.as_ref(),
+                clock: clock_arc.as_ref(),
                 snapshot_registry: &snapshot_registry,
-                max_ram_bytes,
-                derived_rebuild_needed,
-                highest_seq,
+                wal_checkpoint_present: manifest_state.wal_checkpoint().is_some(),
+                manifest_applied_seq: manifest_state.applied_seq(),
+                confirmed_wal: manifest_state.confirmed_wal(),
+                latest_artifacts: &latest_artifacts,
+                restorable_views_seq: manifest_state.restorable_views_seq(),
+                recovery_policy,
+                sealed_since_genesis,
             },
-            sstables_vec,
-            &mut initial_state,
-            &replay_memtable,
-            &mut open_report,
+            &mut prepared,
         )
         .await?;
 
@@ -1855,25 +1969,25 @@ impl LsmStorage {
             key_manager,
             key_registry,
             sealed_since_genesis,
-            block_cache,
-            budget_ledger,
-            resource_tracker,
+            block_cache: prepared.block_cache,
+            budget_ledger: prepared.budget_ledger,
+            resource_tracker: prepared.resource_tracker,
             snapshot_registry,
-            sstables,
-            pins,
-            replay_memtable,
-            initial_state,
-            time_index,
-            persisted_time_entries,
+            sstables: replayed.sstables,
+            pins: replayed.pins,
+            replay_memtable: replayed.replay_memtable,
+            initial_state: replayed.initial_state,
+            time_index: replayed.time_index,
+            persisted_time_entries: prepared.persisted_time_entries,
             segment_counter,
-            open_report,
-            lost_vector_segments,
-            derived_rebuild_needed,
-            min_replay_seg_id,
-            wal_anchor_tag,
-            current_tag,
-            highest_seq,
-            last_seg_info,
+            open_report: replayed.open_report,
+            lost_vector_segments: replayed.lost_vector_segments,
+            derived_rebuild_needed: replayed.derived_rebuild_needed,
+            min_replay_seg_id: prepared.min_replay_seg_id,
+            wal_anchor_tag: prepared.wal_anchor_tag,
+            current_tag: replayed.current_tag,
+            highest_seq: replayed.highest_seq,
+            last_seg_info: replayed.last_seg_info,
         })
         .await
     }
@@ -2149,52 +2263,90 @@ impl LsmStorage {
         Ok((pipeline, sealed_wal_paths))
     }
 
-    /// Verdrahtet Laufzeitdienste (Druckmonitor, Compaction, `Mfw5PipelineHandle`, `StoreDeps`),
-    /// schließt `finalize_boot_gates` ab und startet Auto-Flush-, Frist-, Reserve-,
-    /// Platzwiederherstellungs- und Merge-Loops.
-    async fn start_background_services(ctx: BackgroundServicesCtx) -> Result<Self> {
-        let BackgroundServicesCtx {
-            config,
-            store_io,
-            vfs,
-            merge_operator,
-            applier,
-            lifetime,
-            health,
-            clock_arc,
-            clock_lock,
-            metrics_sink_container,
-            erasure,
-            erasure_boot_report,
-            manifest,
-            key_manager,
-            key_registry,
-            sealed_since_genesis,
-            block_cache,
-            budget_ledger,
-            resource_tracker,
-            snapshot_registry,
-            sstables,
-            pins,
-            replay_memtable,
-            initial_state,
-            time_index,
-            persisted_time_entries,
-            segment_counter,
-            open_report,
-            lost_vector_segments,
-            derived_rebuild_needed,
-            min_replay_seg_id,
-            wal_anchor_tag,
-            current_tag,
-            highest_seq,
-            last_seg_info,
-        } = ctx;
+    /// Verdrahtet `StoreDeps`, hängt sie am Löschkern an, setzt das Rebuild-Flag und liefert
+    /// `TxBuffer` sowie `FlushCtx` zurück.
+    #[allow(clippy::too_many_arguments)]
+    fn attach_deps_and_build_flush_ctx(
+        config: &LsmConfig,
+        store_io: &crate::io_seam::StoreIo,
+        lifetime: &super::lifetime::StoreLifetime,
+        health: &Arc<super::health::HealthState>,
+        clock_arc: &Arc<dyn contextra_ports::Clock>,
+        clock_lock: &Arc<parking_lot::RwLock<Arc<dyn contextra_ports::Clock>>>,
+        erasure: &Arc<crate::erasure::StoreErasureKernel>,
+        manifest: &crate::manifest::Manifest,
+        key_manager: &Option<Arc<contextra_crypto::KeyManager>>,
+        key_registry: &Option<super::keys::KeyRegistry>,
+        block_cache: &Arc<crate::sstable::BlockCache>,
+        resource_tracker: &Arc<ResourceTracker>,
+        snapshot_registry: &Arc<SnapshotRegistry>,
+        sstables: &Arc<crate::lsm::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
+        state: &Arc<crate::lsm::lock_order::OrderedRwLock<LsmState>>,
+        read_view: &super::ops::read::ReadViewSlot,
+        rewrite_gate: Arc<crate::lsm::lock_order::OrderedRwLock<()>>,
+        catalog_mutex: &Arc<crate::lsm::lock_order::OrderedMutex<()>>,
+        flush_mutex: &Arc<crate::lsm::lock_order::OrderedMutex<()>>,
+        staged_ssts: Arc<crate::lsm::ops::cutover::StagedSsts>,
+        pipeline: &Mfw5PipelineHandle,
+        sealed_wal_paths: &Arc<tokio::sync::Mutex<Vec<std::path::PathBuf>>>,
+        wal_anchor: (u32, [u8; 16]),
+        segment_counter: &Arc<AtomicU64>,
+        derived_rebuild_needed: bool,
+    ) -> FlushCtxInit {
+        let tx_buffer = TxBuffer::new_with_clock_and_config(
+            Arc::clone(clock_arc),
+            16,
+            crate::txn::buffer::TxBufferConfig {
+                tx_timeout: config.tx_timeout,
+                ..Default::default()
+            },
+        );
+        let wal_anchor = Arc::new(parking_lot::Mutex::new(wal_anchor));
 
-        let spawner = lifetime.spawner();
-        let pressure_rx =
-            Self::spawn_pressure_monitor(&spawner, &clock_arc, &metrics_sink_container);
+        let store_deps = crate::erasure::purge_lsm::StoreDeps {
+            rewrite_gate,
+            data_dir: config.path.clone(),
+            io: store_io.clone(),
+            key_manager: key_manager.clone(),
+            key_registry: key_registry.clone(),
+            state: Arc::clone(state),
+            sstables: Arc::clone(sstables),
+            read_view: Arc::clone(read_view),
+            pipeline: pipeline.flush_barrier_handle(),
+            snapshot_registry: Arc::clone(snapshot_registry),
+            manifest: manifest.clone(),
+            block_cache: Arc::clone(block_cache),
+            budget: Arc::clone(resource_tracker),
+            flush_mutex: Arc::clone(flush_mutex),
+            catalog_mutex: Arc::clone(catalog_mutex),
+            sealed_wal_paths: Arc::clone(sealed_wal_paths),
+            wal_anchor,
+            segment_counter: Arc::clone(segment_counter),
+            quarantine_retention: config.quarantine_retention,
+            staged_ssts,
+            spawner: lifetime.spawner(),
+        };
+        erasure.attach_deps(store_deps.clone());
+        if derived_rebuild_needed {
+            health.set_derived_rebuild_needed(true);
+        }
+        let flush_ctx = super::ops::compaction::FlushCtx {
+            deps: store_deps,
+            erasure: Arc::clone(erasure),
+            health: Arc::clone(health),
+            merge: Arc::new(super::ops::segment_merge::MergeJob::new(
+                config.compaction.max_io_bytes_per_second.unwrap_or(0),
+                Arc::clone(clock_lock),
+            )),
+        };
+        (tx_buffer, flush_ctx)
+    }
 
+    /// Legt die geordneten Laufzeit-Locks, `LsmState`, `ReadViewSlot` und `StagedSsts` an.
+    async fn init_runtime_state(
+        replay_memtable: MemTable,
+        sstables: &crate::lsm::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>,
+    ) -> RuntimeLocks {
         let staged_ssts = Arc::new(crate::lsm::ops::cutover::StagedSsts::default());
         let catalog_mutex = Arc::new(crate::lsm::lock_order::OrderedMutex::new(
             crate::lsm::lock_order::RANK_CATALOG_MUTEX,
@@ -2202,6 +2354,10 @@ impl LsmStorage {
         ));
         let rewrite_gate = Arc::new(crate::lsm::lock_order::OrderedRwLock::new(
             crate::lsm::lock_order::RANK_REWRITE_GATE,
+            (),
+        ));
+        let flush_mutex = Arc::new(crate::lsm::lock_order::OrderedMutex::new(
+            crate::lsm::lock_order::RANK_FLUSH_MUTEX,
             (),
         ));
         let initial_memtable = Arc::new(replay_memtable);
@@ -2213,28 +2369,6 @@ impl LsmStorage {
                 &initial_sstables,
             )))
         };
-        let compaction_engine = Self::spawn_compaction_engine(
-            &config,
-            &vfs,
-            merge_operator,
-            &lifetime,
-            &clock_arc,
-            &erasure,
-            &manifest,
-            key_manager.as_ref(),
-            &block_cache,
-            &resource_tracker,
-            &snapshot_registry,
-            &sstables,
-            &catalog_mutex,
-            &rewrite_gate,
-            &read_view,
-            &staged_ssts,
-            &pressure_rx,
-            &initial_state,
-        );
-
-        let flush_notify = Arc::new(tokio::sync::Notify::new());
         let state = Arc::new(crate::lsm::lock_order::OrderedRwLock::new(
             crate::lsm::lock_order::RANK_STATE_RWLOCK,
             LsmState {
@@ -2242,123 +2376,148 @@ impl LsmStorage {
                 immutable_memtables: Vec::new(),
             },
         ));
-        let flush_mutex = Arc::new(crate::lsm::lock_order::OrderedMutex::new(
-            crate::lsm::lock_order::RANK_FLUSH_MUTEX,
-            (),
-        ));
+        RuntimeLocks {
+            staged_ssts,
+            catalog_mutex,
+            rewrite_gate,
+            flush_mutex,
+            read_view,
+            state,
+        }
+    }
+
+    /// Verdrahtet Laufzeitdienste (Druckmonitor, Compaction, `Mfw5PipelineHandle`, `StoreDeps`),
+    /// schließt `finalize_boot_gates` ab und startet Auto-Flush-, Frist-, Reserve-,
+    /// Platzwiederherstellungs- und Merge-Loops.
+    async fn start_background_services(ctx: BackgroundServicesCtx) -> Result<Self> {
+        let spawner = ctx.lifetime.spawner();
+        let pressure_rx =
+            Self::spawn_pressure_monitor(&spawner, &ctx.clock_arc, &ctx.metrics_sink_container);
+
+        let RuntimeLocks {
+            staged_ssts,
+            catalog_mutex,
+            rewrite_gate,
+            flush_mutex,
+            read_view,
+            state,
+        } = Self::init_runtime_state(ctx.replay_memtable, &ctx.sstables).await;
+        let compaction_engine = Self::spawn_compaction_engine(
+            &ctx.config,
+            &ctx.vfs,
+            ctx.merge_operator,
+            &ctx.lifetime,
+            &ctx.clock_arc,
+            &ctx.erasure,
+            &ctx.manifest,
+            ctx.key_manager.as_ref(),
+            &ctx.block_cache,
+            &ctx.resource_tracker,
+            &ctx.snapshot_registry,
+            &ctx.sstables,
+            &catalog_mutex,
+            &rewrite_gate,
+            &read_view,
+            &staged_ssts,
+            &pressure_rx,
+            &ctx.initial_state,
+        );
+
+        let flush_notify = Arc::new(tokio::sync::Notify::new());
         let initial_wal = Self::resolve_initial_wal_segment(
-            &config.path,
-            min_replay_seg_id,
-            current_tag,
-            last_seg_info,
+            &ctx.config.path,
+            ctx.min_replay_seg_id,
+            ctx.current_tag,
+            ctx.last_seg_info,
         )?;
         let reserve = Arc::new(crate::lsm::reserve::EraseReserve::new(
-            store_io.clone(),
-            config.path.clone(),
-            config.erase_reserve_bytes,
+            ctx.store_io.clone(),
+            ctx.config.path.clone(),
+            ctx.config.erase_reserve_bytes,
         ));
         let (pipeline, sealed_wal_paths) = Self::spawn_wal_pipeline(
-            &config,
-            &store_io,
+            &ctx.config,
+            &ctx.store_io,
             &reserve,
-            key_manager.as_ref(),
-            &clock_arc,
-            applier,
+            ctx.key_manager.as_ref(),
+            &ctx.clock_arc,
+            ctx.applier,
             &state,
             &read_view,
-            &snapshot_registry,
-            &budget_ledger,
-            highest_seq,
-            time_index,
-            persisted_time_entries,
-            &manifest,
+            &ctx.snapshot_registry,
+            &ctx.budget_ledger,
+            ctx.highest_seq,
+            ctx.time_index,
+            ctx.persisted_time_entries,
+            &ctx.manifest,
             initial_wal,
-            initial_state,
+            ctx.initial_state,
             Arc::clone(compaction_engine.active_generations()),
-            &lifetime,
-            erasure.gate_ref(),
-            sealed_since_genesis,
+            &ctx.lifetime,
+            ctx.erasure.gate_ref(),
+            ctx.sealed_since_genesis,
             &flush_notify,
         )?;
 
-        let tx_buffer = TxBuffer::new_with_clock_and_config(
-            Arc::clone(&clock_arc),
-            16,
-            crate::txn::buffer::TxBufferConfig {
-                tx_timeout: config.tx_timeout,
-                ..Default::default()
-            },
-        );
-        let wal_anchor = Arc::new(parking_lot::Mutex::new((min_replay_seg_id, wal_anchor_tag)));
-
-        let store_deps = crate::erasure::purge_lsm::StoreDeps {
+        let (tx_buffer, flush_ctx) = Self::attach_deps_and_build_flush_ctx(
+            &ctx.config,
+            &ctx.store_io,
+            &ctx.lifetime,
+            &ctx.health,
+            &ctx.clock_arc,
+            &ctx.clock_lock,
+            &ctx.erasure,
+            &ctx.manifest,
+            &ctx.key_manager,
+            &ctx.key_registry,
+            &ctx.block_cache,
+            &ctx.resource_tracker,
+            &ctx.snapshot_registry,
+            &ctx.sstables,
+            &state,
+            &read_view,
             rewrite_gate,
-            data_dir: config.path.clone(),
-            io: store_io.clone(),
-            key_manager: key_manager.clone(),
-            key_registry: key_registry.clone(),
-            state: Arc::clone(&state),
-            sstables: Arc::clone(&sstables),
-            read_view: Arc::clone(&read_view),
-            pipeline: pipeline.flush_barrier_handle(),
-            snapshot_registry: Arc::clone(&snapshot_registry),
-            manifest: manifest.clone(),
-            block_cache: Arc::clone(&block_cache),
-            budget: Arc::clone(&resource_tracker),
-            flush_mutex: Arc::clone(&flush_mutex),
-            catalog_mutex: Arc::clone(&catalog_mutex),
-            sealed_wal_paths: Arc::clone(&sealed_wal_paths),
-            wal_anchor: Arc::clone(&wal_anchor),
-            segment_counter: Arc::clone(&segment_counter),
-            quarantine_retention: config.quarantine_retention,
+            &catalog_mutex,
+            &flush_mutex,
             staged_ssts,
-            spawner: lifetime.spawner(),
-        };
-        erasure.attach_deps(store_deps.clone());
-        if derived_rebuild_needed {
-            health.set_derived_rebuild_needed(true);
-        }
-        let flush_ctx = super::ops::compaction::FlushCtx {
-            deps: store_deps,
-            erasure: Arc::clone(&erasure),
-            health: Arc::clone(&health),
-            merge: Arc::new(super::ops::segment_merge::MergeJob::new(
-                config.compaction.max_io_bytes_per_second.unwrap_or(0),
-                Arc::clone(&clock_lock),
-            )),
-        };
+            &pipeline,
+            &sealed_wal_paths,
+            (ctx.min_replay_seg_id, ctx.wal_anchor_tag),
+            &ctx.segment_counter,
+            ctx.derived_rebuild_needed,
+        );
 
         let storage = Self {
-            config,
+            config: ctx.config,
             state,
-            sstables,
+            sstables: ctx.sstables,
             read_view,
             tx_buffer,
-            budget: resource_tracker,
+            budget: ctx.resource_tracker,
             pipeline,
-            open_report,
-            lost_vector_segments,
-            snapshot_registry,
-            pins,
+            open_report: ctx.open_report,
+            lost_vector_segments: ctx.lost_vector_segments,
+            snapshot_registry: ctx.snapshot_registry,
+            pins: ctx.pins,
             compaction_engine,
-            manifest,
+            manifest: ctx.manifest,
             flush_notify,
-            health,
-            lifetime,
+            health: ctx.health,
+            lifetime: ctx.lifetime,
             closed: std::sync::atomic::AtomicBool::new(false),
             close_outcome: tokio::sync::OnceCell::new(),
             pressure_rx,
-            clock: clock_lock,
-            metrics_sink: metrics_sink_container,
-            erasure,
-            erasure_boot_report,
+            clock: ctx.clock_lock,
+            metrics_sink: ctx.metrics_sink_container,
+            erasure: ctx.erasure,
+            erasure_boot_report: ctx.erasure_boot_report,
             flush_ctx,
-            key_registry,
+            key_registry: ctx.key_registry,
         };
 
         storage
             .erasure
-            .finalize_boot_gates(highest_seq.as_u64())
+            .finalize_boot_gates(ctx.highest_seq.as_u64())
             .await
             .map_err(|e| {
                 ContextraError::Storage(

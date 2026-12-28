@@ -688,6 +688,74 @@ impl StoreErasureKernel {
         (gate_jobs, restricted_doc_hashes)
     }
 
+    /// Rekonstruiert den Zustandsautomaten aus den Journal-Records (§5.4.3).
+    ///
+    /// Aufträge im Zustand `Requested` werden verworfen: Ohne Plan kennt der Auftrag keinen
+    /// Schlüssel und `accept` hat ihn nie bestätigt, sodass er nie enden könnte.
+    fn replay_boot_jobs(records: &[JournalRecord]) -> (BTreeMap<ErasureId, Job>, bool) {
+        let mut jobs: BTreeMap<ErasureId, Job> = BTreeMap::new();
+        let mut invalid_state_history = false;
+        for rec in records {
+            if replay::apply_record_to_jobs(&mut jobs, rec).is_err() {
+                invalid_state_history = true;
+                break;
+            }
+        }
+        jobs.retain(|_, j| !matches!(j.state, ErasureState::Requested));
+        (jobs, invalid_state_history)
+    }
+
+    /// Baut einen laufenden Kernel inkl. initialer Caches aus rekonstruierten Aufträgen auf.
+    fn build_live_kernel(
+        parts: BootParts,
+        jobs: BTreeMap<ErasureId, Job>,
+        journal: Journal,
+    ) -> (Self, u32) {
+        let jobs_open = u32::try_from(jobs.values().filter(|j| !j.state.is_terminal()).count())
+            .unwrap_or(u32::MAX);
+        let ks = KernelState {
+            jobs,
+            completed_summaries: BTreeMap::new(),
+            journal,
+        };
+        let collapse_arc = ks.rebuild_collapse_map();
+        let status_map: BTreeMap<ErasureId, ErasureStatus> =
+            ks.jobs.iter().map(|(id, j)| (*id, j.to_status())).collect();
+        let open_views: Vec<JobView> = ks
+            .jobs
+            .values()
+            .filter(|j| !j.state.is_terminal())
+            .map(Job::to_job_view)
+            .collect();
+        let sealed_flags: BTreeMap<ErasureId, Arc<AtomicBool>> = ks
+            .jobs
+            .iter()
+            .map(|(id, j)| (*id, Arc::clone(&j.sealed_flag)))
+            .collect();
+
+        let kernel = Self {
+            cfg: parts.cfg,
+            health: parts.health,
+            clock: parts.clock,
+            deps: OnceLock::new(),
+            gate: parts.gate,
+            pending: parts.pending,
+            holds: Arc::new(tokio::sync::Mutex::new(parts.holds)),
+            hold_coord: parts.hold_coord,
+            holds_unreadable: false,
+            state: Arc::new(crate::locking::lock_order::OrderedMutex::new(
+                crate::locking::lock_order::RANK_ERASURE_KERNEL,
+                ks,
+            )),
+            status_cache: Arc::new(parking_lot::RwLock::new(status_map)),
+            open_views_cache: Arc::new(parking_lot::RwLock::new(open_views)),
+            sealed_flags_cache: Arc::new(parking_lot::RwLock::new(sealed_flags)),
+            global_collapse: Arc::new(parking_lot::RwLock::new(collapse_arc)),
+            quarantine_first_seen: parking_lot::Mutex::new(BTreeMap::new()),
+        };
+        (kernel, jobs_open)
+    }
+
     /// Öffnet den Erasure-Kernel optional mit Store-DEK (`v2`-Journal, `AP3-6`), validiert das
     /// Journal und rekonstruiert aktive Gates (§5.4).
     ///
@@ -737,19 +805,7 @@ impl StoreErasureKernel {
         )
         .await?;
         let gate = Arc::new(StoreGate::new());
-
-        // Zustandsautomat aus den gelesenen Journal-Records rekonstruieren (§5.4.3)
-        let mut jobs: BTreeMap<ErasureId, Job> = BTreeMap::new();
-        let mut invalid_state_history = false;
-        for rec in &j_open.records {
-            if replay::apply_record_to_jobs(&mut jobs, rec).is_err() {
-                invalid_state_history = true;
-                break;
-            }
-        }
-        // Ohne Plan kennt der Auftrag keinen Schlüssel und `accept` hat ihn nie bestätigt: Er
-        // könnte nie enden und belegte dauerhaft einen Platz von `max_open_jobs`.
-        jobs.retain(|_, j| !matches!(j.state, ErasureState::Requested));
+        let (jobs, invalid_state_history) = Self::replay_boot_jobs(&j_open.records);
 
         if j_open.corrupt || invalid_state_history || holds_open.corrupt {
             let parts = BootParts {
@@ -798,49 +854,16 @@ impl StoreErasureKernel {
             }
         }
 
-        let jobs_open = u32::try_from(jobs.values().filter(|j| !j.state.is_terminal()).count())
-            .unwrap_or(u32::MAX);
-        let ks = KernelState {
-            jobs,
-            completed_summaries: BTreeMap::new(),
-            journal: j_open.journal,
-        };
-        let collapse_arc = ks.rebuild_collapse_map();
-        let status_map: BTreeMap<ErasureId, ErasureStatus> =
-            ks.jobs.iter().map(|(id, j)| (*id, j.to_status())).collect();
-        let open_views: Vec<JobView> = ks
-            .jobs
-            .values()
-            .filter(|j| !j.state.is_terminal())
-            .map(Job::to_job_view)
-            .collect();
-        let sealed_flags: BTreeMap<ErasureId, Arc<AtomicBool>> = ks
-            .jobs
-            .iter()
-            .map(|(id, j)| (*id, Arc::clone(&j.sealed_flag)))
-            .collect();
-
-        let kernel = Self {
+        let parts = BootParts {
             cfg,
             health,
             clock,
-            deps: OnceLock::new(),
             gate,
             pending,
-            holds: Arc::new(tokio::sync::Mutex::new(holds_open.store)),
+            holds: holds_open.store,
             hold_coord,
-            holds_unreadable: false,
-            state: Arc::new(crate::locking::lock_order::OrderedMutex::new(
-                crate::locking::lock_order::RANK_ERASURE_KERNEL,
-                ks,
-            )),
-            status_cache: Arc::new(parking_lot::RwLock::new(status_map)),
-            open_views_cache: Arc::new(parking_lot::RwLock::new(open_views)),
-            sealed_flags_cache: Arc::new(parking_lot::RwLock::new(sealed_flags)),
-            global_collapse: Arc::new(parking_lot::RwLock::new(collapse_arc)),
-            quarantine_first_seen: parking_lot::Mutex::new(BTreeMap::new()),
         };
-
+        let (kernel, jobs_open) = Self::build_live_kernel(parts, jobs, j_open.journal);
         let report = BootReport {
             fail_closed: false,
             jobs_open,
@@ -1085,6 +1108,176 @@ impl StoreErasureKernel {
             WitnessLayer::TextSegments,
         ]
     }
+
+    /// Führt unter gehaltenem `rewrite_gate` alle Vorprüfungen vor dem Schreiben des Siegels aus:
+    /// ausstehende Löschungen, Zeugenauswertung, Quarantäne-Bereinigung, Inventur sowie
+    /// Hardlink- und Snapshot-Ausnahmen.
+    async fn run_seal_preflight_checks(
+        &self,
+        deps: &StoreDeps,
+        input: &SealInput,
+        w: &[LayerWitness],
+        active_hold_ids: &[String],
+    ) -> Result<(seal::WitnessEvaluation, u32, bool), ErasureError> {
+        // Ausstehende Dateilöschungen können Nutzdaten außerhalb jeder Scanner-Sicht
+        // tragen (alte Segmente/SSTables nach dem Manifest-Wechsel): nie `Sealed`, solange
+        // die Liste nicht leer ist (WPS-06). Ein Versuch, sie abzuarbeiten, geht voraus.
+        if self.pending.has_outstanding().await? {
+            self.pending.drain_pending().await?;
+            let outstanding_files = self.pending.snapshot_entries().await?.len();
+            if outstanding_files > 0 {
+                return Err(ErasureError::PendingUnlink { outstanding_files });
+            }
+        }
+
+        let mut eval = evaluate_witnesses(input, w, active_hold_ids);
+
+        // D-91: Quarantäne-Dateien, die Daten des Scopes tragen können, entsorgt die
+        // ausdrückliche Löschung selbst; sie wartet nicht auf den Fristablauf.
+        // B-55c: Uhr-Guard vor dem blockierenden Verzeichnis-I/O sofort freigeben.
+        let clk = Arc::clone(&*self.clock.read());
+        let unexpired = scan_and_prune_quarantine(
+            &deps.io,
+            &deps.data_dir,
+            deps.quarantine_retention,
+            clk.as_ref(),
+            &self.quarantine_first_seen,
+            Some(&self.pending),
+        )?;
+        quarantine::dispose_for_purge(deps, &input.plan.keys, &unexpired, &self.pending).await?;
+        // `B-571`: Keine unbekannte oder unreferenzierte Datei beim Siegel.
+        if input.gated_seq.is_some() {
+            inventory::verify(deps).await?;
+        }
+        // `D-222` Nr. 6: Weitere Namen entfernter Dateien liegen außerhalb unseres Zugriffs.
+        let hardlinked = self.pending.hardlinked_removals();
+        if hardlinked > 0 {
+            eval.exceptions
+                .push(ErasureException::ExternalHardlink { files: hardlinked });
+        }
+        let mut has_overlapping_snapshot = false;
+        if let Some(gs) = input.gated_seq {
+            if let Some(min_snap) = deps.snapshot_registry.min_read_snapshot() {
+                if min_snap <= gs.0 {
+                    has_overlapping_snapshot = true;
+                    eval.exceptions
+                        .push(ErasureException::OverlappingSnapshotPinned { min_seq: min_snap });
+                }
+            }
+        }
+        Ok((eval, hardlinked, has_overlapping_snapshot))
+    }
+
+    /// Übernimmt ein bereits durabel ins Journal geschriebenes Siegel in den Live-Zustand und
+    /// aktualisiert den Gate-Snapshot.
+    fn apply_seal_to_job(
+        &self,
+        ks: &mut KernelState,
+        id: ErasureId,
+        input: &SealInput,
+        meta: SealCommitMeta,
+        eval: &seal::WitnessEvaluation,
+        records: Vec<JournalRecord>,
+    ) -> Result<(), ErasureError> {
+        if let Some(job_mut) = ks.jobs.get_mut(&id) {
+            // Das Journal schreibt bei Purging `Verified` gefolgt von `Sealed`. Replay wendet
+            // beide Übergänge an (Purging -> Verifying -> Sealed). Der Live-Pfad muss denselben
+            // Zustandspfad gehen, sonst lehnt er die Versiegelung ab, die das Journal bereits
+            // bestätigt hat (Live/Replay-Divergenz, siehe `erasure_kernel_e2e`).
+            if matches!(input.current_state, ErasureState::Purging) {
+                job_mut.transition_to(ErasureState::Verifying)?;
+            }
+            job_mut.witness_root = Some(meta.layers_root);
+            if meta.guarantee.purged {
+                job_mut.transition_to(ErasureState::Sealed)?;
+                job_mut.sealed_at = Some(meta.now);
+                job_mut.sealed_flag.store(true, Ordering::Release);
+            }
+            job_mut.guarantee_reached = meta.guarantee;
+            job_mut.exceptions = eval.exceptions.clone();
+            job_mut.layer_remaining = eval.remaining_map.clone();
+            job_mut.raw_records.extend(records);
+            let jg = job_mut.to_job_gate();
+            self.gate
+                .install_snapshot(|s, ep| s.with_upserted_job(ep, jg.clone()))
+                .map_err(|e| ErasureError::Io(e.to_string()))?;
+        }
+        Ok(())
+    }
+}
+
+/// Gebündelte Siegel-Metadaten für die Übernahme in den Live-Zustand.
+struct SealCommitMeta {
+    layers_root: [u8; 32],
+    guarantee: Guarantee,
+    now: u64,
+}
+
+/// Validiert, sortiert und dedupliziert die Schlüsselwiderrufsziele eines Löschauftrags.
+fn normalize_key_revocation_targets(
+    targets: &[KeyRevocationTarget],
+) -> Result<Vec<KeyRevocationTarget>, ErasureError> {
+    if targets.len() > MAX_KEY_REVOCATION_TARGETS {
+        return Err(ErasureError::InvalidTarget(
+            "key revocation plan exceeds maximum target count (4096)",
+        ));
+    }
+    for target in targets {
+        if !is_valid_key_revocation_kind(target.kind) {
+            return Err(ErasureError::InvalidTarget("invalid key revocation kind"));
+        }
+    }
+    let mut norm_targets = targets.to_vec();
+    norm_targets.sort_unstable();
+    norm_targets.dedup();
+    Ok(norm_targets)
+}
+
+/// Kodiert den Scope-Plan, prüft `max_plan_bytes` und baut den Journal-Batch für `accept`.
+fn build_accept_batch(
+    req: &EraseRequest,
+    plan: &ResolvedScope,
+    norm_targets: &[KeyRevocationTarget],
+    max_plan_bytes: u32,
+    now: u64,
+) -> Result<(Vec<JournalRecord>, Vec<WitnessLayer>), ErasureError> {
+    let plan_blob = encode_resolved_scope(plan)?;
+    if plan_blob.len() > max_plan_bytes as usize {
+        return Err(ErasureError::InvalidTarget(
+            "resolved plan exceeds max_plan_bytes",
+        ));
+    }
+
+    let mut expected_layers = StoreErasureKernel::default_expected_layers();
+    for layer in &plan.expected_layers {
+        if !expected_layers.contains(layer) {
+            expected_layers.push(layer.clone());
+        }
+    }
+    let target_hash = *blake3::hash(&req.target.canonical_bytes()).as_bytes();
+
+    let r_req = JournalRecord::Requested {
+        id: req.id,
+        target_hash,
+        reason: req.reason,
+        policy: req.policy.clone(),
+        ts: now,
+    };
+    let r_plan = JournalRecord::Planned {
+        id: req.id,
+        plan_hash: plan.plan_hash,
+        expected_layers: expected_layers.clone(),
+        plan_blob,
+        unprovenanced: plan.unprovenanced,
+    };
+    let mut batch = vec![r_req, r_plan];
+    if !norm_targets.is_empty() {
+        batch.push(JournalRecord::KeyPlan {
+            id: req.id,
+            targets: norm_targets.to_vec(),
+        });
+    }
+    Ok((batch, expected_layers))
 }
 
 use crate::erasure::gate::GateSnapshot;
@@ -1106,19 +1299,7 @@ impl ErasureKernel for StoreErasureKernel {
     ) -> BoxFuture<'a, Result<AcceptReceipt, ErasureError>> {
         Box::pin(crate::locking::lock_order::operation(async move {
             req.target.validate()?;
-            if targets.len() > MAX_KEY_REVOCATION_TARGETS {
-                return Err(ErasureError::InvalidTarget(
-                    "key revocation plan exceeds maximum target count (4096)",
-                ));
-            }
-            for target in targets {
-                if !is_valid_key_revocation_kind(target.kind) {
-                    return Err(ErasureError::InvalidTarget("invalid key revocation kind"));
-                }
-            }
-            let mut norm_targets = targets.to_vec();
-            norm_targets.sort_unstable();
-            norm_targets.dedup();
+            let norm_targets = normalize_key_revocation_targets(targets)?;
 
             self.ensure_no_active_manifest_in_scope(plan).await?;
 
@@ -1174,44 +1355,10 @@ impl ErasureKernel for StoreErasureKernel {
                 });
             }
 
-            // (3) Plan-Größe <= max_plan_bytes
-            let plan_blob = encode_resolved_scope(plan)?;
-            if plan_blob.len() > self.cfg.max_plan_bytes as usize {
-                return Err(ErasureError::InvalidTarget(
-                    "resolved plan exceeds max_plan_bytes",
-                ));
-            }
-
-            let mut expected_layers = Self::default_expected_layers();
-            for layer in &plan.expected_layers {
-                if !expected_layers.contains(layer) {
-                    expected_layers.push(layer.clone());
-                }
-            }
+            // (3) Plan-Größe prüfen und Journal-Batch aufbauen
             let now = self.clock.read().now_unix_nanos();
-            let target_hash = *blake3::hash(&req.target.canonical_bytes()).as_bytes();
-
-            let r_req = JournalRecord::Requested {
-                id: req.id,
-                target_hash,
-                reason: req.reason,
-                policy: req.policy.clone(),
-                ts: now,
-            };
-            let r_plan = JournalRecord::Planned {
-                id: req.id,
-                plan_hash: plan.plan_hash,
-                expected_layers: expected_layers.clone(),
-                plan_blob,
-                unprovenanced: plan.unprovenanced,
-            };
-            let mut batch = vec![r_req, r_plan];
-            if !norm_targets.is_empty() {
-                batch.push(JournalRecord::KeyPlan {
-                    id: req.id,
-                    targets: norm_targets.clone(),
-                });
-            }
+            let (batch, expected_layers) =
+                build_accept_batch(req, plan, &norm_targets, self.cfg.max_plan_bytes, now)?;
 
             let mut est_bytes = 0u64;
             for rec in &batch {
@@ -1627,60 +1774,14 @@ impl ErasureKernel for StoreErasureKernel {
                 .active_holds_blocking_job(&input.revoke_targets, &input.plan)
                 .await;
 
-            // Ausstehende Dateilöschungen können Nutzdaten außerhalb jeder Scanner-Sicht
-            // tragen (alte Segmente/SSTables nach dem Manifest-Wechsel): nie `Sealed`, solange
-            // die Liste nicht leer ist (WPS-06). Ein Versuch, sie abzuarbeiten, geht voraus.
             // `B-595`: Verdichtung und Merge zu Ende kommen lassen und bis zur Inventur keine neue
             // beginnen. Sonst wäre ihre Ausgabe oder eine noch nicht entfernte Eingabe
             // „unbekannt“.
             let deps = self.deps_ref()?;
             let _rewrites = deps.rewrite_gate.write().await;
-            if self.pending.has_outstanding().await? {
-                self.pending.drain_pending().await?;
-                let outstanding_files = self.pending.snapshot_entries().await?.len();
-                if outstanding_files > 0 {
-                    return Err(ErasureError::PendingUnlink { outstanding_files });
-                }
-            }
-
-            let mut eval = evaluate_witnesses(&input, w, &active_hold_ids);
-
-            // D-91: Quarantäne-Dateien, die Daten des Scopes tragen können, entsorgt die
-            // ausdrückliche Löschung selbst; sie wartet nicht auf den Fristablauf.
-            // B-55c: Uhr-Guard vor dem blockierenden Verzeichnis-I/O sofort freigeben.
-            let clk = Arc::clone(&*self.clock.read());
-            let unexpired = scan_and_prune_quarantine(
-                &deps.io,
-                &deps.data_dir,
-                deps.quarantine_retention,
-                clk.as_ref(),
-                &self.quarantine_first_seen,
-                Some(&self.pending),
-            )?;
-            quarantine::dispose_for_purge(deps, &input.plan.keys, &unexpired, &self.pending)
+            let (eval, hardlinked, has_overlapping_snapshot) = self
+                .run_seal_preflight_checks(deps, &input, w, &active_hold_ids)
                 .await?;
-            // `B-571`: Keine unbekannte oder unreferenzierte Datei beim Siegel.
-            if input.gated_seq.is_some() {
-                inventory::verify(deps).await?;
-            }
-            // `D-222` Nr. 6: Weitere Namen entfernter Dateien liegen außerhalb unseres Zugriffs.
-            let hardlinked = self.pending.hardlinked_removals();
-            if hardlinked > 0 {
-                eval.exceptions
-                    .push(ErasureException::ExternalHardlink { files: hardlinked });
-            }
-            let mut has_overlapping_snapshot = false;
-            if let Some(gs) = input.gated_seq {
-                if let Some(min_snap) = deps.snapshot_registry.min_read_snapshot() {
-                    if min_snap <= gs.0 {
-                        has_overlapping_snapshot = true;
-                        eval.exceptions
-                            .push(ErasureException::OverlappingSnapshotPinned {
-                                min_seq: min_snap,
-                            });
-                    }
-                }
-            }
 
             let layers_root = compute_witness_merkle_root(&eval.witness_leaves);
             let has_active_holds = input.holds > 0 || !active_hold_ids.is_empty();
@@ -1725,29 +1826,12 @@ impl ErasureKernel for StoreErasureKernel {
                 return Err(e);
             }
 
-            if let Some(job_mut) = ks.jobs.get_mut(&id) {
-                // Das Journal schreibt bei Purging `Verified` gefolgt von `Sealed`. Replay wendet
-                // beide Übergänge an (Purging -> Verifying -> Sealed). Der Live-Pfad muss denselben
-                // Zustandspfad gehen, sonst lehnt er die Versiegelung ab, die das Journal bereits
-                // bestätigt hat (Live/Replay-Divergenz, siehe `erasure_kernel_e2e`).
-                if matches!(input.current_state, ErasureState::Purging) {
-                    job_mut.transition_to(ErasureState::Verifying)?;
-                }
-                job_mut.witness_root = Some(layers_root);
-                if guarantee.purged {
-                    job_mut.transition_to(ErasureState::Sealed)?;
-                    job_mut.sealed_at = Some(now);
-                    job_mut.sealed_flag.store(true, Ordering::Release);
-                }
-                job_mut.guarantee_reached = guarantee;
-                job_mut.exceptions = eval.exceptions.clone();
-                job_mut.layer_remaining = eval.remaining_map;
-                job_mut.raw_records.extend(records);
-                let jg = job_mut.to_job_gate();
-                self.gate
-                    .install_snapshot(|s, ep| s.with_upserted_job(ep, jg.clone()))
-                    .map_err(|e| ErasureError::Io(e.to_string()))?;
-            }
+            let meta = SealCommitMeta {
+                layers_root,
+                guarantee,
+                now,
+            };
+            self.apply_seal_to_job(&mut ks, id, &input, meta, &eval, records)?;
             self.refresh_caches(&ks);
             drop(ks);
 
