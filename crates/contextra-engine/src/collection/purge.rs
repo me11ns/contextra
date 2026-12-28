@@ -1570,6 +1570,17 @@ impl CollectionHandle {
         Ok(records)
     }
 
+    /// `true`, wenn von `doc_key` noch ausgeblendete Datensätze gespeichert sind, auch in
+    /// abgelösten Generationen.
+    pub(super) async fn has_retired_records(&self, doc_key: &DocKey) -> Result<bool> {
+        // `vector_keys` entsteht nur für gelesene Datensätze, `keys` auch für schon entfernte.
+        if !self.retired_records(doc_key).await?.vector_keys.is_empty() {
+            return Ok(true);
+        }
+        let want = BTreeSet::from([doc_key.clone()]);
+        Ok(!self.older_generations(Some(&want)).await?.is_empty())
+    }
+
     /// Entfernt die übergebenen Datensätze physisch: der gemeinsame letzte Schritt aller
     /// Löschwege. Dokumente ohne lebendes Manifest verlieren auch ihre Manifest-Spur und
     /// erhalten einen Löschbeleg. Der Aufrufer hält Dokumentsperren und `erasure.run`.

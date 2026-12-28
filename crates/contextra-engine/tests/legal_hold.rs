@@ -156,8 +156,8 @@ async fn gehaltenes_dokument_wird_restricted_und_nachgeholt_verschluesselt() {
     hold_erase_release(true).await;
 }
 
-/// Der Hold übersteht den Neustart auch ohne Löschverlangen, und ein soft gelöschtes Dokument
-/// lässt sich nicht mehr halten.
+/// Der Hold übersteht den Neustart auch ohne Löschverlangen, und ein physisch entferntes
+/// Dokument lässt sich nicht mehr halten.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hold_ueberlebt_neustart_und_braucht_ein_lebendes_dokument() {
     let dir = tempfile::tempdir().unwrap();
@@ -175,6 +175,7 @@ async fn hold_ueberlebt_neustart_und_braucht_ein_lebendes_dokument() {
     assert!(!state.restricted);
     assert_eq!(texts(&col, "a").await.unwrap().len(), 2, "nichts verlangt");
     col.delete(&key("a"), ExpectedVersion::Any).await.unwrap();
+    col.purge_retired().await.unwrap();
     let late = col.set_hold(&key("a"), "zu-spaet", "az").await;
     assert!(matches!(late, Err(ContextraError::NotFound(_))), "{late:?}");
     drop(col);

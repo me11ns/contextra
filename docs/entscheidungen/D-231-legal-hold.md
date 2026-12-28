@@ -8,7 +8,7 @@
 
 ## Festlegung
 
-1. **Ein Hold bewahrt den Stand beim Setzen.** Er setzt ein lebendes Dokument voraus. Solange er gilt, lehnt der Store jeden Commit ab, der das Manifest ändert (`PolicyViolation`), also `upsert` und `delete`, ebenso das Entfernen der Collection. Früher überschriebene Fassungen fallen weiter unter die Frist (`D-227`).
+1. **Ein Hold bewahrt den Stand beim Setzen.** Er setzt voraus, dass noch Datensätze gespeichert sind: Auch ein nur ausgeblendetes Dokument lässt sich halten, sonst entfernte es `purge_retired` (`B-781`); erst nach der physischen Entfernung gilt `NotFound`. Solange er gilt, lehnt der Store jeden Commit ab, der das Manifest ändert (`PolicyViolation`), also `upsert` und `delete`, ebenso das Entfernen der Collection. Früher überschriebene Fassungen fallen weiter unter die Frist (`D-227`).
 2. **Dauerhaft in `erasure/holds.bin`** (Version 2; PII-frei: Dokument-Hashes, Hold-Kennung, Grund und bei gesperrten Dokumenten die Datensatz- und Vektorschlüssel; im verschlüsselten Store versiegelt). Je Dokument entsteht zusätzlich ein `Hold-DEK` in `keys/subjects.kdb`.
 3. **Kein Löschauftrag über ein gehaltenes Dokument.** `accept` prüft unter derselben Sperre wie das Setzen und Aufheben, ob der Plan Manifest, Löschabsicht oder gesperrte Schlüssel eines gehaltenen Dokuments nennt (auch über Präfixe und Mandant), und lehnt mit `InvalidTransition` ab. Ein Hold wird abgelehnt, solange ein nicht beendeter Auftrag das Dokument nennt.
 4. **Der Widerruf von Schlüsseln trifft gehaltene Dokumente nicht.** Ein Widerrufsplan für den Dokument-DEK oder `Hold-DEK` eines gehaltenen Dokuments wird abgelehnt, die Verwaisten-Bereinigung der Dokument-DEKs zählt gehaltene Dokumente als lebend und läuft ohne lesbares Register gar nicht.

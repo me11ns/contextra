@@ -25,7 +25,8 @@ use crate::erasure::{EraseOptions, EraseOutcome, EraseStage};
 const PAGE: usize = 256;
 
 impl CollectionHandle {
-    /// Setzt einen Legal Hold auf ein lebendes Dokument; dauerhaft bei der Rückkehr, idempotent
+    /// Setzt einen Legal Hold auf ein Dokument, dessen Datensätze noch vorhanden sind, auch wenn
+    /// es nur ausgeblendet ist (`B-781`: sonst entfernte es `purge_retired`); dauerhaft bei der Rückkehr, idempotent
     /// je `hold_id`. Solange er gilt, werden `upsert` und `delete` mit `PolicyViolation`
     /// abgelehnt und `erase` liefert [`EraseStage::Restricted`].
     ///
@@ -34,8 +35,8 @@ impl CollectionHandle {
     /// enthalten.
     ///
     /// # Fehler
-    /// `NotFound` ohne lebendes Dokument (auch nach `delete`), `Conflict` während einer
-    /// laufenden Löschung, sonst Store-Fehler.
+    /// `NotFound` ohne Datensätze (nie angelegt oder physisch entfernt), `Conflict` während
+    /// einer laufenden Löschung, sonst Store-Fehler.
     pub async fn set_hold(&self, doc_key: &DocKey, hold_id: &str, reason: &str) -> Result<()> {
         self.ensure_open()?;
         let Ok(tenant) = u32::try_from(self.tenant.as_u64()) else {
@@ -54,6 +55,7 @@ impl CollectionHandle {
                 .read_existing_manifest_under_pin(doc_key)
                 .await?
                 .is_none()
+            && !self.has_retired_records(doc_key).await?
         {
             return Err(ContextraError::NotFound(format!("{doc_key:?}").into()));
         }
