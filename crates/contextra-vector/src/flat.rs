@@ -446,6 +446,25 @@ impl Drop for Page {
     }
 }
 
+/// Beschreibbare Seite `page_idx`: legt sie bei Bedarf an und kopiert sie, falls ein Snapshot
+/// sie noch hält. Freie Funktion, damit der Aufrufer daneben `len` ändern kann.
+fn page_mut(
+    pages: &mut Vec<Option<Arc<Page>>>,
+    page_idx: usize,
+    dimension: usize,
+    store_raw: bool,
+) -> Result<&mut Page> {
+    if page_idx >= pages.len() {
+        pages.resize(page_idx.saturating_add(1), None);
+    }
+    let entry = pages
+        .get_mut(page_idx)
+        .ok_or_else(|| VectorError::Index("FlatIndex page missing".into()))?;
+    Ok(Arc::make_mut(entry.get_or_insert_with(|| {
+        Arc::new(Page::new(dimension, store_raw))
+    })))
+}
+
 /// Zerlegt einen Slot in (Seite, Versatz in der Seite).
 #[inline]
 fn locate(slot: u32) -> Option<(usize, usize)> {
@@ -580,17 +599,8 @@ impl FlatIndex {
         let range = span(off, self.dimension)
             .ok_or_else(|| VectorError::Index("FlatIndex offset overflow".into()))?;
 
-        if page_idx >= self.pages.len() {
-            self.pages.resize(page_idx.saturating_add(1), None);
-        }
-        let dimension = self.dimension;
         let store_raw = self.store_raw;
-        let entry = self
-            .pages
-            .get_mut(page_idx)
-            .ok_or_else(|| VectorError::Index("FlatIndex page missing".into()))?;
-        let page =
-            Arc::make_mut(entry.get_or_insert_with(|| Arc::new(Page::new(dimension, store_raw))));
+        let page = page_mut(&mut self.pages, page_idx, self.dimension, store_raw)?;
         let code = page
             .codes
             .get_mut(range.clone())
@@ -658,16 +668,7 @@ impl FlatIndex {
                     .ok_or_else(|| VectorError::Index("FlatIndex src offset overflow".into()))?;
                 let dst_range = span(dst_off, dim)
                     .ok_or_else(|| VectorError::Index("FlatIndex dst offset overflow".into()))?;
-                if dst_page_idx >= out.pages.len() {
-                    out.pages.resize(dst_page_idx.saturating_add(1), None);
-                }
-                let entry = out
-                    .pages
-                    .get_mut(dst_page_idx)
-                    .ok_or_else(|| VectorError::Index("FlatIndex dst page missing".into()))?;
-                let dst_page = Arc::make_mut(
-                    entry.get_or_insert_with(|| Arc::new(Page::new(dim, out.store_raw))),
-                );
+                let dst_page = page_mut(&mut out.pages, dst_page_idx, dim, out.store_raw)?;
                 let src_codes = src_page.codes.get(src_range.clone()).ok_or_else(|| {
                     VectorError::Index("FlatIndex src code range out of bounds".into())
                 })?;
@@ -761,16 +762,7 @@ impl FlatIndex {
             locate(slot.0).ok_or_else(|| VectorError::Index("ChunkSlot overflows usize".into()))?;
         let range = span(off, self.dimension)
             .ok_or_else(|| VectorError::Index("FlatIndex offset overflow".into()))?;
-        if page_idx >= self.pages.len() {
-            self.pages.resize(page_idx.saturating_add(1), None);
-        }
-        let dim = self.dimension;
-        let store_raw = self.store_raw;
-        let entry = self
-            .pages
-            .get_mut(page_idx)
-            .ok_or_else(|| VectorError::Index("FlatIndex page missing".into()))?;
-        let page = Arc::make_mut(entry.get_or_insert_with(|| Arc::new(Page::new(dim, store_raw))));
+        let page = page_mut(&mut self.pages, page_idx, self.dimension, self.store_raw)?;
         page.codes
             .get_mut(range)
             .ok_or_else(|| VectorError::Index("FlatIndex code range out of bounds".into()))?

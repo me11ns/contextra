@@ -601,7 +601,7 @@ fn upper_layer_backlink_survives_full_neighbor_list() {
             .unwrap();
         index
             .inner
-            .apply_prepared_batch_deterministic(vec![prepared], 1)
+            .apply_prepared_batch_deterministic(vec![prepared])
             .unwrap();
     }
     let adjacency = index.debug_adjacency_snapshot(m);

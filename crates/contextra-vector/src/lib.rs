@@ -5,15 +5,8 @@
 //! Crate selbst enthält kein `unsafe`.
 
 #![forbid(unsafe_code)]
-// WP-VEC-7: Zero-Panic & Checked Casts
-#![deny(
-    clippy::indexing_slicing,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss
-)]
+// Die Zero-Panic-Lints kommen aus `[workspace.lints]`; Casts stehen dort nur auf `warn`.
+#![deny(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 #![cfg_attr(
     test,
     allow(
@@ -39,7 +32,7 @@ pub mod index;
 pub mod publish;
 #[cfg(feature = "rabitq")]
 pub mod quantize_rabitq;
-pub mod stop;
+mod stop;
 
 pub mod acorn;
 /// Die Testreferenz liegt in `tests/support`, damit sie nicht zur Bibliothek gehört.
@@ -48,7 +41,7 @@ pub mod acorn;
 mod naive_reference;
 #[cfg(test)]
 extern crate self as contextra_vector;
-pub mod build_pool;
+mod build_pool;
 pub mod segmented_hnsw;
 
 pub use build_pool::{BuildExecutor, BuildTask, ScopedThreads};

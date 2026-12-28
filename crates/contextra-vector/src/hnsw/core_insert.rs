@@ -371,13 +371,13 @@ impl HnswIndexCore {
     /// Returns [`VectorError::Index`] if the arena is out of step with the RAM nodes or a
     /// backlink targets a missing node; nothing is modified in that case. Arena allocation
     /// errors are propagated and the node is not appended.
-    pub(crate) fn apply_insert(&self, prepared: PreparedInsert, tx_id: u64) -> Result<()> {
+    pub(crate) fn apply_insert(&self, prepared: PreparedInsert) -> Result<()> {
         let node = HnswNode {
             doc_id: prepared.doc_id,
             vector: prepared.vector_data,
             #[cfg(test)]
             max_layer: prepared.new_layer,
-            committed_tx: tx_id,
+            committed_tx: 1,
         };
 
         let m = self.cold.config.m;
@@ -439,9 +439,9 @@ impl HnswIndexCore {
         Ok(())
     }
 
-    pub(super) fn do_insert(&self, id: ChunkSlot, vector: &[f32], tx_id: u64) -> Result<()> {
+    pub(super) fn do_insert(&self, id: ChunkSlot, vector: &[f32]) -> Result<()> {
         let prepared = self.compute_insert(id, vector)?;
-        self.apply_insert(prepared, tx_id)
+        self.apply_insert(prepared)
     }
 
     /// Trägt ein Batch aus bereits (parallel) gegen den Vor-Batch-Snapshot berechneten
@@ -453,7 +453,6 @@ impl HnswIndexCore {
     pub(crate) fn apply_prepared_batch_deterministic(
         &self,
         prepared_batch: Vec<PreparedInsert>,
-        tx_id: u64,
     ) -> Result<()> {
         let m = self.cold.config.m;
         let mut conn_indices: Vec<u32> = Vec::with_capacity(m.saturating_mul(2) + 1);
@@ -555,7 +554,7 @@ impl HnswIndexCore {
             prepared.neighbor_backlinks = neighbor_backlinks;
             prepared.should_update_entry_point = should_update_ep;
             prepared.should_update_ram_entry_point = should_update_ram_ep;
-            self.apply_insert(prepared, tx_id)?;
+            self.apply_insert(prepared)?;
         }
         Ok(())
     }

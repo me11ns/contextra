@@ -363,9 +363,9 @@ impl HnswIndex {
         let _guard = self.inner.hot.write_mutex.lock();
         let expected_idx = self.inner.hot.nodes.read().len();
         if prepared.new_idx == expected_idx {
-            self.inner.apply_insert(prepared, 1)
+            self.inner.apply_insert(prepared)
         } else {
-            self.inner.do_insert(id, embedding, 1)
+            self.inner.do_insert(id, embedding)
         }
     }
 
@@ -404,7 +404,7 @@ impl HnswIndex {
                 .min(rest.len());
             let _guard = self.inner.hot.write_mutex.lock();
             for (slot, vec) in rest.get(..need).unwrap_or(&[]) {
-                self.inner.do_insert(*slot, vec, 1)?;
+                self.inner.do_insert(*slot, vec)?;
             }
             rest = rest.get(need..).unwrap_or(&[]);
         }
@@ -466,7 +466,7 @@ impl HnswIndex {
 
             let _guard = self.inner.hot.write_mutex.lock();
             self.inner
-                .apply_prepared_batch_deterministic(prepared_all, 1)?;
+                .apply_prepared_batch_deterministic(prepared_all)?;
         }
         Ok(())
     }
