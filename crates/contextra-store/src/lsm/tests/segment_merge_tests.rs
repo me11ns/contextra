@@ -653,7 +653,8 @@ async fn b511_commit_window_preserves_segment_on_manifest_poison() {
     let data_dir = tmp.path();
     let vfs = CrashVfs::new(CrashSeed(5110));
     vfs.create_dir_all(data_dir).unwrap();
-    vfs.sync_dir(std::path::Path::new("/")).unwrap();
+    vfs.sync_dir(data_dir.ancestors().last().expect("Wurzel"))
+        .unwrap();
 
     let cfg = LsmConfig {
         path: data_dir.to_path_buf(),

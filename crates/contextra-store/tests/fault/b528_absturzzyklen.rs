@@ -353,7 +353,9 @@ fn run_cycle(c: &Cycle) -> std::result::Result<u64, String> {
     let dir: PathBuf = real.path().to_path_buf();
     let crash = CrashVfs::new(CrashSeed(c.seed ^ c.crash_at.rotate_left(17)));
     crash.create_dir_all(&dir).map_err(|e| e.to_string())?;
-    crash.sync_dir(Path::new("/")).map_err(|e| e.to_string())?;
+    crash
+        .sync_dir(dir.ancestors().last().expect("Wurzel"))
+        .map_err(|e| e.to_string())?;
     if c.crash_at != u64::MAX {
         crash.crash_after(c.crash_at);
     }

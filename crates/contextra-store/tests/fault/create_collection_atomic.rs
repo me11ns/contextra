@@ -22,7 +22,8 @@ fn fresh_vfs(seed: u64) -> (CrashVfs, tempfile::TempDir) {
     let real = tempfile::tempdir().expect("tempdir");
     let vfs = CrashVfs::new(CrashSeed(seed));
     vfs.create_dir_all(real.path()).expect("dir");
-    vfs.sync_dir(Path::new("/")).expect("sync root");
+    vfs.sync_dir(real.path().ancestors().last().expect("Wurzel"))
+        .expect("sync root");
     (vfs, real)
 }
 

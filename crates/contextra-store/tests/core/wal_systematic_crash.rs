@@ -32,7 +32,8 @@ fn config(vfs: Arc<dyn Vfs>, dir: &Path) -> LsmConfig {
 fn prepared_disk(dir: &Path) -> CrashVfs {
     let disk = CrashVfs::new(CrashSeed(0x0914));
     disk.create_dir_all(dir).expect("create dir");
-    disk.sync_dir(Path::new("/")).expect("sync root");
+    disk.sync_dir(dir.ancestors().last().expect("Wurzel"))
+        .expect("sync root");
     disk
 }
 

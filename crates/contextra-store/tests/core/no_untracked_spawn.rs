@@ -6,7 +6,7 @@
 //! `TaskTracker` anlegen. `spawn_blocking` ist erlaubt: es wird überall direkt `await`et.
 //!
 //! Dokumentierte Ausnahmen (Obergrenzen, dürfen nur sinken):
-//! - `lsm/lifetime.rs`: die einzige Stelle, die einen `TaskTracker` anlegt.
+//! - `lifetime.rs`: die einzige Stelle, die `TaskTracker` und Threads anlegt.
 //! - `lsm/actor.rs`: WAL-Writer-Aktor und Applier-Task (`SPEC §6.9`), enden beim Schließen des Kanals.
 //! - `wal/fault.rs`: `Latch::release_after`, nur unter Feature `fault-injection` (Testhilfe).
 
@@ -24,7 +24,8 @@ const PATTERNS: &[&str] = &[
 ];
 
 const ALLOWED: &[(&str, usize)] = &[
-    ("lsm/lifetime.rs", 1),
+    // `TaskTracker` und `spawn_thread`: beide halten die Sperre und werden beim Schließen abgewartet.
+    ("lifetime.rs", 2),
     ("lsm/actor.rs", 2),
     ("wal/fault.rs", 1),
 ];

@@ -16,7 +16,8 @@ async fn b514_manifest_partial_write_poisons_manifest_and_health() {
     let data_dir = tmp.path();
     let vfs = CrashVfs::new(CrashSeed(5140));
     vfs.create_dir_all(data_dir).expect("create data_dir");
-    vfs.sync_dir(Path::new("/")).expect("sync root");
+    vfs.sync_dir(data_dir.ancestors().last().expect("Wurzel"))
+        .expect("sync root");
 
     let env = StoreEnv::with_io(StoreIo::new(Arc::new(vfs.clone())));
     let cfg = LsmConfig {

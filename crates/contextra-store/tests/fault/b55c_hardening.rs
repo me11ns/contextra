@@ -15,7 +15,8 @@ async fn recovery_stale_wal_sync_dir_fehler_zaehlt_in_open_report() {
     let data_dir = tmp.path();
     let vfs = CrashVfs::new(CrashSeed(5502));
     vfs.create_dir_all(data_dir).expect("create data_dir");
-    vfs.sync_dir(Path::new("/")).expect("sync root");
+    vfs.sync_dir(data_dir.ancestors().last().expect("Wurzel"))
+        .expect("sync root");
 
     let env = StoreEnv::with_io(StoreIo::new(Arc::new(vfs.clone())));
     let cfg = LsmConfig {
@@ -63,7 +64,8 @@ async fn b55c_recovery_cleanup_syncs_dir_and_counts_failure() {
     let data_dir = tmp.path();
     let vfs = CrashVfs::new(CrashSeed(5504));
     vfs.create_dir_all(data_dir).expect("create data_dir");
-    vfs.sync_dir(Path::new("/")).expect("sync root");
+    vfs.sync_dir(data_dir.ancestors().last().expect("Wurzel"))
+        .expect("sync root");
 
     let env = StoreEnv::with_io(StoreIo::new(Arc::new(vfs.clone())));
     let cfg = LsmConfig {
@@ -104,7 +106,8 @@ async fn b55c_sstable_finish_wraps_post_rename_sync_dir_as_replaced_sync_open() 
     let data_dir = tmp.path();
     let vfs = CrashVfs::new(CrashSeed(5505));
     vfs.create_dir_all(data_dir).expect("create data_dir");
-    vfs.sync_dir(Path::new("/")).expect("sync root");
+    vfs.sync_dir(data_dir.ancestors().last().expect("Wurzel"))
+        .expect("sync root");
 
     let sst_path = data_dir.join("test.sst");
     let mut builder = SstableBuilder::create_with_vfs(&sst_path, None, Arc::new(vfs.clone()))

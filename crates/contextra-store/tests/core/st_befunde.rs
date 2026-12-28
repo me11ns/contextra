@@ -480,7 +480,8 @@ async fn st14_crash_during_flush_cleanup_keeps_data() {
         let real = tempfile::tempdir().unwrap();
         let vfs = CrashVfs::new(CrashSeed(0x1414));
         vfs.create_dir_all(real.path()).unwrap();
-        vfs.sync_dir(Path::new("/")).unwrap();
+        vfs.sync_dir(real.path().ancestors().last().expect("Wurzel"))
+            .unwrap();
         (vfs, real)
     };
     // Erster Flush + zweiter bestätigter Commit; gibt den Store für den zweiten Flush zurück.

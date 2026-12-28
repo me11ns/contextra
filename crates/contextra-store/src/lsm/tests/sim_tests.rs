@@ -58,7 +58,8 @@ async fn run_single_seed(seed: u64) {
     let real = tempfile::tempdir().unwrap();
     let data_dir = real.path().to_path_buf();
     vfs.create_dir_all(&data_dir).unwrap();
-    vfs.sync_dir(Path::new("/")).unwrap();
+    vfs.sync_dir(data_dir.ancestors().last().expect("Wurzel"))
+        .unwrap();
 
     let mut acked: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     let mut max_acked_seq = 0u64;
@@ -188,7 +189,8 @@ async fn s07_deterministic_sim_positive_control_catches_injected_bug() {
     let real = tempfile::tempdir().unwrap();
     let data_dir = real.path().to_path_buf();
     vfs.create_dir_all(&data_dir).unwrap();
-    vfs.sync_dir(Path::new("/")).unwrap();
+    vfs.sync_dir(data_dir.ancestors().last().expect("Wurzel"))
+        .unwrap();
 
     let store = LsmStorage::open(sim_cfg(&vfs, &data_dir))
         .await

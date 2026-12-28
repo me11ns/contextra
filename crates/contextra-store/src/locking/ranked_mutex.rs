@@ -691,17 +691,13 @@ mod tests {
                 let other_mtx = s.spawn(|| LockScope::with_root(|r| mtx.try_lock(r).is_none()));
                 let other_read = s.spawn(|| LockScope::with_root(|r| rw.try_read(r).is_none()));
                 let other_write = s.spawn(|| LockScope::with_root(|r| rw.try_write(r).is_none()));
-                (
-                    other_mtx.join().ok(),
-                    other_read.join().ok(),
-                    other_write.join().ok(),
-                )
+                (other_mtx.join(), other_read.join(), other_write.join())
             })
         });
 
         assert!(matches!(
             res,
-            Ok((Some(Ok(true)), Some(Ok(true)), Some(Ok(true))))
+            Ok((Ok(Ok(true)), Ok(Ok(true)), Ok(Ok(true))))
         ));
     }
 }

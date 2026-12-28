@@ -201,8 +201,6 @@ pub(crate) fn verify_sync(
     )))
 }
 
-/// Verweigert den Nachweis, wenn eine Datei unbekannt oder unreferenziert ist.
-
 #[cfg(test)]
 mod tests {
     use super::*;

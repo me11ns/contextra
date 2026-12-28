@@ -240,6 +240,14 @@ impl Vfs for RealFs {
             .map_err(ContextraError::Io)
     }
 
+    /// Ohne diese Abfrage bliebe unter Windows ein zweiter Name gelöschter Daten unbemerkt.
+    #[cfg(not(unix))]
+    fn link_count(&self, path: &Path) -> Result<Option<u64>> {
+        contextra_sys::hard_link_count(path)
+            .map(Some)
+            .map_err(ContextraError::Io)
+    }
+
     fn set_readonly(&self, path: &Path) -> Result<()> {
         let mut perms = std::fs::metadata(path)
             .map_err(|e| {
