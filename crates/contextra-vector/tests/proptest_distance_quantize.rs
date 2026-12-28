@@ -1,4 +1,4 @@
-//! Proptest-Suite für ScalarQuantizer und compute_distance.
+//! Proptest-Suite für compute_distance.
 //! Verifiziert mathematische Invarianten über zufällige Eingaben.
 // Integration test: expect/indexing permitted
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
@@ -7,102 +7,8 @@ use contextra_vector::distance::compute_distance;
 use contextra_vector::DistanceMetric;
 use proptest::prelude::*;
 
-// --- Suite A: ScalarQuantizer ---
-use contextra_vector::ScalarQuantizer;
-
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(200))]
-
-    // Eigenschaft: quantize(v) dann dequantize ergibt Wert nahe v
-    // Toleranz: abs(original - reconstructed) <= range/255 + epsilon
-    #[test]
-    fn prop_sq8_quantize_dequantize_roundtrip(
-        values in prop::collection::vec(-100.0f32..100.0f32, 1..=64)
-    ) {
-        let dim = values.len();
-        let quantizer = ScalarQuantizer::try_train(&[values.as_slice()], dim).expect("try_train should succeed");
-        let u8_vec = quantizer.quantize(&values).expect("quantize should succeed");
-        let reconstructed = quantizer.dequantize(&u8_vec).expect("dequantize should succeed");
-
-        for i in 0..dim {
-            let range = quantizer.maxes()[i] - quantizer.mins()[i];
-            let diff = (values[i] - reconstructed[i]).abs();
-            let max_allowed_diff = range / 255.0 + 1e-5;
-            prop_assert!(
-                diff <= max_allowed_diff,
-                "Dim {}: original={}, reconstructed={}, diff={}, max_allowed={}",
-                i, values[i], reconstructed[i], diff, max_allowed_diff
-            );
-        }
-    }
-
-    // V-04: SQ8 asymmetric_dist weicht von der f64-Referenz hoechstens um die
-    // aus dem Quantisierungsschritt abgeleitete Schranke ab.
-    #[test]
-    fn prop_sq8_asymmetric_euclidean_and_dot_bounded(
-        (q, x) in (1usize..=64).prop_flat_map(|len| (
-            prop::collection::vec(-10.0f32..10.0f32, len),
-            prop::collection::vec(-10.0f32..10.0f32, len),
-        ))
-    ) {
-        let dim = q.len();
-        let quantizer = ScalarQuantizer::try_train(&[q.as_slice(), x.as_slice()], dim)
-            .expect("try_train should succeed");
-        let x_q = quantizer.quantize(&x).expect("quantize should succeed");
-
-        let exact_dot: f64 = q.iter().zip(&x).map(|(&a, &b)| f64::from(a) * f64::from(b)).sum();
-        let max_err_dot: f64 = q
-            .iter()
-            .enumerate()
-            .map(|(i, &qi)| {
-                let step = f64::from(quantizer.maxes()[i] - quantizer.mins()[i]) / 255.0;
-                f64::from(qi.abs()) * (step * 0.5)
-            })
-            .sum::<f64>()
-            + 1e-3 * (1.0 + exact_dot.abs());
-        let approx_dot = -f64::from(
-            quantizer
-                .asymmetric_dist(&q, &x_q, DistanceMetric::DotProduct)
-                .expect("asym dot"),
-        );
-        prop_assert!(
-            (approx_dot - exact_dot).abs() <= max_err_dot,
-            "dot err {} > bound {}",
-            (approx_dot - exact_dot).abs(),
-            max_err_dot
-        );
-
-        let exact_euc = q
-            .iter()
-            .zip(&x)
-            .map(|(&a, &b)| {
-                let d = f64::from(a) - f64::from(b);
-                d * d
-            })
-            .sum::<f64>()
-            .sqrt();
-        // Dreiecksungleichung: |d(q, x_hat) - d(q, x)| <= ||x - x_hat||_2.
-        let max_err_euc = (0..dim)
-            .map(|i| {
-                let step = f64::from(quantizer.maxes()[i] - quantizer.mins()[i]) / 255.0;
-                let e = step * 0.5;
-                e * e
-            })
-            .sum::<f64>()
-            .sqrt()
-            + 1e-3 * (1.0 + exact_euc);
-        let approx_euc = f64::from(
-            quantizer
-                .asymmetric_dist(&q, &x_q, DistanceMetric::Euclidean)
-                .expect("asym euc"),
-        );
-        prop_assert!(
-            (approx_euc - exact_euc).abs() <= max_err_euc,
-            "euc err {} > bound {}",
-            (approx_euc - exact_euc).abs(),
-            max_err_euc
-        );
-    }
 
     // Eigenschaft: cosine_distance(v, v) == 0.0 (Selbstdistanz)
     #[test]

@@ -11,7 +11,6 @@ use std::sync::Arc;
 fn test_config(dim: usize) -> HnswConfig {
     HnswConfig {
         dimension: dim,
-        max_elements: 10_000,
         m: 8,
         ef_construction: 100,
         ef_search: 64,
@@ -106,7 +105,6 @@ fn test_try_new_invalid_config_fails_immediately() {
 #[test]
 fn test_hnsw_config_builder_and_validation() {
     let config = HnswConfigBuilder::new(128)
-        .max_elements(1000)
         .m(32)
         .ef_construction(128)
         .ef_search(64)
@@ -115,7 +113,6 @@ fn test_hnsw_config_builder_and_validation() {
         .expect("valid builder config");
 
     assert_eq!(config.dimension, 128);
-    assert_eq!(config.max_elements, 1000);
     assert_eq!(config.m, 32);
     assert_eq!(config.ef_construction, 128);
     assert_eq!(config.ef_search, 64);
@@ -478,16 +475,15 @@ fn insert_nan_rejected() {
         );
     }
 
-    // Auch ScalarQuantizer::quantize darf keine NaN/Inf-Werte still verarbeiten.
-    let samples: [&[f32]; 2] = [&[0.0, 0.0, 0.0, 0.0], &[1.0, 1.0, 1.0, 1.0]];
-    let quantizer = crate::quantize::ScalarQuantizer::try_train(&samples, 4).expect("train");
+    // Auch FlatIndex::insert darf keine NaN/Inf-Werte still verarbeiten.
+    let mut flat = crate::flat::FlatIndex::new(4, DistanceMetric::Euclidean).expect("flat");
     for &(label, vec) in invalid_vectors {
-        let err = quantizer
-            .quantize(&vec)
-            .expect_err("ScalarQuantizer::quantize muss NaN/Inf ablehnen");
+        let err = flat
+            .insert(ChunkSlot(1u32), &vec)
+            .expect_err("FlatIndex::insert muss NaN/Inf ablehnen");
         assert!(
             matches!(err, VectorError::InvalidInput(_)),
-            "quantize ({label}): erwartet InvalidInput, erhalten: {err:?}"
+            "insert ({label}): erwartet InvalidInput, erhalten: {err:?}"
         );
     }
 }

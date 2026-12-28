@@ -32,7 +32,5 @@ mod registration_gate;
 mod request_bounds;
 #[path = "simd_numerical_audit.rs"]
 mod simd_numerical_audit;
-#[path = "sq8_error_bound_proptest.rs"]
-mod sq8_error_bound_proptest;
 #[path = "sq8_only.rs"]
 mod sq8_only;

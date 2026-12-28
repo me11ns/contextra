@@ -37,7 +37,6 @@ pub mod flat;
 pub mod hnsw;
 pub mod index;
 pub mod publish;
-pub mod quantize;
 #[cfg(feature = "rabitq")]
 pub mod quantize_rabitq;
 pub mod stop;
@@ -62,7 +61,6 @@ pub use index::{
     VectorStats, VectorWriter, DEFAULT_FLAT_BUDGET_BYTES, DEFAULT_FLAT_THRESHOLD,
     DEFAULT_TAIL_LIMIT, DEFAULT_TARGET_RECALL, FLAT_THRESHOLD_BY_BUDGET, RECALL_EF_FLOOR,
 };
-pub use quantize::ScalarQuantizer;
 /// Von `SearchRequest::allowed` verlangter Bitmap-Typ; Aufrufer brauchen so keine eigene `roaring`-Kante.
 pub use roaring::RoaringBitmap;
 pub use stop::{StopFn, DEADLINE_CHECK_STRIDE};

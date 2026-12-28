@@ -1359,6 +1359,42 @@ mod sq8_tests {
         }
     }
 
+    proptest::proptest! {
+        /// INV-SQ8-ERROR-BOUND-1: je Dimension `|x − x̂| ≤ step / 2`; die Anfragedistanz
+        /// weicht damit höchstens um die daraus folgende Schranke von der exakten ab.
+        #[test]
+        fn sq8_reconstruction_and_distance_bounds(
+            (q, x) in proptest::prelude::Strategy::prop_flat_map(1usize..=64, |len| (
+                proptest::collection::vec(-100.0f32..100.0, len),
+                proptest::collection::vec(-100.0f32..100.0, len),
+            ))
+        ) {
+            let mut code = vec![0u8; x.len()];
+            let p = quantize_into(&x, &mut code);
+            let half = f64::from(p.step) / 2.0 + 1e-4;
+            for (&c, &v) in code.iter().zip(&x) {
+                let err = (f64::from(v) - f64::from(p.lo + p.step * f32::from(c))).abs();
+                proptest::prop_assert!(err <= half, "{err} > {half}");
+            }
+
+            for metric in [DistanceMetric::Euclidean, DistanceMetric::DotProduct] {
+                let mut index = FlatIndex::new_sq8_only(x.len(), metric).unwrap();
+                index.insert(ChunkSlot(0), &x).unwrap();
+                let exact = compute_distance_trusted(&q, &x, metric).unwrap();
+                let approx = index.query_distance(&q, ChunkSlot(0)).unwrap();
+                // Euklid: Dreiecksungleichung; Skalarprodukt: `‖q‖₁ · step / 2`.
+                let bound = if metric == DistanceMetric::Euclidean {
+                    half * (x.len() as f64).sqrt()
+                } else {
+                    half * q.iter().map(|v| f64::from(v.abs())).sum::<f64>()
+                };
+                let bound = bound + 1e-3 * (1.0 + f64::from(exact.abs()));
+                let diff = f64::from((approx - exact).abs());
+                proptest::prop_assert!(diff <= bound, "{metric:?}: {diff} > {bound}");
+            }
+        }
+    }
+
     #[test]
     fn drop_zeroizes_page_buffers() {
         let mut page = Page::new(8, true);

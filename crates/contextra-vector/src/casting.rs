@@ -34,6 +34,7 @@ pub(crate) fn to_u8(val: usize) -> Result<u8> {
 }
 
 /// Converts `f32` to `usize` defensively with bounds validation.
+#[cfg(any(test, feature = "adaptive-ef"))]
 #[inline]
 pub(crate) fn f32_to_usize(val: f32) -> Result<usize> {
     f64_to_usize(f64::from(val))

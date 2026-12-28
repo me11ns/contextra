@@ -52,10 +52,6 @@ name = "distance_bench"
 harness = false
 
 [[bench]]
-name = "sq8_bench"
-harness = false
-
-[[bench]]
 name = "hnsw_bench"
 harness = false
 
@@ -74,10 +70,6 @@ path = "tests/deadline_stop.rs"
 [[test]]
 name = "integration"
 path = "tests/integration.rs"
-
-[[test]]
-name = "concurrency_quantizer_test"
-path = "tests/concurrency_quantizer_test.rs"
 
 [[test]]
 name = "loom_publish"
@@ -126,7 +118,3 @@ path = "tests/differential_prop.rs"
 [[test]]
 name = "recall_gate"
 path = "tests/recall_gate.rs"
-
-[[test]]
-name = "proptest_distance_quantize"
-path = "tests/proptest_distance_quantize.rs"

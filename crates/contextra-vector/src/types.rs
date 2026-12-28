@@ -37,9 +37,6 @@ impl SlotHit {
 /// `contextra_types::MAX_SEARCH_K` (1.000), z. B. für Vorfilter- und Fusionsfenster.
 pub const LOCAL_MAX_SEARCH_K: usize = 10_000;
 
-/// Bitmaske für Tombstone-Markierung in Sequenznummern.
-pub const TOMBSTONE_BIT: u64 = 1 << 63;
-
 pub use contextra_ports::{Clock, MetricsSink, NoopMetricsSink, Rng, SeededRng};
 
 /// SplitMix64-Inkrement (goldener Schnitt), identisch in `contextra_ports::SeededRng`.
@@ -52,23 +49,6 @@ const SPLITMIX_GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 pub(crate) fn layer_rng(seed: u64) -> SeededRng {
     let start = if seed == 0 { SPLITMIX_GAMMA } else { seed };
     SeededRng::new(start.wrapping_sub(SPLITMIX_GAMMA))
-}
-
-/// Laufzeitstatistik eines Vektorindex (lokale Form, Abbildung auf den Port in `compat`).
-#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
-pub struct VectorIndexStats {
-    /// Anzahl aktiver (nicht gelöschter) Vektoren.
-    pub num_vectors: usize,
-    /// Geschätzter Speicherbedarf in Bytes.
-    pub memory_usage_bytes: usize,
-    /// Anzahl der Graph-Layer.
-    pub num_layers: usize,
-    /// Anteil gelöschter Knoten.
-    #[serde(default)]
-    pub deleted_ratio: f64,
-    /// Anzahl durchgeführter Rebuilds.
-    #[serde(default)]
-    pub rebuild_count: u64,
 }
 
 #[cfg(test)]

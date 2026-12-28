@@ -8,8 +8,6 @@ use super::types::HNSW_REBUILD_DELETION_RATIO;
 pub struct HnswConfig {
     /// Vector dimensionality.
     pub dimension: usize,
-    /// Maximum number of elements.
-    pub max_elements: usize,
     /// Number of connections per element (M parameter).
     pub m: usize,
     /// Dynamic candidate list size during graph construction (`ef_construction`).
@@ -26,7 +24,6 @@ impl Default for HnswConfig {
     fn default() -> Self {
         Self {
             dimension: 1536,
-            max_elements: 1_000_000,
             m: 16,
             ef_construction: 200,
             ef_search: 64,
@@ -99,12 +96,6 @@ impl HnswConfigBuilder {
                 ..Default::default()
             },
         }
-    }
-
-    /// Set max elements with a hardcap limit to avoid OOM.
-    pub(crate) fn max_elements(mut self, max: usize) -> Self {
-        self.config.max_elements = max.min(50_000_000);
-        self
     }
 
     /// Set the number of connections per element (M).

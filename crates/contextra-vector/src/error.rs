@@ -1,10 +1,8 @@
 //! Fehlermodell von `contextra-vector`.
 //!
-//! `VectorError` ist der einzige Fehlertyp des Kerns. Die Abbildung auf
-//! `contextra_types::ContextraError` liegt ausschließlich in `crate::compat`
-//! (Feature `ports-compat`), damit der Kern ohne Workspace-Crates baut (INV-VEC-AUTARK-1).
+//! `VectorError` ist der einzige Fehlertyp des Kerns; die Abbildung auf
+//! `contextra_types::ContextraError` liegt beim Aufrufer.
 
-use crate::types::ChunkSlot;
 use thiserror::Error;
 
 /// Persistenzabschnitt, in dem eine Korruption festgestellt wurde.
@@ -58,10 +56,6 @@ pub enum VectorError {
         kind: CorruptKind,
     },
 
-    /// Die In-Memory-Indexstruktur benötigt Repair.
-    #[error("index needs repair")]
-    Poisoned,
-
     /// Ungültige Eingabe oder Konfiguration.
     #[error("invalid input: {0}")]
     InvalidInput(String),
@@ -86,33 +80,13 @@ pub enum VectorError {
         deleted_ratio: f64,
     },
 
-    /// Graph-Reparatur bei Knotenlöschung fehlgeschlagen.
-    #[error("graph repair failed: {0}")]
-    GraphRepairFailed(String),
-
-    /// Knoten zu einem Dokument existiert nicht.
-    #[error("node not found for doc {0:?}")]
-    NodeNotFound(ChunkSlot),
-
     /// Konflikt mit dem Zustand des Index (z. B. laufender Rebuild).
     #[error("conflict: {0}")]
     Conflict(String),
 
-    /// Fehler bei Sperr- oder Nebenläufigkeitsoperationen.
-    #[error("concurrency error: {0}")]
-    Concurrency(String),
-
     /// E/A- oder Speicherfehler.
     #[error("io error: {0}")]
     Io(String),
-
-    /// Angefragte Entität existiert nicht.
-    #[error("not found: {0}")]
-    NotFound(String),
-
-    /// Ein konfiguriertes Ressourcenlimit wurde überschritten.
-    #[error("limit exceeded: {0}")]
-    Limit(String),
 
     /// Vom Indexmodul nicht unterstützte Fähigkeit.
     #[error("unsupported capability: {0}")]

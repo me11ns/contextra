@@ -8,17 +8,6 @@ use crate::error::VectorError;
 use crate::types::DistanceMetric;
 use contextra_simd::KernelMetric;
 
-/// Raw integer sum components for u8 cosine similarity calculation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct CosineSimilarityPartsU8 {
-    /// Accumulated dot product $\sum a_i b_i$.
-    pub dot: u32,
-    /// Accumulated squared L2 norm $\sum a_i^2$.
-    pub norm_a_sq: u32,
-    /// Accumulated squared L2 norm $\sum b_i^2$.
-    pub norm_b_sq: u32,
-}
-
 // ---------------------------------------------------------------------------
 // Distanzfunktionen
 // ---------------------------------------------------------------------------
@@ -139,41 +128,10 @@ pub fn euclidean_distance(a: &[f32], b: &[f32]) -> Result<f32> {
     contextra_simd::euclidean_distance(a, b).map_err(map_simd_err)
 }
 
-/// Berechnet die quadrierte euklidische Distanz zwischen zwei `u8`-Vektoren (fail-closed).
-#[inline]
-#[cfg(test)]
-pub(crate) fn try_euclidean_distance_sq_u8(a: &[u8], b: &[u8]) -> Result<u32> {
-    contextra_simd::euclidean_distance_sq_u8(a, b).map_err(map_simd_err)
-}
-
 /// Berechnet das ganzzahlige Skalarprodukt zwischen zwei `u8`-Vektoren (fail-closed).
 #[inline]
 pub(crate) fn try_dot_product_u8(a: &[u8], b: &[u8]) -> Result<u32> {
     contextra_simd::dot_product_u8(a, b).map_err(map_simd_err)
-}
-
-/// Berechnet die Kosinus-Komponenten (`dot`, `norm_a_sq`, `norm_b_sq`) für zwei `u8`-Vektoren (fail-closed).
-#[inline]
-#[cfg(test)]
-pub(crate) fn try_cosine_similarity_parts_u8(
-    a: &[u8],
-    b: &[u8],
-) -> Result<CosineSimilarityPartsU8> {
-    contextra_simd::cosine_similarity_parts_u8(a, b)
-        .map(|p| CosineSimilarityPartsU8 {
-            dot: p.dot,
-            norm_a_sq: p.norm_a_sq,
-            norm_b_sq: p.norm_b_sq,
-        })
-        .map_err(map_simd_err)
-}
-
-/// Quadrierte euklidische Distanz zwischen einem `f32`-Vektor und SQ8-Codes,
-/// dequantisiert je Dimension mit `alphas`/`mins` (`zip`-Semantik bei ungleichen Längen).
-/// Delegiert an den vektorisierten Dispatch-Kernel in `contextra-simd` (B-252/B-350).
-#[inline]
-pub fn euclidean_distance_sq_f32_u8(a: &[f32], b: &[u8], alphas: &[f32], mins: &[f32]) -> f32 {
-    contextra_simd::euclidean_distance_sq_f32_u8(a, b, alphas, mins)
 }
 
 /// Fused validierter Vektor mit vorberechnetem L2-Normquadrat (B-252/B-58b).
@@ -344,15 +302,15 @@ mod tests {
                     .sum::<u32>()
             );
             assert_eq!(
-                try_euclidean_distance_sq_u8(&a, &b).expect("matching len"),
+                contextra_simd::euclidean_distance_sq_u8(&a, &b).expect("matching len"),
                 a.iter()
                     .zip(&b)
                     .map(|(&x, &y)| u32::from(x.abs_diff(y)).pow(2))
                     .sum::<u32>()
             );
             assert_eq!(
-                try_cosine_similarity_parts_u8(&a, &b).expect("matching len"),
-                CosineSimilarityPartsU8 {
+                contextra_simd::cosine_similarity_parts_u8(&a, &b).expect("matching len"),
+                contextra_simd::CosineSimilarityPartsU8 {
                     dot: a
                         .iter()
                         .zip(&b)
@@ -370,20 +328,7 @@ mod tests {
             try_dot_product_u8(&short, &long),
             Err(VectorError::InvalidInput(_))
         ));
-        assert!(matches!(
-            try_euclidean_distance_sq_u8(&short, &long),
-            Err(VectorError::InvalidInput(_))
-        ));
-        assert!(matches!(
-            try_cosine_similarity_parts_u8(&short, &long),
-            Err(VectorError::InvalidInput(_))
-        ));
-    }
-
-    #[test]
-    fn test_euclidean_distance_sq_f32_u8_dequantizes_per_dimension() {
-        // dequantisiert: [10*0.5+1, 4*2.0-1] = [6, 7]; Abstand^2 zu [5, 9] = 1 + 4
-        let d = euclidean_distance_sq_f32_u8(&[5.0, 9.0], &[10, 4], &[0.5, 2.0], &[1.0, -1.0]);
-        assert_eq!(d, 5.0);
+        assert!(contextra_simd::euclidean_distance_sq_u8(&short, &long).is_err());
+        assert!(contextra_simd::cosine_similarity_parts_u8(&short, &long).is_err());
     }
 }
