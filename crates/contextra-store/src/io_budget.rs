@@ -91,6 +91,10 @@ impl TokenBucket {
     }
 
     /// Verbucht `bytes` asynchron und wartet bei Bedarf kooperativ.
+    ///
+    /// Wird weiterhin aus `compaction/engine.rs` (`MergeWriter::add`) aufgerufen; die
+    /// `tokio::time::sleep`-Abhängigkeit bleibt bestehen, bis die Compaction auf den
+    /// synchronen Schritt-Pfad (`charge_step` + `on_sleep_complete`) umgestellt ist.
     pub(crate) async fn charge(&mut self, bytes: u64) {
         if let Some(delay) = self.charge_step(bytes) {
             tokio::time::sleep(delay).await;

@@ -211,6 +211,12 @@ impl VfsFile for HookFile {
 }
 
 impl Vfs for HookVfs {
+    fn open_direct(&self, path: &Path) -> Result<Box<dyn VfsFile>> {
+        self.inner.open_direct(path)
+    }
+    fn advise_random(&self, file: &dyn VfsFile) {
+        self.inner.advise_random(file);
+    }
     fn open(&self, path: &Path, opts: &VfsOpenOptions) -> Result<Box<dyn VfsFile>> {
         let name = path
             .file_name()

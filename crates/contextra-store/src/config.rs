@@ -106,6 +106,52 @@ impl LsmConfig {
             .map(|bytes| (bytes / (1024 * 1024) / 4).max(256))
             .unwrap_or(256)
     }
+
+    /// Maximale Dateigröße gemäß Einsatzprofil (`B-534`, `SPEC Anhang A`):
+    /// `Micro` 4 MiB, `Edge` 16 MiB, `Standard`/`Regulated` und ohne Profil 64 MiB.
+    #[must_use]
+    pub const fn effective_max_file_bytes(&self) -> u64 {
+        match self.profile {
+            Some(contextra_types::DeploymentProfile::Micro) => {
+                contextra_types::MAX_FILE_BYTES_MICRO
+            }
+            Some(contextra_types::DeploymentProfile::Edge) => contextra_types::MAX_FILE_BYTES_EDGE,
+            Some(
+                contextra_types::DeploymentProfile::Standard
+                | contextra_types::DeploymentProfile::Regulated,
+            )
+            | None => contextra_types::MAX_FILE_BYTES_BASE,
+        }
+    }
+
+    /// Profilabhängige Mindestgröße der Neuschreib-Reserve (`INV-ENOSPC-1`, `B-534`):
+    /// `Micro` 20 MiB, `Edge` 72 MiB, `Standard`/`Regulated` und ohne Profil 264 MiB.
+    #[must_use]
+    pub const fn effective_erase_reserve_min_bytes(&self) -> u64 {
+        match self.profile {
+            Some(p) => crate::segments::erase_reserve_min_bytes(p),
+            None => crate::segments::DEFAULT_ERASE_RESERVE_BYTES,
+        }
+    }
+
+    /// Wirksame CoW-Dateisystem-Ablehnung (`INV-ENOSPC-1`, `D-201`, `B-534`).
+    ///
+    /// Pflicht in `Micro` (`MICRO_REJECT_COW_FS`), `Edge` und `Regulated`, auch wenn
+    /// `reject_cow_fs` nicht separat gesetzt wurde.
+    #[must_use]
+    pub const fn effective_reject_cow_fs(&self) -> bool {
+        self.reject_cow_fs
+            || match self.profile {
+                Some(contextra_types::DeploymentProfile::Micro) => {
+                    contextra_types::MICRO_REJECT_COW_FS
+                }
+                Some(
+                    contextra_types::DeploymentProfile::Edge
+                    | contextra_types::DeploymentProfile::Regulated,
+                ) => true,
+                Some(contextra_types::DeploymentProfile::Standard) | None => false,
+            }
+    }
 }
 
 impl Default for LsmConfig {
@@ -132,5 +178,87 @@ impl Default for LsmConfig {
             ),
             profile: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LsmConfig;
+    use contextra_types::{
+        DeploymentProfile, ERASE_RESERVE_MIN_BASE, ERASE_RESERVE_MIN_EDGE, ERASE_RESERVE_MIN_MICRO,
+        MAX_FILE_BYTES_BASE, MAX_FILE_BYTES_EDGE, MAX_FILE_BYTES_MICRO, MICRO_REJECT_COW_FS,
+    };
+
+    #[test]
+    fn effective_max_file_bytes_folgt_dem_profil() {
+        let mut cfg = LsmConfig::default();
+        assert_eq!(cfg.effective_max_file_bytes(), MAX_FILE_BYTES_BASE);
+
+        cfg.profile = Some(DeploymentProfile::Micro);
+        assert_eq!(cfg.effective_max_file_bytes(), MAX_FILE_BYTES_MICRO);
+
+        cfg.profile = Some(DeploymentProfile::Edge);
+        assert_eq!(cfg.effective_max_file_bytes(), MAX_FILE_BYTES_EDGE);
+
+        cfg.profile = Some(DeploymentProfile::Standard);
+        assert_eq!(cfg.effective_max_file_bytes(), MAX_FILE_BYTES_BASE);
+
+        cfg.profile = Some(DeploymentProfile::Regulated);
+        assert_eq!(cfg.effective_max_file_bytes(), MAX_FILE_BYTES_BASE);
+    }
+
+    #[test]
+    fn effective_erase_reserve_min_bytes_folgt_dem_profil() {
+        let mut cfg = LsmConfig::default();
+        assert_eq!(
+            cfg.effective_erase_reserve_min_bytes(),
+            ERASE_RESERVE_MIN_BASE
+        );
+
+        cfg.profile = Some(DeploymentProfile::Micro);
+        assert_eq!(
+            cfg.effective_erase_reserve_min_bytes(),
+            ERASE_RESERVE_MIN_MICRO
+        );
+
+        cfg.profile = Some(DeploymentProfile::Edge);
+        assert_eq!(
+            cfg.effective_erase_reserve_min_bytes(),
+            ERASE_RESERVE_MIN_EDGE
+        );
+
+        cfg.profile = Some(DeploymentProfile::Standard);
+        assert_eq!(
+            cfg.effective_erase_reserve_min_bytes(),
+            ERASE_RESERVE_MIN_BASE
+        );
+
+        cfg.profile = Some(DeploymentProfile::Regulated);
+        assert_eq!(
+            cfg.effective_erase_reserve_min_bytes(),
+            ERASE_RESERVE_MIN_BASE
+        );
+    }
+
+    #[test]
+    fn effective_reject_cow_fs_folgt_profil_und_flag() {
+        let mut cfg = LsmConfig::default();
+        assert!(!cfg.effective_reject_cow_fs());
+
+        cfg.profile = Some(DeploymentProfile::Standard);
+        assert!(!cfg.effective_reject_cow_fs());
+
+        cfg.profile = Some(DeploymentProfile::Micro);
+        assert_eq!(cfg.effective_reject_cow_fs(), MICRO_REJECT_COW_FS);
+
+        cfg.profile = Some(DeploymentProfile::Edge);
+        assert!(cfg.effective_reject_cow_fs());
+
+        cfg.profile = Some(DeploymentProfile::Regulated);
+        assert!(cfg.effective_reject_cow_fs());
+
+        cfg.profile = None;
+        cfg.reject_cow_fs = true;
+        assert!(cfg.effective_reject_cow_fs());
     }
 }

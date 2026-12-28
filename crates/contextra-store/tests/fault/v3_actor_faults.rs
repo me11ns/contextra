@@ -128,6 +128,12 @@ struct EnospcOnSstVfs {
 }
 
 impl Vfs for EnospcOnSstVfs {
+    fn open_direct(&self, path: &Path) -> CtxResult<Box<dyn VfsFile>> {
+        self.inner.open_direct(path)
+    }
+    fn advise_random(&self, file: &dyn VfsFile) {
+        self.inner.advise_random(file);
+    }
     fn open(&self, path: &Path, opts: &VfsOpenOptions) -> CtxResult<Box<dyn VfsFile>> {
         if self.armed.load(Ordering::Acquire)
             && opts.write

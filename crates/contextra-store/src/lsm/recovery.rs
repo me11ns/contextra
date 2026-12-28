@@ -306,7 +306,7 @@ fn validate_open_and_fs(config: &LsmConfig) -> Result<()> {
     }
     if fs_class.is_rejected()
         || (matches!(fs_class, FsClass::Tmpfs) && !config.allow_volatile_fs)
-        || (config.reject_cow_fs && matches!(fs_class, FsClass::CowWithHint))
+        || (config.effective_reject_cow_fs() && matches!(fs_class, FsClass::CowWithHint))
     {
         return Err(ContextraError::UnsupportedFilesystem { class: fs_class });
     }

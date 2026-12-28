@@ -143,6 +143,18 @@ impl Vfs for RealFs {
             .map_err(|e| not_found_or_io(path, e))
     }
 
+    fn open_direct(&self, path: &Path) -> Result<Box<dyn VfsFile>> {
+        let direct = DirectReadFile::open_readonly(path).map_err(|e| not_found_or_io(path, e))?;
+        Ok(Box::new(RealFsFile { file: direct.file }))
+    }
+
+    /// Hinweis: wahlfreier Zugriff (`POSIX_FADV_RANDOM`).
+    ///
+    /// Bleibt bewusst ohne Wirkung, bis `contextra_sys` einen `fadvise_random`-Helfer
+    /// bereitstellt und [`VfsFile`] das zugrunde liegende Dateihandle zugänglich macht;
+    /// `unsafe` ist in `contextra-store` verboten (`R-2`).
+    fn advise_random(&self, _file: &dyn VfsFile) {}
+
     fn open(&self, path: &Path, opts: &VfsOpenOptions) -> Result<Box<dyn VfsFile>> {
         let mut std_opts = std::fs::OpenOptions::new();
         std_opts
@@ -419,5 +431,30 @@ mod tests {
         RealFs.sync_dir(d.path()).unwrap();
         let err = RealFs.sync_dir(&d.path().join("fehlt")).unwrap_err();
         assert!(matches!(err, ContextraError::NotFound(_)), "{err:?}");
+    }
+
+    /// `B-560`: Auf einer kleinen versiegelten Datei liefert `RealFs::open_direct`
+    /// entweder ein lesbares Handle (ext4/NVMe) oder typisiert `Unsupported` (z. B. `tmpfs`).
+    #[cfg_attr(miri, ignore = "requires OS O_DIRECT")]
+    #[test]
+    fn real_fs_open_direct_returns_readable_or_unsupported() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("sealed.sst");
+        let payload = vec![0xA5u8; contextra_sys::IO_ALIGN];
+        RealFs.write_atomic(&path, &payload).unwrap();
+        set_readonly_verified(&path).unwrap();
+
+        match RealFs.open_direct(&path) {
+            Ok(file) => {
+                let mut buf =
+                    contextra_sys::AlignedBuffer::new_zeroed(contextra_sys::IO_ALIGN).unwrap();
+                let n = file.read_at(buf.as_mut_slice(), 0).unwrap();
+                assert_eq!(n, payload.len());
+                assert_eq!(buf.as_slice(), payload.as_slice());
+                RealFs.advise_random(file.as_ref());
+            }
+            Err(ContextraError::Io(e)) if e.kind() == std::io::ErrorKind::Unsupported => {}
+            Err(e) => panic!("unerwarteter Fehler aus RealFs::open_direct: {e:?}"),
+        }
     }
 }
