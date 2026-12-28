@@ -457,7 +457,8 @@ async fn test_crash_kill_durability() {
             for entry in entries.flatten() {
                 let path = entry.path();
                 let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if path.is_file() && file_name.ends_with(".log") {
+                // Segmentnamen: `wal_<6-stellige Id>.wal` (src/lsm/actor/segment.rs).
+                if path.is_file() && file_name.starts_with("wal_") && file_name.ends_with(".wal") {
                     if let Ok(meta) = std::fs::metadata(&path) {
                         if meta.len() > 16 {
                             if let Ok(mut data) = std::fs::read(&path) {
@@ -474,25 +475,29 @@ async fn test_crash_kill_durability() {
             }
         }
 
-        if found_file_to_corrupt {
-            let corrupt_config = LsmConfig {
-                path: corrupt_tmp.path().to_path_buf(),
-                encryption_passphrase: passphrase.clone(),
-                ..Default::default()
-            };
+        // Ohne gefundenes WAL-Segment prüft der Gegenbeweis nichts: das ist ein Testfehler, kein Durchlauf.
+        assert!(
+            found_file_to_corrupt,
+            "CRASH DURABILITY TEST: kein WAL-Segment (wal_*.wal) mit >16 Bytes im Datenverzeichnis gefunden, Gegenbeweis wäre leer (Iteration {iter}/{num_iters}, Seed {seed})"
+        );
 
-            let corrupt_res = LsmStorage::open(corrupt_config).await;
-            if corrupt_res.is_ok() {
-                let preserved_path = tmp_dir.into_path();
-                panic!(
-                    "CRASH DURABILITY TEST FAILED at Iteration {iter}/{num_iters}!\n\
-                     Seed: {seed}\n\
-                     Last ACK: {last_ack}\n\
-                     Data Path: {}\n\
-                     Error: Counter-probe failed! Opening database with corrupted data file succeeded unexpectedly.",
-                    preserved_path.display()
-                );
-            }
+        let corrupt_config = LsmConfig {
+            path: corrupt_tmp.path().to_path_buf(),
+            encryption_passphrase: passphrase.clone(),
+            ..Default::default()
+        };
+
+        let corrupt_res = LsmStorage::open(corrupt_config).await;
+        if corrupt_res.is_ok() {
+            let preserved_path = tmp_dir.into_path();
+            panic!(
+                "CRASH DURABILITY TEST FAILED at Iteration {iter}/{num_iters}!\n\
+                 Seed: {seed}\n\
+                 Last ACK: {last_ack}\n\
+                 Data Path: {}\n\
+                 Error: Counter-probe failed! Opening database with corrupted data file succeeded unexpectedly.",
+                preserved_path.display()
+            );
         }
     }
 }

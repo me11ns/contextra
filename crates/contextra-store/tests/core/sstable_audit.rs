@@ -166,7 +166,12 @@ async fn test_sstable_bitflip_all_byte_positions() {
                                 bit_idx
                             );
                         }
-                        Ok(None) => {}
+                        // Vorhandener Schlüssel darf nach einem Bitfehler nie still verschwinden:
+                        // erlaubt sind der unverfälschte Wert oder ein Fehler.
+                        Ok(None) => panic!(
+                            "Bitflip at offset {} bit {} made existing key {:?} disappear (Ok(None)): stiller Datenverlust",
+                            byte_offset, bit_idx, k
+                        ),
                         Err(_) => {}
                     }
                 }

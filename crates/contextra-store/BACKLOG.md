@@ -524,3 +524,8 @@ Nach `R1–R9` (`414c1b037`, `96ee88a61`) liegt `contextra-store/src` bei **41.4
 | `W6` | `W6-C` | Endabnahme `B-539` (inkl. reale Benchmarks & Release-E2E nach Abschluss `W4`/`W5`) | offen |
 
 **Hinweis AP8-E2E (`task-191`, 2026-12-28):** `acceptance_t01_t12` **7/7**, `e2e.rs` **7/7**, `b1003_cli_encrypted_erase_survives_sigkill` **ok**, `b1003_cli_erase_leaves_no_canary` **ok**. `b1003_cli_erase_survives_sigkill` hing > 40 min und wurde abgebrochen (Ursache separat untersuchen!).
+
+## Scheintests (Befund 2026-12-28, Zweig `wt/scheintests`)
+
+- `tests/core/crash_kill_durability.rs`: Gegenbeweis suchte `*.log` statt der WAL-Endung. Segmente heißen `wal_<6-stellig>.wal` (`src/lsm/actor/segment.rs`). Suche auf diese Namen umgestellt; fehlt ein Segment, schlägt der Test nun fehl statt leer durchzulaufen. Ungeprüft: Lauf (kein Prüf-Token).
+- `tests/core/sstable_audit.rs`: `Ok(None)` für einen vorhandenen Schlüssel nach Bitfehler gilt jetzt als Fehler (stiller Datenverlust). Zulässig bleiben der unverfälschte Wert oder `Err`. Statisch: bei MFSX sind Blöcke, Bloom und Index per CRC32 gesichert, Schlüsselbereich kommt aus Block 0. Voraussichtlich grün; Restrisiko Footer (bei Formaten ohne Prüfwert). Ungeprüft: Lauf.
