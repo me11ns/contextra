@@ -43,8 +43,8 @@ use contextra_types::{
     CommitSeq, ContextraError, PoisonCauseKind, ProfileId, Result, SegmentCorruptDetail,
 };
 
+use super::{WalCheckpoint, MFW5_HEADER_LEN};
 use crate::io_seam::{IoWriteCategory, StoreIo};
-use crate::wal::mfw5::{WalCheckpoint, MFW5_HEADER_LEN};
 
 const MAGIC: [u8; 8] = *b"CMAN0003";
 const STORE_FORMAT: u32 = 8;

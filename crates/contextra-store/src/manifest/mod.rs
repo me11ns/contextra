@@ -9,20 +9,76 @@
 mod artifacts;
 pub(crate) mod v3;
 
-use crate::compaction::deadline::DeadlineClock;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use contextra_ports::Clock;
 use contextra_types::{CommitSeq, ContextraError, PoisonCauseKind, ProfileId, Result};
 
 use crate::io_seam::StoreIo;
 use crate::locking::lock_order::{OrderedMutex, RANK_MANIFEST_MUTEX};
-use crate::wal::mfw5::WalCheckpoint;
 
 pub use artifacts::{FusedFlushArtifacts, SegmentRef};
 pub(crate) use v3::{ManifestEdit, WalPosition};
+
+const NANOS_PER_MS: u64 = 1_000_000;
+
+/// Exakte Header-Größe des Batch-WAL-Formats `MFW5` in Bytes (`SPEC §6.3`).
+///
+/// Steht hier in Ring 1 (`manifest`), damit `MANIFEST` v3 die Segmentgrenze prüfen kann, ohne
+/// auf `wal` aufwärts zu zeigen; `wal::mfw5` re-exportiert die Konstante.
+pub const MFW5_HEADER_LEN: usize = 24;
+
+/// Checkpoint-Anker vor dem Löschen versiegelter WAL-Segmente (`I-12`, `D-81`).
+///
+/// Steht in `manifest`, damit `MANIFEST` v3 und `wal::mfw5` denselben Typ ohne Aufwärtskante
+/// nutzen; `wal::mfw5` re-exportiert ihn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WalCheckpoint {
+    /// Kleinste noch nötige WAL-Segment-ID beim Replay.
+    pub min_replay_seg_id: u32,
+    /// Start-Byte-Offset im ersten zu replienden Segment (`>= MFW5_HEADER_LEN` oder `0`).
+    pub min_replay_offset: u64,
+    /// AEAD-Anker-Tag (`[0u8; 16]` im Klartext) vor bzw. bis zu diesem Schnitt.
+    pub anchor_tag: [u8; 16],
+    /// Höchste persistierte Commit-Sequenz der versiegelten Segmente (`retired_hwm_seq`).
+    pub retired_hwm_seq: CommitSeq,
+}
+
+/// Millisekunden seit 1970, die nie zurückgehen, auch nicht über Neustarts.
+///
+/// Die Wanduhr allein genügt nicht: Ein Gerät ohne RTC beginnt nach jedem Start wieder bei 1970,
+/// und eine zurückgestellte Uhr hielte jede Frist an. Vom höchsten je veröffentlichten Stand aus
+/// zählt deshalb die monotone Uhr weiter. Springt die Wanduhr vor, gelten Fristen zu früh als
+/// abgelaufen, nie zu spät; das kostet eine Verdichtung, keine Daten.
+///
+/// Steht in `manifest`, weil das `MANIFEST` den veröffentlichten Zeitstand führt;
+/// `compaction::deadline` re-exportiert den Typ.
+pub(crate) struct DeadlineClock {
+    clock: Arc<dyn Clock>,
+    /// Größter gesehener Abstand der Fristzeit zur monotonen Uhr. Wächst nur.
+    offset_ms: AtomicU64,
+}
+
+impl DeadlineClock {
+    /// `high_water_ms` ist der zuletzt dauerhaft festgehaltene Stand, 0 bei einem neuen Store.
+    pub(crate) fn resume(clock: Arc<dyn Clock>, high_water_ms: u64) -> Self {
+        let mono = clock.monotonic_nanos() / NANOS_PER_MS;
+        Self {
+            clock,
+            offset_ms: AtomicU64::new(high_water_ms.saturating_sub(mono)),
+        }
+    }
+
+    pub(crate) fn now_unix_ms(&self) -> u64 {
+        let mono = self.clock.monotonic_nanos() / NANOS_PER_MS;
+        let seen = (self.clock.now_unix_nanos() / NANOS_PER_MS).saturating_sub(mono);
+        let offset = self.offset_ms.fetch_max(seen, Ordering::AcqRel).max(seen);
+        mono.saturating_add(offset)
+    }
+}
 
 /// Konvertiert eine aus persistentem Store-Format gelesene Sequenznummer in [`CommitSeq`].
 #[inline]

@@ -87,8 +87,7 @@ pub const MFW5_FLAG_ENCRYPTED: u8 = 0x01;
 /// Flag für HKDF-abgeleiteten Domänenschlüssel (`Domain::Wal`, `B-304`, `D-229`).
 /// Nur zusammen mit [`MFW5_FLAG_ENCRYPTED`] gültig (`0x03`).
 pub const MFW5_FLAG_DERIVED_WAL_KEY: u8 = 0x02;
-/// Exakte Header-Größe in Bytes.
-pub const MFW5_HEADER_LEN: usize = 24;
+pub use crate::manifest::{WalCheckpoint, MFW5_HEADER_LEN};
 /// Frame-Sync-Marker (`SPEC §6.3`).
 pub const MFW5_FRAME_SYNC: u32 = 0xC7F5_A5C7;
 /// Im Modus `Synced` beginnt jeder Schreibvorgang auf einer Vielfachen davon (`INV-LOG-1`):
@@ -207,19 +206,6 @@ impl Default for OpenReport {
             orphan_deks_collected: 0,
         }
     }
-}
-
-/// Checkpoint-Anker vor dem Löschen versiegelter WAL-Segmente (`I-12`, `D-81`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WalCheckpoint {
-    /// Kleinste noch nötige WAL-Segment-ID beim Replay.
-    pub min_replay_seg_id: u32,
-    /// Start-Byte-Offset im ersten zu replienden Segment (`>= MFW5_HEADER_LEN` oder `0`).
-    pub min_replay_offset: u64,
-    /// AEAD-Anker-Tag (`[0u8; 16]` im Klartext) vor bzw. bis zu diesem Schnitt.
-    pub anchor_tag: [u8; 16],
-    /// Höchste persistierte Commit-Sequenz der versiegelten Segmente (`retired_hwm_seq`).
-    pub retired_hwm_seq: CommitSeq,
 }
 
 /// Leitet den WAL-Domänenschlüssel (`Domain::Wal`) aus dem Store-DEK ab (`B-304`, `D-229`).
