@@ -848,3 +848,157 @@ async fn test_jrn_ap5_roundtrip_tags_17_18_19_v1_and_v2() {
         Err(ErasureError::InvalidTarget(_))
     ));
 }
+
+/// Abgeschnittener Journal-Header (1..16 Bytes) muss fail-closed als korrupt gelten;
+/// leere Datei (0 Bytes) öffnet sauber zur späteren Initialisierung.
+#[cfg_attr(miri, ignore = "requires OS fsync")]
+#[tokio::test]
+async fn test_jrn_truncated_header_fail_closed_and_empty_ok() {
+    let dir = tempfile::tempdir().unwrap();
+    let io = crate::io_seam::StoreEnv::system().io;
+    let log_path = dir.path().join(JOURNAL_FILE_NAME);
+
+    // 0 Bytes -> sauber, nicht korrupt.
+    std::fs::write(&log_path, []).unwrap();
+    let empty = Journal::open(io.clone(), dir.path().to_path_buf(), 512, 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(!empty.corrupt);
+    assert!(!empty.torn_tail_truncated);
+    assert!(empty.records.is_empty());
+
+    // 1..16 Bytes -> fail-closed.
+    let valid_hdr = codec::encode_journal_header_v1();
+    for len in 1..JOURNAL_HEADER_LEN {
+        std::fs::write(&log_path, &valid_hdr[..len]).unwrap();
+        let res = Journal::open(io.clone(), dir.path().to_path_buf(), 512, 1024 * 1024)
+            .await
+            .unwrap();
+        assert!(res.corrupt, "Header mit Länge {len} muss korrupt sein");
+        assert!(res.journal.is_poisoned());
+    }
+}
+
+/// Verschlüsseltes Journal (`v2`): Schnitt an jedem Byte des letzten Frames heilt als
+/// Torn Tail (mit und ohne Nullpadding); ein Bitflip vor dem letzten Frame bleibt fail-closed.
+#[cfg_attr(miri, ignore = "requires OS fsync")]
+#[tokio::test]
+async fn test_jrn_v2_truncated_tail_heals_and_mid_bitflip_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let io = crate::io_seam::StoreEnv::system().io;
+    let km = Arc::new(KeyManager::try_new("v2-edge-pass", &[0x77u8; 32]).unwrap());
+    let id = sample_id(0xE2);
+    let soll = vec![
+        JournalRecord::GateIntent { id, ts: 100 },
+        JournalRecord::KeysDestroyed { id, key_epoch: 7 },
+        JournalRecord::CompletedV2 {
+            id,
+            ts: 200,
+            purged_seq: 99,
+        },
+    ];
+    let mut enden = Vec::new();
+    {
+        let mut j = Journal::open_with_key(
+            io.clone(),
+            dir.path().to_path_buf(),
+            512,
+            1024 * 1024,
+            Some(Arc::clone(&km)),
+        )
+        .await
+        .unwrap()
+        .journal;
+        for r in &soll {
+            j.append_batch(std::slice::from_ref(r)).await.unwrap();
+            enden.push(j.offset() as usize);
+        }
+    }
+
+    let log_path = dir.path().join(JOURNAL_FILE_NAME);
+    let original = std::fs::read(&log_path).unwrap();
+    let (start_last, end_last) = (enden[1], enden[2]);
+
+    // 1. Schnitt an jeder Byte-Grenze des letzten v2-Frames.
+    for schnitt in start_last..end_last {
+        let mit_nullen = {
+            let mut d = original.clone();
+            d[schnitt..].fill(0);
+            d
+        };
+        for data in [original[..schnitt].to_vec(), mit_nullen] {
+            std::fs::write(&log_path, &data).unwrap();
+            let res = Journal::open_with_key(
+                io.clone(),
+                dir.path().to_path_buf(),
+                512,
+                1024 * 1024,
+                Some(Arc::clone(&km)),
+            )
+            .await
+            .unwrap();
+            assert!(!res.corrupt, "v2-Schnitt bei {schnitt}");
+            let unveraendert = data.get(start_last..end_last) == original.get(start_last..end_last);
+            let erwartet = if unveraendert { &soll[..] } else { &soll[..2] };
+            assert_eq!(res.records, erwartet, "v2-Schnitt bei {schnitt}");
+        }
+    }
+
+    // 2. Bitflip im ersten Frame (vor dem letzten) -> fail-closed ohne Kürzung.
+    let mut mid_corrupt = original.clone();
+    mid_corrupt[JOURNAL_HEADER_LEN + 4] ^= 0x01; // erstes Nonce-Byte
+    std::fs::write(&log_path, &mid_corrupt).unwrap();
+    let res = Journal::open_with_key(io, dir.path().to_path_buf(), 512, 1024 * 1024, Some(km))
+        .await
+        .unwrap();
+    assert!(res.corrupt, "v2-Mid-Bitflip muss fail-closed sein");
+    assert!(res.journal.is_poisoned());
+    assert_eq!(std::fs::read(&log_path).unwrap(), mid_corrupt);
+}
+
+/// `decode_body` lehnt unbekannte Record-Tags und nachlaufende Bytes fail-closed ab;
+/// ein `len == 0`-Feld gefolgt von Nicht-Null-Bytes wird im Replay als Korruption erkannt.
+#[cfg_attr(miri, ignore = "requires OS fsync")]
+#[tokio::test]
+async fn test_jrn_codec_trailing_bytes_and_nonzero_after_zero_len() {
+    let rec = JournalRecord::CompletedV2 {
+        id: sample_id(0xC2),
+        ts: 1234,
+        purged_seq: 5678,
+    };
+    let mut body = rec.encode_body(1024).unwrap();
+    assert_eq!(JournalRecord::decode_body(&body).unwrap(), rec);
+
+    // Nachlaufendes Byte im Frame-Body.
+    body.push(0x00);
+    assert!(JournalRecord::decode_body(&body).is_err());
+
+    // Unbekannte Record-Tags.
+    for tag in [0u8, 20u8, 255u8] {
+        assert!(JournalRecord::decode_body(&[tag]).is_err());
+    }
+
+    // Nicht-Null-Byte im vorallokierten Nullbereich nach len == 0 -> fail-closed.
+    let dir = tempfile::tempdir().unwrap();
+    let io = crate::io_seam::StoreEnv::system().io;
+    let end_after_r1;
+    {
+        let mut j = Journal::open(io.clone(), dir.path().to_path_buf(), 512, 1024 * 1024)
+            .await
+            .unwrap()
+            .journal;
+        j.append_batch(std::slice::from_ref(&rec)).await.unwrap();
+        end_after_r1 = j.offset() as usize;
+    }
+    let log_path = dir.path().join(JOURNAL_FILE_NAME);
+    let mut data = std::fs::read(&log_path).unwrap();
+    assert!(end_after_r1 + 8 < data.len());
+    data[end_after_r1 + 5] = 0xAA;
+    std::fs::write(&log_path, &data).unwrap();
+
+    let res = Journal::open(io, dir.path().to_path_buf(), 512, 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(res.corrupt);
+    assert!(res.journal.is_poisoned());
+}

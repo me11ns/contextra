@@ -537,6 +537,40 @@ impl JournalRecord {
     pub(super) fn encode_body(&self, max_plan_bytes: u32) -> Result<Vec<u8>, ErasureError> {
         let mut body = Vec::with_capacity(96);
         match self {
+            Self::Requested { .. }
+            | Self::Planned { .. }
+            | Self::GateIntent { .. }
+            | Self::Gated { .. }
+            | Self::KeysDestroying { .. }
+            | Self::PurgeStart { .. } => self.encode_initiation_body(&mut body)?,
+            Self::LayerProgress { .. }
+            | Self::StoreProgress { .. }
+            | Self::CollapseKeys { .. }
+            | Self::TempFile { .. } => self.encode_progress_body(&mut body)?,
+            Self::Verified { .. }
+            | Self::Sealed { .. }
+            | Self::Completed { .. }
+            | Self::Failed { .. }
+            | Self::Quarantined { .. }
+            | Self::Summary { .. }
+            | Self::KeysDestroyed { .. }
+            | Self::KeyPlan { .. }
+            | Self::CompletedV2 { .. } => self.encode_finalization_body(&mut body)?,
+        }
+
+        let body_len = u32::try_from(body.len())
+            .map_err(|_| ErasureError::InvalidTarget("journal frame exceeds u32"))?;
+        if body_len > max_plan_bytes {
+            return Err(ErasureError::InvalidTarget(
+                "journal frame exceeds max_plan_bytes",
+            ));
+        }
+        Ok(body)
+    }
+
+    /// Kodiert Einleitungs- und Gate-Records (Tags 1–6).
+    fn encode_initiation_body(&self, body: &mut Vec<u8>) -> Result<(), ErasureError> {
+        match self {
             Self::Requested {
                 id,
                 target_hash,
@@ -569,7 +603,7 @@ impl JournalRecord {
                     .map_err(|_| ErasureError::InvalidTarget("expected_layers > 255"))?;
                 body.push(n_layers);
                 for layer in expected_layers {
-                    encode_layer(layer, &mut body)?;
+                    encode_layer(layer, body)?;
                 }
                 let blob_len = u32::try_from(plan_blob.len())
                     .map_err(|_| ErasureError::InvalidTarget("plan_blob exceeds u32"))?;
@@ -607,6 +641,18 @@ impl JournalRecord {
                 body.extend_from_slice(&id.0);
                 body.extend_from_slice(&ts.to_le_bytes());
             }
+            _ => {
+                return Err(ErasureError::InvalidTarget(
+                    "unexpected record in initiation group",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Kodiert Fortschritts- und Arbeitsrecords (Tags 7–10).
+    fn encode_progress_body(&self, body: &mut Vec<u8>) -> Result<(), ErasureError> {
+        match self {
             Self::LayerProgress {
                 id,
                 layer,
@@ -620,7 +666,7 @@ impl JournalRecord {
                 }
                 body.push(7);
                 body.extend_from_slice(&id.0);
-                encode_layer(layer, &mut body)?;
+                encode_layer(layer, body)?;
                 body.extend_from_slice(
                     &len_u16(cursor.len(), "journal cursor exceeds 65535 bytes")?.to_le_bytes(),
                 );
@@ -681,6 +727,18 @@ impl JournalRecord {
                 body.extend_from_slice(&plen.to_le_bytes());
                 body.extend_from_slice(pb);
             }
+            _ => {
+                return Err(ErasureError::InvalidTarget(
+                    "unexpected record in progress group",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Kodiert Abschluss-, Fehler- und Schlüsselplan-Records (Tags 11–19).
+    fn encode_finalization_body(&self, body: &mut Vec<u8>) -> Result<(), ErasureError> {
+        match self {
             Self::Verified {
                 id,
                 witness_root,
@@ -701,7 +759,7 @@ impl JournalRecord {
                 // Reserved legacy ledger_index slot (CTXERJ01 wire compatibility).
                 body.extend_from_slice(&(-1i64).to_le_bytes());
                 body.push(*guarantee);
-                encode_exceptions(exceptions, &mut body)?;
+                encode_exceptions(exceptions, body)?;
             }
             Self::Completed { id, ts } => {
                 body.push(13);
@@ -719,7 +777,7 @@ impl JournalRecord {
                 match layer {
                     Some(l) => {
                         body.push(1);
-                        encode_layer(l, &mut body)?;
+                        encode_layer(l, body)?;
                     }
                     None => body.push(0),
                 }
@@ -729,7 +787,7 @@ impl JournalRecord {
             Self::Quarantined { id, layer } => {
                 body.push(15);
                 body.extend_from_slice(&id.0);
-                encode_layer(layer, &mut body)?;
+                encode_layer(layer, body)?;
             }
             Self::Summary {
                 id_hmac,
@@ -774,16 +832,13 @@ impl JournalRecord {
                 body.extend_from_slice(&ts.to_le_bytes());
                 body.extend_from_slice(&purged_seq.to_le_bytes());
             }
+            _ => {
+                return Err(ErasureError::InvalidTarget(
+                    "unexpected record in finalization group",
+                ));
+            }
         }
-
-        let body_len = u32::try_from(body.len())
-            .map_err(|_| ErasureError::InvalidTarget("journal frame exceeds u32"))?;
-        if body_len > max_plan_bytes {
-            return Err(ErasureError::InvalidTarget(
-                "journal frame exceeds max_plan_bytes",
-            ));
-        }
-        Ok(body)
+        Ok(())
     }
 
     pub(crate) fn encode_frame(&self, max_plan_bytes: u32) -> Result<Vec<u8>, ErasureError> {
@@ -828,6 +883,23 @@ impl JournalRecord {
         let mut r = ByteReader::new(body);
         let rec_type = r.read_u8()?;
         let rec = match rec_type {
+            1..=6 => Self::decode_initiation_record(rec_type, &mut r)?,
+            7..=10 => Self::decode_progress_record(rec_type, &mut r)?,
+            11..=19 => Self::decode_finalization_record(rec_type, &mut r)?,
+            _ => return Err(ErasureError::Io("unknown journal record type".into())),
+        };
+        if !r.is_empty() {
+            return Err(ErasureError::Io("trailing bytes in journal frame".into()));
+        }
+        Ok(rec)
+    }
+
+    /// Dekodiert Einleitungs- und Gate-Records (Tags 1–6).
+    fn decode_initiation_record(
+        rec_type: u8,
+        r: &mut ByteReader<'_>,
+    ) -> Result<Self, ErasureError> {
+        match rec_type {
             1 => {
                 let id = ErasureId(r.read_arr32_or_16()?);
                 let target_hash = r.read_arr32()?;
@@ -837,7 +909,7 @@ impl JournalRecord {
                 let sla_secs = r.read_u64()?;
                 let allow_g2_unavailable = r.read_u8()? != 0;
                 let ts = r.read_u64()?;
-                Self::Requested {
+                Ok(Self::Requested {
                     id,
                     target_hash,
                     reason,
@@ -847,7 +919,7 @@ impl JournalRecord {
                         allow_g2_unavailable,
                     },
                     ts,
-                }
+                })
             }
             2 => {
                 let id = ErasureId(r.read_arr32_or_16()?);
@@ -855,40 +927,47 @@ impl JournalRecord {
                 let n_layers = r.read_u8()? as usize;
                 let mut expected_layers = Vec::with_capacity(n_layers);
                 for _ in 0..n_layers {
-                    expected_layers.push(decode_layer(&mut r)?);
+                    expected_layers.push(decode_layer(r)?);
                 }
                 let blob_len = r.read_u32()? as usize;
                 let plan_blob = r.read_bytes(blob_len)?.to_vec();
                 let unprovenanced = r.read_u64()?;
-                Self::Planned {
+                Ok(Self::Planned {
                     id,
                     plan_hash,
                     expected_layers,
                     plan_blob,
                     unprovenanced,
-                }
+                })
             }
-            3 => Self::GateIntent {
+            3 => Ok(Self::GateIntent {
                 id: ErasureId(r.read_arr32_or_16()?),
                 ts: r.read_u64()?,
-            },
-            4 => Self::Gated {
+            }),
+            4 => Ok(Self::Gated {
                 id: ErasureId(r.read_arr32_or_16()?),
                 gated_seq: r.read_u64()?,
                 epoch: r.read_u64()?,
                 ts: r.read_u64()?,
-            },
-            5 => Self::KeysDestroying {
+            }),
+            5 => Ok(Self::KeysDestroying {
                 id: ErasureId(r.read_arr32_or_16()?),
                 vault_generation: r.read_u64()?,
-            },
-            6 => Self::PurgeStart {
+            }),
+            6 => Ok(Self::PurgeStart {
                 id: ErasureId(r.read_arr32_or_16()?),
                 ts: r.read_u64()?,
-            },
+            }),
+            _ => Err(ErasureError::Io("unknown initiation record type".into())),
+        }
+    }
+
+    /// Dekodiert Fortschritts- und Arbeitsrecords (Tags 7–10).
+    fn decode_progress_record(rec_type: u8, r: &mut ByteReader<'_>) -> Result<Self, ErasureError> {
+        match rec_type {
             7 => {
                 let id = ErasureId(r.read_arr32_or_16()?);
-                let layer = decode_layer(&mut r)?;
+                let layer = decode_layer(r)?;
                 let clen = r.read_u16()? as usize;
                 if clen > 256 {
                     return Err(ErasureError::Io("cursor len > 256".into()));
@@ -897,14 +976,14 @@ impl JournalRecord {
                 let units_done = r.read_u64()?;
                 let bytes_freed = r.read_u64()?;
                 let attempt = r.read_u32()?;
-                Self::LayerProgress {
+                Ok(Self::LayerProgress {
                     id,
                     layer,
                     cursor,
                     units_done,
                     bytes_freed,
                     attempt,
-                }
+                })
             }
             8 => {
                 let id = ErasureId(r.read_arr32_or_16()?);
@@ -917,14 +996,14 @@ impl JournalRecord {
                 let units_done = r.read_u64()?;
                 let bytes_freed = r.read_u64()?;
                 let attempt = r.read_u32()?;
-                Self::StoreProgress {
+                Ok(Self::StoreProgress {
                     id,
                     phase,
                     cursor,
                     units_done,
                     bytes_freed,
                     attempt,
-                }
+                })
             }
             9 => {
                 let id = ErasureId(r.read_arr32_or_16()?);
@@ -939,7 +1018,7 @@ impl JournalRecord {
                     let keep_from = r.read_u64()?;
                     entries.push((key, keep_from));
                 }
-                Self::CollapseKeys { id, entries }
+                Ok(Self::CollapseKeys { id, entries })
             }
             10 => {
                 let id = ErasureId(r.read_arr32_or_16()?);
@@ -948,57 +1027,67 @@ impl JournalRecord {
                 let path = std::str::from_utf8(pbytes)
                     .map_err(|_| ErasureError::Io("invalid utf-8 in TempFile".into()))?
                     .to_string();
-                Self::TempFile { id, path }
+                Ok(Self::TempFile { id, path })
             }
-            11 => Self::Verified {
+            _ => Err(ErasureError::Io("unknown progress record type".into())),
+        }
+    }
+
+    /// Dekodiert Abschluss-, Fehler- und Schlüsselplan-Records (Tags 11–19).
+    fn decode_finalization_record(
+        rec_type: u8,
+        r: &mut ByteReader<'_>,
+    ) -> Result<Self, ErasureError> {
+        match rec_type {
+            11 => Ok(Self::Verified {
                 id: ErasureId(r.read_arr32_or_16()?),
                 witness_root: r.read_arr32()?,
                 attempt: r.read_u32()?,
-            },
+            }),
             12 => {
                 let id = ErasureId(r.read_arr32_or_16()?);
                 let _legacy_ledger_index = r.read_i64()?;
-                Self::Sealed {
+                Ok(Self::Sealed {
                     id,
                     guarantee: r.read_u8()?,
-                    exceptions: decode_exceptions(&mut r)?,
-                }
+                    exceptions: decode_exceptions(r)?,
+                })
             }
-            13 => Self::Completed {
+            13 => Ok(Self::Completed {
                 id: ErasureId(r.read_arr32_or_16()?),
                 ts: r.read_u64()?,
-            },
+            }),
             14 => {
                 let id = ErasureId(r.read_arr32_or_16()?);
                 let layer_present = r.read_u8()?;
                 let layer = if layer_present != 0 {
-                    Some(decode_layer(&mut r)?)
+                    Some(decode_layer(r)?)
                 } else {
                     None
                 };
                 let kind = decode_error_kind(r.read_u8()?)?;
                 let attempt = r.read_u32()?;
-                Self::Failed {
+                Ok(Self::Failed {
                     id,
                     layer,
                     kind,
                     attempt,
-                }
+                })
             }
-            15 => Self::Quarantined {
+            15 => Ok(Self::Quarantined {
                 id: ErasureId(r.read_arr32_or_16()?),
-                layer: decode_layer(&mut r)?,
-            },
-            16 => Self::Summary {
+                layer: decode_layer(r)?,
+            }),
+            16 => Ok(Self::Summary {
                 id_hmac: r.read_arr32()?,
                 plan_hmac: r.read_arr32()?,
                 guarantee: r.read_u8()?,
                 completed_at: r.read_u64()?,
-            },
-            17 => Self::KeysDestroyed {
+            }),
+            17 => Ok(Self::KeysDestroyed {
                 id: ErasureId(r.read_arr32_or_16()?),
                 key_epoch: r.read_u64()?,
-            },
+            }),
             18 => {
                 let id = ErasureId(r.read_arr32_or_16()?);
                 let n = usize::from(r.read_u16()?);
@@ -1016,19 +1105,15 @@ impl JournalRecord {
                     let id_hash = r.read_arr32_or_16()?;
                     targets.push(KeyRevocationTarget { kind, id_hash });
                 }
-                Self::KeyPlan { id, targets }
+                Ok(Self::KeyPlan { id, targets })
             }
-            19 => Self::CompletedV2 {
+            19 => Ok(Self::CompletedV2 {
                 id: ErasureId(r.read_arr32_or_16()?),
                 ts: r.read_u64()?,
                 purged_seq: r.read_u64()?,
-            },
-            _ => return Err(ErasureError::Io("unknown journal record type".into())),
-        };
-        if !r.is_empty() {
-            return Err(ErasureError::Io("trailing bytes in journal frame".into()));
+            }),
+            _ => Err(ErasureError::Io("unknown finalization record type".into())),
         }
-        Ok(rec)
     }
 }
 

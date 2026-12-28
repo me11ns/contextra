@@ -1133,16 +1133,79 @@ fn parse_footer(
     path: &Path,
     derived_km: Option<&KeyManager>,
 ) -> Result<ParsedFooter> {
+    let bloom_hash = strip_v5_extension(&mut trailer_data, file_size, path, derived_km)?;
+    let trailer_len = trailer_data.len();
+    if trailer_len < 12 {
+        return Err(ContextraError::Storage("Invalid trailer".into()));
+    }
+
+    let (is_mfsx, format_version) = detect_footer_format(&trailer_data)?;
+    let has_crc = is_mfsx;
+    let fields = if is_mfsx {
+        parse_mfsx_footer_fields(&trailer_data, format_version)?
+    } else {
+        MfsxFooterFields {
+            index_offset: parse_legacy_index_offset(&trailer_data, path)?,
+            ..MfsxFooterFields::default()
+        }
+    };
+    let has_bloom = fields.bloom_offset > 0;
+
+    // Länge des Footers in der Datei (Ende des Bloom- bzw. Index-Abschnitts).
+    let trailer_disk_len = footer_disk_len(is_mfsx, format_version);
+    let trailer_offset = file_size.saturating_sub(trailer_disk_len);
+
+    if fields.index_offset > trailer_offset
+        || (has_bloom
+            && (fields.bloom_offset < fields.index_offset || fields.bloom_offset > trailer_offset))
+    {
+        return Err(ContextraError::Storage(
+            "corrupted SSTable: invalid section offsets".into(),
+        ));
+    }
+
+    Ok(ParsedFooter {
+        is_mfsx,
+        format_version,
+        has_crc,
+        has_bloom,
+        bloom_hash,
+        bloom_offset: fields.bloom_offset,
+        index_offset: fields.index_offset,
+        trailer_offset,
+        min_tx_id: fields.min_tx_id,
+        max_tx_id: fields.max_tx_id,
+        min_seq: fields.min_seq,
+        max_seq: fields.max_seq,
+    })
+}
+
+#[derive(Default)]
+struct MfsxFooterFields {
+    min_tx_id: u64,
+    max_tx_id: u64,
+    min_seq: u64,
+    max_seq: u64,
+    bloom_offset: u64,
+    index_offset: u64,
+}
+
+/// Prüft und entfernt Zusatzfelder vor Version/Magic ab Format V5 und normiert auf ≤ 54 Bytes.
+fn strip_v5_extension(
+    trailer_data: &mut Vec<u8>,
+    file_size: u64,
+    path: &Path,
+    derived_km: Option<&KeyManager>,
+) -> Result<BloomHash> {
     // Ab V5 stehen vor Version und Magic weitere Felder. Sie werden geprüft und
     // herausgelöst, der Rest hat dann das 54-Byte-Layout, das V1–V4 teilen.
     let tail = trailer_data.len().saturating_sub(6);
-    let tail_version = if crate::util::le_u32_at(&trailer_data, tail + 2, "trailer magic")?
-        == SSTABLE_MAGIC_MFSX
-    {
-        crate::util::le_u16_at(&trailer_data, tail, "trailer version")?
-    } else {
-        0
-    };
+    let tail_version =
+        if crate::util::le_u32_at(trailer_data, tail + 2, "trailer magic")? == SSTABLE_MAGIC_MFSX {
+            crate::util::le_u16_at(trailer_data, tail, "trailer version")?
+        } else {
+            0
+        };
     if tail_version > SSTABLE_FORMAT_CURRENT {
         return Err(ContextraError::Storage(
             format!("Unsupported SSTable format version: {tail_version}").into(),
@@ -1164,7 +1227,7 @@ fn parse_footer(
             .ok_or_else(|| ContextraError::Storage("Invalid trailer".into()))?;
         if tail_version >= 7 {
             let stored: [u8; TRAILER_TAG_LEN] =
-                crate::util::array_at(&trailer_data, id_at + 1, "trailer tag")?;
+                crate::util::array_at(trailer_data, id_at + 1, "trailer tag")?;
             if trailer_tag(derived_km, fields, tail_version)? != stored {
                 return Err(match derived_km {
                     Some(_) => ContextraError::Crypto(
@@ -1182,15 +1245,12 @@ fn parse_footer(
     }
     let surplus = trailer_data.len().saturating_sub(54);
     trailer_data.drain(..surplus);
+    Ok(bloom_hash)
+}
 
+/// Erkennt `MFSX` (V1..V7 bei 54 B, V0 bei 52 B); sonst `(false, 0)` für Legacy.
+fn detect_footer_format(trailer_data: &[u8]) -> Result<(bool, u16)> {
     let trailer_len = trailer_data.len();
-    if trailer_len < 12 {
-        return Err(ContextraError::Storage("Invalid trailer".into()));
-    }
-
-    let mut format_version = 0u16;
-    let mut is_mfsx = false;
-
     if trailer_len >= 54 {
         if let Some(slice) = trailer_data.get(50..54) {
             let magic_v1 = u32::from_le_bytes(
@@ -1200,18 +1260,18 @@ fn parse_footer(
             );
             if magic_v1 == SSTABLE_MAGIC_MFSX {
                 if let Some(ver_slice) = trailer_data.get(48..50) {
-                    format_version = u16::from_le_bytes(
+                    let format_version = u16::from_le_bytes(
                         ver_slice
                             .try_into()
                             .map_err(|_| ContextraError::Storage("Invalid trailer".into()))?,
                     );
-                    is_mfsx = true;
+                    return Ok((true, format_version));
                 }
             }
         }
     }
 
-    if !is_mfsx && trailer_len >= 52 {
+    if trailer_len >= 52 {
         if let Some(slice) = trailer_data.get(48..52) {
             let magic_v0 = u32::from_le_bytes(
                 slice
@@ -1219,87 +1279,61 @@ fn parse_footer(
                     .map_err(|_| ContextraError::Storage("Invalid trailer".into()))?,
             );
             if magic_v0 == SSTABLE_MAGIC_MFSX {
-                is_mfsx = true;
-                format_version = 0;
+                return Ok((true, 0));
             }
         }
     }
 
-    let mut has_bloom = false;
-    let has_crc = is_mfsx;
-    let mut bloom_offset = 0;
-    let mut min_tx_id = 0;
-    let mut max_tx_id = 0;
-    let mut min_seq = 0;
-    let mut max_seq = 0;
+    Ok((false, 0))
+}
 
-    let index_offset = if is_mfsx {
-        let base = if format_version >= 1 { 0 } else { 2 };
-        min_tx_id = u64::from_le_bytes(
-            trailer_data
-                .get(base..base + 8)
-                .ok_or_else(|| ContextraError::ParseError("Invalid min_tx_id".into()))?
+/// Dekodiert die sechs `u64`-Felder eines normierten `MFSX`-Footers.
+fn parse_mfsx_footer_fields(trailer_data: &[u8], format_version: u16) -> Result<MfsxFooterFields> {
+    let base = if format_version >= 1 { 0 } else { 2 };
+    let read_u64 = |offset: usize, label: &str| -> Result<u64> {
+        let bytes = trailer_data
+            .get(offset..offset + 8)
+            .ok_or_else(|| ContextraError::ParseError(label.into()))?;
+        Ok(u64::from_le_bytes(
+            bytes
                 .try_into()
-                .map_err(|_| ContextraError::ParseError("Invalid min_tx_id".into()))?,
-        );
-        max_tx_id = u64::from_le_bytes(
-            trailer_data
-                .get(base + 8..base + 16)
-                .ok_or_else(|| ContextraError::ParseError("Invalid max_tx_id".into()))?
-                .try_into()
-                .map_err(|_| ContextraError::ParseError("Invalid max_tx_id".into()))?,
-        );
-        min_seq = u64::from_le_bytes(
-            trailer_data
-                .get(base + 16..base + 24)
-                .ok_or_else(|| ContextraError::ParseError("Invalid min_seq".into()))?
-                .try_into()
-                .map_err(|_| ContextraError::ParseError("Invalid min_seq".into()))?,
-        );
-        max_seq = u64::from_le_bytes(
-            trailer_data
-                .get(base + 24..base + 32)
-                .ok_or_else(|| ContextraError::ParseError("Invalid max_seq".into()))?
-                .try_into()
-                .map_err(|_| ContextraError::ParseError("Invalid max_seq".into()))?,
-        );
-        bloom_offset = u64::from_le_bytes(
-            trailer_data
-                .get(base + 32..base + 40)
-                .ok_or_else(|| ContextraError::ParseError("Invalid bloom_offset".into()))?
-                .try_into()
-                .map_err(|_| ContextraError::ParseError("Invalid bloom_offset".into()))?,
-        );
-        if bloom_offset > 0 {
-            has_bloom = true;
-        }
-        u64::from_le_bytes(
-            trailer_data
-                .get(base + 40..base + 48)
-                .ok_or_else(|| ContextraError::ParseError("Invalid index_offset".into()))?
-                .try_into()
-                .map_err(|_| ContextraError::ParseError("Invalid index_offset".into()))?,
-        )
-    } else if trailer_len >= 54 {
+                .map_err(|_| ContextraError::ParseError(label.into()))?,
+        ))
+    };
+    Ok(MfsxFooterFields {
+        min_tx_id: read_u64(base, "Invalid min_tx_id")?,
+        max_tx_id: read_u64(base + 8, "Invalid max_tx_id")?,
+        min_seq: read_u64(base + 16, "Invalid min_seq")?,
+        max_seq: read_u64(base + 24, "Invalid max_seq")?,
+        bloom_offset: read_u64(base + 32, "Invalid bloom_offset")?,
+        index_offset: read_u64(base + 40, "Invalid index_offset")?,
+    })
+}
+
+/// Prüft Magic-Zahl und liest den `index_offset` eines Legacy-Footers.
+fn parse_legacy_index_offset(trailer_data: &[u8], path: &Path) -> Result<u64> {
+    if trailer_data.len() >= 54 {
         let magic_legacy = u32::from_le_bytes(
-            crate::util::array_at::<4>(&trailer_data, 50, "legacy magic")
+            crate::util::array_at::<4>(trailer_data, 50, "legacy magic")
                 .map_err(|_| ContextraError::checksum_mismatch(path.to_string_lossy(), 0))?,
         );
         if magic_legacy == SSTABLE_MAGIC_LEGACY {
-            crate::util::le_u64_at(&trailer_data, 42, "legacy index offset")?
+            crate::util::le_u64_at(trailer_data, 42, "legacy index offset")
         } else {
-            return Err(ContextraError::Storage(
+            Err(ContextraError::Storage(
                 "Invalid SSTable magic number".into(),
-            ));
+            ))
         }
     } else {
-        return Err(ContextraError::Storage(
+        Err(ContextraError::Storage(
             "Invalid SSTable trailer length".into(),
-        ));
-    };
+        ))
+    }
+}
 
-    // Länge des Footers in der Datei (Ende des Bloom- bzw. Index-Abschnitts).
-    let trailer_disk_len = if !is_mfsx {
+/// Länge des Footers auf der Platte für das erkannte Format.
+const fn footer_disk_len(is_mfsx: bool, format_version: u16) -> u64 {
+    if !is_mfsx {
         12
     } else if format_version >= 7 {
         TRAILER_LEN_V7
@@ -1309,31 +1343,7 @@ fn parse_footer(
         TRAILER_LEN_V4
     } else {
         52
-    };
-    let trailer_offset = file_size.saturating_sub(trailer_disk_len);
-
-    if index_offset > trailer_offset
-        || (has_bloom && (bloom_offset < index_offset || bloom_offset > trailer_offset))
-    {
-        return Err(ContextraError::Storage(
-            "corrupted SSTable: invalid section offsets".into(),
-        ));
     }
-
-    Ok(ParsedFooter {
-        is_mfsx,
-        format_version,
-        has_crc,
-        has_bloom,
-        bloom_hash,
-        bloom_offset,
-        index_offset,
-        trailer_offset,
-        min_tx_id,
-        max_tx_id,
-        min_seq,
-        max_seq,
-    })
 }
 
 /// Lädt, prüft und entschlüsselt den dateiweiten Bloom-Filter (falls vorhanden).
@@ -1670,6 +1680,134 @@ mod b546_tests {
         assert!(matches!(
             eof_res,
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof
+        ));
+    }
+}
+
+#[cfg(test)]
+mod parse_footer_tests {
+    use super::{
+        parse_footer, SSTABLE_FORMAT_CURRENT, SSTABLE_MAGIC_MFSX, TRAILER_LEN_V4, TRAILER_LEN_V7,
+        TRAILER_TAG_LEN,
+    };
+    use crate::sstable::bloom::BloomHash;
+    use crate::sstable::builder::trailer_tag;
+    use contextra_types::ContextraError;
+    use std::path::Path;
+
+    fn build_v4_footer(
+        min_tx: u64,
+        max_tx: u64,
+        min_seq: u64,
+        max_seq: u64,
+        bloom_offset: u64,
+        index_offset: u64,
+    ) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(TRAILER_LEN_V4 as usize);
+        buf.extend_from_slice(&min_tx.to_le_bytes());
+        buf.extend_from_slice(&max_tx.to_le_bytes());
+        buf.extend_from_slice(&min_seq.to_le_bytes());
+        buf.extend_from_slice(&max_seq.to_le_bytes());
+        buf.extend_from_slice(&bloom_offset.to_le_bytes());
+        buf.extend_from_slice(&index_offset.to_le_bytes());
+        buf.extend_from_slice(&4u16.to_le_bytes());
+        buf.extend_from_slice(&SSTABLE_MAGIC_MFSX.to_le_bytes());
+        buf
+    }
+
+    #[test]
+    fn rejects_short_trailer() {
+        let path = Path::new("short.sst");
+        assert!(parse_footer(vec![0u8; 5], 5, path, None).is_err());
+        assert!(parse_footer(vec![0u8; 11], 11, path, None).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_magic_and_future_version() {
+        let path = Path::new("bad.sst");
+        let mut bad_magic = build_v4_footer(1, 2, 3, 4, 0, 100);
+        if let Some(slot) = bad_magic.get_mut(50..54) {
+            slot.copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+        }
+        assert!(matches!(
+            parse_footer(bad_magic, 200, path, None),
+            Err(ContextraError::Storage(_))
+        ));
+
+        let mut future_ver = build_v4_footer(1, 2, 3, 4, 0, 100);
+        if let Some(slot) = future_ver.get_mut(48..50) {
+            slot.copy_from_slice(&(SSTABLE_FORMAT_CURRENT + 1).to_le_bytes());
+        }
+        assert!(matches!(
+            parse_footer(future_ver, 200, path, None),
+            Err(ContextraError::Storage(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_inconsistent_section_offsets() {
+        let path = Path::new("offsets.sst");
+        let file_size = 200u64;
+        let trailer_offset = file_size - TRAILER_LEN_V4;
+
+        // index_offset hinter dem Footer-Beginn
+        let idx_past_end = build_v4_footer(1, 2, 3, 4, 0, trailer_offset + 1);
+        assert!(parse_footer(idx_past_end, file_size, path, None).is_err());
+
+        // bloom_offset vor index_offset
+        let bloom_before_idx = build_v4_footer(1, 2, 3, 4, 40, 80);
+        assert!(parse_footer(bloom_before_idx, file_size, path, None).is_err());
+
+        // bloom_offset hinter dem Footer-Beginn
+        let bloom_past_end = build_v4_footer(1, 2, 3, 4, trailer_offset + 1, 80);
+        assert!(parse_footer(bloom_past_end, file_size, path, None).is_err());
+    }
+
+    #[test]
+    fn accepts_valid_v4_and_rejects_corrupted_v7_tag() {
+        let path = Path::new("ok.sst");
+        let file_size = 500u64;
+        let v4 = build_v4_footer(10, 20, 30, 40, 200, 120);
+        let parsed = parse_footer(v4, file_size, path, None);
+        assert!(
+            parsed.is_ok(),
+            "gültiger V4-Footer abgelehnt: {:?}",
+            parsed.as_ref().err()
+        );
+        if let Ok(f) = parsed {
+            assert!(f.is_mfsx);
+            assert_eq!(f.format_version, 4);
+            assert!(f.has_crc);
+            assert!(f.has_bloom);
+            assert_eq!(f.min_tx_id, 10);
+            assert_eq!(f.max_tx_id, 20);
+            assert_eq!(f.min_seq, 30);
+            assert_eq!(f.max_seq, 40);
+            assert_eq!(f.index_offset, 120);
+            assert_eq!(f.bloom_offset, 200);
+            assert_eq!(f.trailer_offset, file_size - TRAILER_LEN_V4);
+        }
+
+        // V7-Footer mit verfälschtem Prüf-Tag
+        let mut fields = Vec::with_capacity(49);
+        for v in [1u64, 2, 3, 4, 150, 100] {
+            fields.extend_from_slice(&v.to_le_bytes());
+        }
+        fields.push(BloomHash::Blake3Legacy.id());
+        let tag_res = trailer_tag(None, &fields, 7);
+        assert!(tag_res.is_ok());
+        let mut tag = tag_res.unwrap_or([0u8; TRAILER_TAG_LEN]);
+        if let Some(first) = tag.first_mut() {
+            *first ^= 0xFF;
+        }
+        let mut v7 = Vec::with_capacity(TRAILER_LEN_V7 as usize);
+        v7.extend_from_slice(&fields);
+        v7.extend_from_slice(&tag);
+        v7.extend_from_slice(&7u16.to_le_bytes());
+        v7.extend_from_slice(&SSTABLE_MAGIC_MFSX.to_le_bytes());
+        assert!(matches!(
+            parse_footer(v7, file_size, path, None),
+            Err(ContextraError::ChecksumMismatch { .. })
         ));
     }
 }

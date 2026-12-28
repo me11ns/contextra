@@ -44,6 +44,9 @@ use std::sync::Arc;
 /// existieren vorher nicht (geprüft in Phase A).
 const STAGE_SEQ: u64 = 0;
 
+/// Zuordnung von alten `(Generation, Slot)`-Paaren auf dicht nummerierte neue Slots.
+type SlotMoves = BTreeMap<(GenerationId, ChunkSlot), ChunkSlot>;
+
 /// Pfade gestageter SSTs, über deren Cutover noch nicht entschieden ist.
 pub(crate) type StagedSsts = parking_lot::Mutex<BTreeSet<PathBuf>>;
 
@@ -131,67 +134,44 @@ impl LsmStorage {
         ensure_not_erasing(self.erasure.gate_ref(), tenant, col)?;
 
         let strict_sealed = self.is_sealed_since_genesis();
-        enum StageManifest {
-            Plain(DocumentManifest),
-            Sealed(SealedDocumentManifest),
-        }
-        impl StageManifest {
-            fn decode(bytes: &[u8], strict_sealed: bool) -> Result<Self> {
-                if bytes.first() == Some(&SEALED_MANIFEST_VERSION) {
-                    Ok(Self::Sealed(SealedDocumentManifest::decode(bytes)?))
-                } else if strict_sealed {
-                    Err(contextra_crypto::CryptoError::IntegrityViolation.into())
-                } else {
-                    Ok(Self::Plain(DocumentManifest::decode(bytes)?))
-                }
-            }
-            fn gen(&self) -> GenerationId {
-                match self {
-                    Self::Plain(m) => m.gen,
-                    Self::Sealed(m) => m.gen,
-                }
-            }
-            fn chunk_slots(&self) -> &[ChunkSlot] {
-                match self {
-                    Self::Plain(m) => &m.chunk_slots,
-                    Self::Sealed(m) => &m.chunk_slots,
-                }
-            }
-            fn rewrite(
-                self,
-                new_gen: GenerationId,
-                new_version: u64,
-                moves: &BTreeMap<(GenerationId, ChunkSlot), ChunkSlot>,
-            ) -> Result<Vec<u8>> {
-                match self {
-                    Self::Plain(mut manifest) => {
-                        let old_gen = manifest.gen;
-                        manifest.chunk_slots = manifest
-                            .chunk_slots
-                            .iter()
-                            .map(|s| moves.get(&(old_gen, *s)).copied().unwrap_or(*s))
-                            .collect();
-                        manifest.gen = new_gen;
-                        manifest.version = new_version;
-                        manifest.encode()
-                    }
-                    Self::Sealed(mut manifest) => {
-                        let old_gen = manifest.gen;
-                        manifest.chunk_slots = manifest
-                            .chunk_slots
-                            .iter()
-                            .map(|s| moves.get(&(old_gen, *s)).copied().unwrap_or(*s))
-                            .collect();
-                        manifest.gen = new_gen;
-                        manifest.version = new_version;
-                        // `sealed_source` bleibt bytegleich erhalten (`D-229`).
-                        manifest.encode()
-                    }
-                }
-            }
-        }
+        let docs = self
+            .load_stage_docs(tenant, col, new_gen, snapshot_seq, info.docs, strict_sealed)
+            .await?;
+        let (moves, records) = plan_slot_moves(&docs)?;
+        let sst = self
+            .build_stage_sst(
+                deps,
+                tenant,
+                col,
+                new_gen,
+                snapshot_seq,
+                strict_sealed,
+                &moves,
+            )
+            .await?;
+        let manifests = rewrite_stage_manifests(docs, new_gen, &moves)?;
 
-        let expected: BTreeMap<DocKey, u64> = info.docs.into_iter().collect();
+        Ok(StagePlan {
+            new_gen,
+            records,
+            manifests,
+            sst,
+            expected_mutation: info.last_mutation,
+        })
+    }
+
+    /// Liest die Manifeste am Snapshot, gleicht sie gegen `expected` ab und prüft, dass
+    /// `new_gen` frei von Resten einer abgewiesenen Stage ist.
+    async fn load_stage_docs(
+        &self,
+        tenant: TenantId,
+        col: CatalogColId,
+        new_gen: GenerationId,
+        snapshot_seq: u64,
+        expected_docs: Vec<(DocKey, u64)>,
+        strict_sealed: bool,
+    ) -> Result<Vec<(DocKey, u64, StageManifest)>> {
+        let expected: BTreeMap<DocKey, u64> = expected_docs.into_iter().collect();
         let mut docs = Vec::with_capacity(expected.len());
         for (key, value) in self
             .scan_prefix_at(&manifest_prefix(tenant, col), snapshot_seq)
@@ -228,95 +208,175 @@ impl LsmStorage {
                 .into(),
             ));
         }
+        Ok(docs)
+    }
 
-        // Dicht und in alter Reihenfolge nummerieren; geteilte Slots wandern einmal.
-        let mut moves: BTreeMap<(GenerationId, ChunkSlot), ChunkSlot> = docs
-            .iter()
-            .flat_map(|(_, _, m)| {
-                let gen = m.gen();
-                m.chunk_slots()
-                    .iter()
-                    .map(move |s| ((gen, *s), ChunkSlot(0)))
-            })
-            .collect();
-        let records = u32::try_from(moves.len())
-            .map_err(|_| ContextraError::limit_exceeded(u32::MAX as usize, "ChunkSlot"))?;
-        for (new_slot, target) in (0u32..).zip(moves.values_mut()) {
-            *target = ChunkSlot(new_slot);
+    /// Schreibt erst alle `:r:`- und dann alle `:v:`-Schlüssel der Stage-Generation in eine
+    /// neue, noch nicht abgeschlossene SSTable (`STAGE_SEQ`).
+    #[allow(clippy::too_many_arguments)]
+    async fn build_stage_sst(
+        &self,
+        deps: &StoreDeps,
+        tenant: TenantId,
+        col: CatalogColId,
+        new_gen: GenerationId,
+        snapshot_seq: u64,
+        strict_sealed: bool,
+        moves: &SlotMoves,
+    ) -> Result<Option<(PathBuf, SstableBuilder)>> {
+        if moves.is_empty() {
+            return Ok(None);
         }
-
-        let sst = if moves.is_empty() {
-            None
-        } else {
-            let path = deps.manifest.allocate_sst().await?;
-            let mut builder = SstableBuilder::create_with_vfs(
-                &path,
-                deps.key_manager.clone(),
-                Arc::clone(deps.io.vfs()),
-            )
-            .await?
-            .with_max_seq_override(STAGE_SEQ);
-            for (&(gen, old), &new) in &moves {
-                let value = self
-                    .get_at_seq(&record_key(tenant, col, gen, old), snapshot_seq)
-                    .await?
-                    .ok_or_else(|| {
-                        ContextraError::Internal(
-                            format!(
-                                "manifest of t:{}:c:{} references missing record g:{gen} slot {}",
-                                tenant.as_u64(),
-                                col.as_u32(),
-                                old.0
-                            )
-                            .into(),
+        let path = deps.manifest.allocate_sst().await?;
+        let mut builder = SstableBuilder::create_with_vfs(
+            &path,
+            deps.key_manager.clone(),
+            Arc::clone(deps.io.vfs()),
+        )
+        .await?
+        .with_max_seq_override(STAGE_SEQ);
+        for (&(gen, old), &new) in moves {
+            let value = self
+                .get_at_seq(&record_key(tenant, col, gen, old), snapshot_seq)
+                .await?
+                .ok_or_else(|| {
+                    ContextraError::Internal(
+                        format!(
+                            "manifest of t:{}:c:{} references missing record g:{gen} slot {}",
+                            tenant.as_u64(),
+                            col.as_u32(),
+                            old.0
                         )
-                    })?;
+                        .into(),
+                    )
+                })?;
+            if strict_sealed && value.first() != Some(&crate::record::SEALED_VALUE_VERSION) {
+                return Err(contextra_crypto::CryptoError::IntegrityViolation.into());
+            }
+            builder
+                .add(
+                    &record_key(tenant, col, new_gen, new),
+                    &value,
+                    STAGE_SEQ,
+                    STAGE_SEQ,
+                )
+                .await?;
+        }
+        // Eigener Durchgang: Alle `:v:`-Schlüssel sortieren hinter allen `:r:`-Schlüsseln.
+        for (&(gen, old), &new) in moves {
+            let key = vector_key(tenant, col, gen, old);
+            // Ein Datensatz ohne Vektor ist zulässig.
+            if let Some(value) = self.get_at_seq(&key, snapshot_seq).await? {
                 if strict_sealed && value.first() != Some(&crate::record::SEALED_VALUE_VERSION) {
                     return Err(contextra_crypto::CryptoError::IntegrityViolation.into());
                 }
-                builder
-                    .add(
-                        &record_key(tenant, col, new_gen, new),
-                        &value,
-                        STAGE_SEQ,
-                        STAGE_SEQ,
-                    )
-                    .await?;
+                let key = vector_key(tenant, col, new_gen, new);
+                builder.add(&key, &value, STAGE_SEQ, STAGE_SEQ).await?;
             }
-            // Eigener Durchgang: Alle `:v:`-Schlüssel sortieren hinter allen `:r:`-Schlüsseln.
-            for (&(gen, old), &new) in &moves {
-                let key = vector_key(tenant, col, gen, old);
-                // Ein Datensatz ohne Vektor ist zulässig.
-                if let Some(value) = self.get_at_seq(&key, snapshot_seq).await? {
-                    if strict_sealed && value.first() != Some(&crate::record::SEALED_VALUE_VERSION)
-                    {
-                        return Err(contextra_crypto::CryptoError::IntegrityViolation.into());
-                    }
-                    let key = vector_key(tenant, col, new_gen, new);
-                    builder.add(&key, &value, STAGE_SEQ, STAGE_SEQ).await?;
-                }
-            }
-            Some((path, builder))
-        };
-
-        let manifests = docs
-            .into_iter()
-            .map(|(doc_key, version, manifest)| {
-                // Das Umschreiben zählt als Änderung: Wer Slot-Nummern der alten Generation
-                // gelesen hat, verliert die FCW-Bedingung (`EX-05`, `EX-25`).
-                let encoded = manifest.rewrite(new_gen, version.saturating_add(1), &moves)?;
-                Ok((doc_key, Some(version), Bytes::from(encoded)))
-            })
-            .collect::<Result<Vec<_>>>()?;
-
-        Ok(StagePlan {
-            new_gen,
-            records,
-            manifests,
-            sst,
-            expected_mutation: info.last_mutation,
-        })
+        }
+        Ok(Some((path, builder)))
     }
+}
+
+/// Dokument-Manifest während Phase A (unversiegelt oder versiegelt).
+enum StageManifest {
+    Plain(DocumentManifest),
+    Sealed(SealedDocumentManifest),
+}
+
+impl StageManifest {
+    fn decode(bytes: &[u8], strict_sealed: bool) -> Result<Self> {
+        if bytes.first() == Some(&SEALED_MANIFEST_VERSION) {
+            Ok(Self::Sealed(SealedDocumentManifest::decode(bytes)?))
+        } else if strict_sealed {
+            Err(contextra_crypto::CryptoError::IntegrityViolation.into())
+        } else {
+            Ok(Self::Plain(DocumentManifest::decode(bytes)?))
+        }
+    }
+
+    fn gen(&self) -> GenerationId {
+        match self {
+            Self::Plain(m) => m.gen,
+            Self::Sealed(m) => m.gen,
+        }
+    }
+
+    fn chunk_slots(&self) -> &[ChunkSlot] {
+        match self {
+            Self::Plain(m) => &m.chunk_slots,
+            Self::Sealed(m) => &m.chunk_slots,
+        }
+    }
+
+    fn rewrite(
+        self,
+        new_gen: GenerationId,
+        new_version: u64,
+        moves: &SlotMoves,
+    ) -> Result<Vec<u8>> {
+        match self {
+            Self::Plain(mut manifest) => {
+                let old_gen = manifest.gen;
+                manifest.chunk_slots = manifest
+                    .chunk_slots
+                    .iter()
+                    .map(|s| moves.get(&(old_gen, *s)).copied().unwrap_or(*s))
+                    .collect();
+                manifest.gen = new_gen;
+                manifest.version = new_version;
+                manifest.encode()
+            }
+            Self::Sealed(mut manifest) => {
+                let old_gen = manifest.gen;
+                manifest.chunk_slots = manifest
+                    .chunk_slots
+                    .iter()
+                    .map(|s| moves.get(&(old_gen, *s)).copied().unwrap_or(*s))
+                    .collect();
+                manifest.gen = new_gen;
+                manifest.version = new_version;
+                // `sealed_source` bleibt bytegleich erhalten (`D-229`).
+                manifest.encode()
+            }
+        }
+    }
+}
+
+/// Nummeriert alle referenzierten Slots dicht und in alter Reihenfolge um; geteilte Slots
+/// wandern genau einmal.
+fn plan_slot_moves(docs: &[(DocKey, u64, StageManifest)]) -> Result<(SlotMoves, u32)> {
+    let mut moves: SlotMoves = docs
+        .iter()
+        .flat_map(|(_, _, m)| {
+            let gen = m.gen();
+            m.chunk_slots()
+                .iter()
+                .map(move |s| ((gen, *s), ChunkSlot(0)))
+        })
+        .collect();
+    let records = u32::try_from(moves.len())
+        .map_err(|_| ContextraError::limit_exceeded(u32::MAX as usize, "ChunkSlot"))?;
+    for (new_slot, target) in (0u32..).zip(moves.values_mut()) {
+        *target = ChunkSlot(new_slot);
+    }
+    Ok((moves, records))
+}
+
+/// Schreibt alle Manifeste auf die neue Generation und eine erhöhte Version um.
+fn rewrite_stage_manifests(
+    docs: Vec<(DocKey, u64, StageManifest)>,
+    new_gen: GenerationId,
+    moves: &SlotMoves,
+) -> Result<Vec<(DocKey, Option<u64>, Bytes)>> {
+    docs.into_iter()
+        .map(|(doc_key, version, manifest)| {
+            // Das Umschreiben zählt als Änderung: Wer Slot-Nummern der alten Generation
+            // gelesen hat, verliert die FCW-Bedingung (`EX-05`, `EX-25`).
+            let encoded = manifest.rewrite(new_gen, version.saturating_add(1), moves)?;
+            Ok((doc_key, Some(version), Bytes::from(encoded)))
+        })
+        .collect()
 }
 
 /// Frühester sinnvoller neuer Versuch, solange ein Löschauftrag die Collection berührt.
