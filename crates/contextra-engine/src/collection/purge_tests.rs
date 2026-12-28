@@ -696,6 +696,29 @@ async fn offene_alte_fassung_einer_ableitung_verhindert_purged_der_quelle() {
     assert!(col.storage.erasure_kernel().open_jobs().is_empty());
 }
 
+/// `B-749d`: Ein Auftrag, der nur alte Fassungen lebender Dokumente hält, nennt keinen
+/// Manifestschlüssel. Solange er offen ist, darf `purge_retired` nicht `Purged` melden.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn offener_auftrag_ohne_manifestschluessel_verhindert_purged() {
+    use contextra_ports::StorageEngine;
+
+    let (_dir, _engine, col, name) = open().await;
+    col.insert(write(&name, "a", 1)).await.unwrap();
+    col.upsert(write(&name, "a", 2)).await.unwrap();
+    col.storage.flush().await.unwrap();
+
+    col.erasure.stalled.lock().0 = true;
+    let first = col.purge_retired().await;
+    assert!(first.is_err(), "{first:?}");
+    // Die Sperre versteckt die alte Fassung vor der Suche.
+    let second = col.purge_retired().await;
+    assert!(second.is_err(), "Purged trotz offenem Auftrag: {second:?}");
+
+    col.erasure.stalled.lock().1 = None;
+    assert_eq!(col.purge_retired().await.unwrap().stage, EraseStage::Purged);
+    assert!(col.storage.erasure_kernel().open_jobs().is_empty());
+}
+
 /// `B-733`: Die Vorschau schreibt nichts und nennt dieselben Ableitungen wie `Reject`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn vorschau_schreibt_nichts() {
