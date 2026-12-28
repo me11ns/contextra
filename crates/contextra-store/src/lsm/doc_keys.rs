@@ -675,13 +675,13 @@ fn observe_live_entry(
     true
 }
 
-/// Prüft, ob eines der Quarantäne-/Staging-/Orphan-Verzeichnisse Dateien enthält, die einen
-/// noch benötigten DEK verbergen könnten (in `orphan/` bleibt `.open_gen` erlaubt).
+/// Prüft synchron, ob eines der Quarantäne-/Staging-/Orphan-Verzeichnisse Dateien enthält, die
+/// einen noch benötigten DEK verbergen könnten (in `orphan/` bleibt `.open_gen` erlaubt).
 /// Jeder unerwartete Lesefehler gilt konservativ als unsicher (`true`).
-async fn has_fail_safe_dir_files(io: &crate::io_seam::StoreIo, data_dir: &Path) -> bool {
+fn has_fail_safe_dir_files_sync(io: &crate::io_seam::StoreIo, data_dir: &Path) -> bool {
     for sub in ORPHAN_FAIL_SAFE_DIRS {
         let dir = data_dir.join(sub);
-        match io.read_dir(&dir).await {
+        match io.read_dir_sync(&dir) {
             Ok(entries) => {
                 let has_files = entries.iter().any(|path| {
                     if sub == "orphan" {
@@ -732,7 +732,7 @@ fn snapshot_document_deks(registry: &KeyRegistry) -> DocumentDekSnapshot {
 
 /// Fail-Safe-Vorprüfung vor dem Orphan-Scan: bei jedem Hinweis auf Degradierung, Verlust,
 /// Quarantäne-Dateien oder offene Präfix-Löschregeln darf kein einziger DEK widerrufen werden.
-async fn is_orphan_scan_safe(
+fn is_orphan_scan_safe_sync(
     ctx: &OrphanDekScan<'_>,
     has_pending_rotation: bool,
     open_jobs: &[JobView],
@@ -748,7 +748,7 @@ async fn is_orphan_scan_safe(
     {
         return false;
     }
-    if has_fail_safe_dir_files(ctx.io, ctx.data_dir).await {
+    if has_fail_safe_dir_files_sync(ctx.io, ctx.data_dir) {
         return false;
     }
     !open_jobs.iter().any(|job| {
@@ -760,10 +760,10 @@ async fn is_orphan_scan_safe(
     })
 }
 
-/// Durchläuft alle SSTables und die Replay-MemTable (inklusive historischer Versionen) und
-/// trägt jeden referenzierten Dokument-DEK in `live` ein. Liefert `false` bei Lese- oder
+/// Durchläuft synchron alle SSTables und die Replay-MemTable (inklusive historischer Versionen)
+/// und trägt jeden referenzierten Dokument-DEK in `live` ein. Liefert `false` bei Lese- oder
 /// Decode-Fehler (Fail-Safe).
-async fn scan_live_storage(
+fn scan_live_storage_sync(
     sstables: &[Arc<crate::sstable::SstableReader>],
     replay_memtable: &crate::memtable::MemTable,
     store_id: &[u8; 16],
@@ -771,11 +771,11 @@ async fn scan_live_storage(
     live: &mut BTreeSet<[u8; 16]>,
 ) -> bool {
     for sst in sstables {
-        let Ok(mut stream) = sst.stream().await else {
+        let Ok(mut stream) = sst.stream_sync() else {
             return false;
         };
         loop {
-            match stream.next().await {
+            match stream.next_sync() {
                 Ok(Some((key, value, seq, _tx))) => {
                     if !observe_live_entry(&key, &value, seq, store_id, dek_to_id, live) {
                         return false;
@@ -810,11 +810,13 @@ async fn scan_live_storage(
 
 /// Sammelt alle lebendigen Dokument-DEK-Kennungen aus Katalog, Legal Holds, Erasure-Jobs,
 /// SSTables und Replay-MemTable. Liefert `None`, sobald eine Quelle fail-safe abbricht.
-async fn collect_live_dek_ids(
+fn collect_live_dek_ids_sync(
     ctx: &OrphanDekScan<'_>,
     store_id: &[u8; 16],
     dek_to_id: &BTreeMap<NonZeroU32, [u8; 16]>,
     open_jobs: &[JobView],
+    held: Vec<[u8; 16]>,
+    completed_scopes: &[Arc<contextra_ports::erasure::ResolvedScope>],
 ) -> Option<BTreeSet<[u8; 16]>> {
     let mut live: BTreeSet<[u8; 16]> = BTreeSet::new();
 
@@ -824,15 +826,13 @@ async fn collect_live_dek_ids(
     }
 
     // Aktive Legal Holds (`AP4`): gehaltene Dokument-DEKs niemals als verwaist abräumen.
-    let held = ctx.erasure.held_doc_dek_hashes().await?;
     live.extend(held);
 
     // Offene und abgeschlossene Erasure-Jobs (`Exact`-Regeln).
-    let completed_plans = ctx.erasure.completed_plans().await;
     for scope in open_jobs
         .iter()
         .map(|job| &job.scope)
-        .chain(completed_plans.iter().map(|plan| &plan.scope))
+        .chain(completed_scopes.iter())
     {
         for (pattern, _) in scope.keys.rules() {
             if let KeyPattern::Exact(raw) = pattern {
@@ -847,49 +847,108 @@ async fn collect_live_dek_ids(
     }
 
     // SSTables und Replay-MemTable.
-    if !scan_live_storage(
+    if !scan_live_storage_sync(
         ctx.sstables,
         ctx.replay_memtable,
         store_id,
         dek_to_id,
         &mut live,
-    )
-    .await
-    {
+    ) {
         return None;
     }
 
     Some(live)
 }
 
-/// Widerruft die verwaisten Dokument-DEKs unter dem Rotations-Lock und verankert den neuen
-/// Schlüsselzustand erst danach im `MANIFEST`.
-async fn revoke_and_anchor_orphans(
-    registry: &KeyRegistry,
+/// Widerruft die verwaisten Dokument-DEKs synchron und verankert den neuen Schlüsselzustand erst
+/// danach im `MANIFEST`.
+///
+/// Der Aufrufer muss `KeyRegistry::rotation_lock` (Rang 28) halten oder (wie im Boot-Replay vor
+/// Rückgabe des Handles) Exklusivzugriff garantieren. `KeyRegistry::store` (Rang 81) wird vor
+/// `anchor_pending_locked_sync` (`Manifest::store`, Rang 32) freigegeben.
+fn revoke_and_anchor_orphans_locked_sync(
+    store: &parking_lot::Mutex<SubjectKeyStore>,
     manifest: &crate::manifest::Manifest,
-    orphans: Vec<[u8; 16]>,
+    orphans: &[[u8; 16]],
 ) -> Result<u64> {
     let collected = u64::try_from(orphans.len()).unwrap_or(u64::MAX);
     let revoked = {
-        let _rotation = registry.lock_rotation().await;
-        let store = registry.store();
-        blocking(move || {
-            let mut guard = store.lock();
-            if guard.pending_rotation().is_some() {
-                return Ok(false);
-            }
-            match guard.revoke_many_if_present(KeyKind::Document, &orphans)? {
-                Some(_pending) => Ok(true),
-                None => Ok(false),
-            }
-        })
-        .await?
+        let mut guard = store.lock();
+        if guard.pending_rotation().is_some() {
+            return Ok(0);
+        }
+        guard
+            .revoke_many_if_present(KeyKind::Document, orphans)?
+            .is_some()
     };
     if !revoked {
         return Ok(0);
     }
-    anchor_pending(registry, manifest).await?;
+    crate::key_registry::anchor_pending_locked_sync(store, manifest)?;
     Ok(collected)
+}
+
+/// Synchroner Kern von [`collect_orphan_deks`] für das Öffnen nach vollständigem WAL-Replay
+/// (`D-229` §3).
+///
+/// Der Aufrufer muss Exklusivzugriff auf `registry`, `erasure` und `manifest` garantieren (im
+/// Boot-Replay vor Rückgabe des Handles). Bei jedem Degradierungs-, Verlust-, Quarantäne-,
+/// Lock-Konflikt- oder Decode-Hinweis bricht der Lauf fail-safe mit `Ok(0)` ab und entfernt
+/// keinen einzigen Schlüssel.
+#[allow(dead_code)] // wird in Welle M-4e von `recovery.rs::finalize_after_replay` aufgerufen
+pub(super) fn collect_orphan_deks_sync(ctx: OrphanDekScan<'_>) -> Result<u64> {
+    // 1. Schnellausstieg ohne I/O, wenn gar keine Dokument-DEKs registriert sind.
+    let snapshot = snapshot_document_deks(ctx.registry);
+    if snapshot.known.is_empty() {
+        return Ok(0);
+    }
+
+    // 2. Fail-Safe-Vorprüfung: bei irgendeinem Treffer sofort `Ok(0)`, niemals widerrufen.
+    let open_jobs = ctx.erasure.open_jobs();
+    if !is_orphan_scan_safe_sync(&ctx, snapshot.has_pending_rotation, &open_jobs) {
+        return Ok(0);
+    }
+
+    // 3. Legal Holds und abgeschlossene Erasure-Jobs konfliktfrei auslesen (Fail-Safe).
+    if ctx.erasure.ensure_holds_readable().is_err() {
+        return Ok(0);
+    }
+    let Ok(holds_guard) = ctx.erasure.holds_store().try_lock() else {
+        return Ok(0);
+    };
+    let held = holds_guard.held_dek_hashes_16();
+    drop(holds_guard);
+
+    let Ok(ks) = ctx.erasure.state_ref().try_lock() else {
+        return Ok(0);
+    };
+    let completed_scopes: Vec<Arc<contextra_ports::erasure::ResolvedScope>> = ks
+        .jobs
+        .values()
+        .filter(|j| j.state.is_terminal())
+        .map(|j| Arc::clone(&j.plan))
+        .collect();
+    drop(ks);
+
+    // 4. Lebendige DEK-IDs aus allen 5 Quellen sammeln.
+    let Some(live) = collect_live_dek_ids_sync(
+        &ctx,
+        &snapshot.store_id,
+        &snapshot.dek_to_id,
+        &open_jobs,
+        held,
+        &completed_scopes,
+    ) else {
+        return Ok(0);
+    };
+
+    // 5. Differenz widerrufen und im `MANIFEST` verankern.
+    let orphans: Vec<[u8; 16]> = snapshot.known.difference(&live).copied().collect();
+    if orphans.is_empty() {
+        return Ok(0);
+    }
+    let store = ctx.registry.store();
+    revoke_and_anchor_orphans_locked_sync(&store, ctx.manifest, &orphans)
 }
 
 /// Sammelt verwaiste Dokument-DEKs beim Öffnen nach vollständigem WAL-Replay ein (`D-229` §3).
@@ -907,14 +966,29 @@ pub(super) async fn collect_orphan_deks(ctx: OrphanDekScan<'_>) -> Result<u64> {
 
     // 2. Fail-Safe-Vorprüfung: bei irgendeinem Treffer sofort `Ok(0)`, niemals widerrufen.
     let open_jobs = ctx.erasure.open_jobs();
-    if !is_orphan_scan_safe(&ctx, snapshot.has_pending_rotation, &open_jobs).await {
+    if !is_orphan_scan_safe_sync(&ctx, snapshot.has_pending_rotation, &open_jobs) {
         return Ok(0);
     }
 
     // 3. Lebendige DEK-IDs aus allen 5 Quellen sammeln.
-    let Some(live) =
-        collect_live_dek_ids(&ctx, &snapshot.store_id, &snapshot.dek_to_id, &open_jobs).await
-    else {
+    let Some(held) = ctx.erasure.held_doc_dek_hashes().await else {
+        return Ok(0);
+    };
+    let completed_scopes: Vec<Arc<contextra_ports::erasure::ResolvedScope>> = ctx
+        .erasure
+        .completed_plans()
+        .await
+        .into_iter()
+        .map(|plan| plan.scope)
+        .collect();
+    let Some(live) = collect_live_dek_ids_sync(
+        &ctx,
+        &snapshot.store_id,
+        &snapshot.dek_to_id,
+        &open_jobs,
+        held,
+        &completed_scopes,
+    ) else {
         return Ok(0);
     };
 
@@ -923,7 +997,10 @@ pub(super) async fn collect_orphan_deks(ctx: OrphanDekScan<'_>) -> Result<u64> {
     if orphans.is_empty() {
         return Ok(0);
     }
-    revoke_and_anchor_orphans(ctx.registry, ctx.manifest, orphans).await
+    let _rotation = ctx.registry.lock_rotation().await;
+    let store = ctx.registry.store();
+    let manifest = ctx.manifest.clone();
+    blocking(move || revoke_and_anchor_orphans_locked_sync(&store, &manifest, &orphans)).await
 }
 
 #[cfg(test)]

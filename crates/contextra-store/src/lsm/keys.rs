@@ -24,6 +24,11 @@ pub(crate) use crate::key_registry::{
     anchor_pending, anchor_pending_locked, blocking, ensure_hold_key, revoke_hold_key_if_present,
     KeyRegistry,
 };
+// D-194 Schritt 1: Synchrone Re-Exports werden in M-4e von `recovery.rs`/`engine.rs` verdrahtet.
+#[allow(unused_imports)]
+pub(crate) use crate::key_registry::{
+    anchor_pending_sync, ensure_hold_key_sync, revoke_hold_key_if_present_sync,
+};
 
 /// Ergebnis des Öffnens eines verschlüsselten Stores.
 pub(super) struct StoreKeys {
@@ -32,6 +37,103 @@ pub(super) struct StoreKeys {
     pub(super) registry: Option<KeyRegistry>,
     /// Kennung, die `keys.hdr` v2 schon trägt; ein neues `MANIFEST` muss sie übernehmen.
     pub(super) store_id: Option<[u8; 16]>,
+}
+
+/// Öffnet die Schlüssel des Stores oder legt sie in einem frischen Verzeichnis an (synchroner
+/// Kern zu [`open_or_create`]).
+///
+/// Nur unter der Verzeichnissperre und nach der Vorprüfung aufrufen. Verschlüsselter Store ohne
+/// `keys.hdr` ⇒ `UnsupportedStoreVersion` (`D-92`), ohne Schreibzugriff.
+///
+/// # Errors
+/// `InvalidInput` bei falscher Passphrase; `Crypto` bei fremden, beschädigten oder
+/// zurückgespielten Schlüsseldateien.
+// D-194 Schritt 1: Wird in M-4e von `lsm/recovery.rs` aufgerufen.
+#[allow(dead_code)]
+pub(super) fn open_or_create_sync(
+    config: &LsmConfig,
+    passphrase: &SecretString,
+    open_kind: StoreOpenKind,
+) -> Result<StoreKeys> {
+    let store_io = &config.env.io;
+    let dir = &config.path;
+    let pristine = super::recovery::directory_is_pristine_sync(store_io, dir)?;
+    let mut new_id = [0u8; 16];
+    config.env.entropy.fill_key_bytes(&mut new_id)?;
+    let boot_epoch = config.env.clock.now_unix_nanos();
+    let keys = open_or_create_from_parts(
+        store_io,
+        dir,
+        config.profile,
+        passphrase,
+        open_kind,
+        pristine,
+        new_id,
+        boot_epoch,
+    )?;
+    // Die Einträge müssen dauerhaft sein, bevor etwas verschlüsselt geschrieben wird.
+    store_io.sync_dir_blocking(dir)?;
+    Ok(keys)
+}
+
+/// Gemeinsamer synchroner Kern für [`open_or_create`] und [`open_or_create_sync`].
+#[allow(clippy::too_many_arguments)]
+fn open_or_create_from_parts(
+    store_io: &crate::io_seam::StoreIo,
+    dir: &Path,
+    profile: Option<DeploymentProfile>,
+    passphrase: &SecretString,
+    open_kind: StoreOpenKind,
+    pristine: bool,
+    new_id: [u8; 16],
+    boot_epoch: u64,
+) -> Result<StoreKeys> {
+    let vfs = Arc::clone(store_io.vfs());
+    let identity = v3::peek_key_identity(vfs.as_ref(), dir)?;
+    let anchored = identity.map_or(0, |i| i.epoch_kek_id);
+    let context = |store_id| KeyContext {
+        store_id,
+        boot_epoch,
+        profile: profile.unwrap_or(DeploymentProfile::Standard),
+    };
+    match inspect_keys_header(vfs.as_ref(), dir)? {
+        Some(KeysHeaderKind::V1) => {
+            // Eine zurückgespielte v1-Datei darf die Registratur nicht umgehen.
+            if anchored != 0 {
+                return Err(CryptoError::IntegrityViolation.into());
+            }
+            let km = KeyManager::unlock(vfs.as_ref(), dir, passphrase)?;
+            Ok(StoreKeys {
+                key_manager: Arc::new(km),
+                registry: None,
+                store_id: None,
+            })
+        }
+        Some(KeysHeaderKind::V2 { store_id, .. }) => {
+            // Das `MANIFEST` führt; ohne eines (Absturz beim Anlegen) die Kopfdatei.
+            let id = identity.map_or(store_id, |i| i.store_id);
+            let registry = SubjectKeyStore::open(vfs, dir, context(id), passphrase, anchored)?;
+            with_registry(registry, id)
+        }
+        None => {
+            let unanchored = NoAnchoredEpoch::from_manifest(anchored);
+            if open_kind != StoreOpenKind::Fresh || !pristine {
+                return Err(ContextraError::UnsupportedStoreVersion {
+                    found: "verschlüsselter Store ohne keys.hdr".into(),
+                });
+            }
+            let params = profile.map_or(KdfParams::DEFAULT, KdfParams::for_profile);
+            let registry = SubjectKeyStore::create(
+                vfs,
+                dir,
+                context(new_id),
+                passphrase,
+                &params,
+                unanchored,
+            )?;
+            with_registry(registry, new_id)
+        }
+    }
 }
 
 /// Öffnet die Schlüssel des Stores oder legt sie in einem frischen Verzeichnis an.
@@ -56,53 +158,16 @@ pub(super) async fn open_or_create(
     let boot_epoch = config.env.clock.now_unix_nanos();
 
     let keys = blocking(move || {
-        let vfs = Arc::clone(store_io.vfs());
-        let identity = v3::peek_key_identity(vfs.as_ref(), &dir)?;
-        let anchored = identity.map_or(0, |i| i.epoch_kek_id);
-        let context = |store_id| KeyContext {
-            store_id,
+        open_or_create_from_parts(
+            &store_io,
+            &dir,
+            profile,
+            &passphrase,
+            open_kind,
+            pristine,
+            new_id,
             boot_epoch,
-            profile: profile.unwrap_or(DeploymentProfile::Standard),
-        };
-        match inspect_keys_header(vfs.as_ref(), &dir)? {
-            Some(KeysHeaderKind::V1) => {
-                // Eine zurückgespielte v1-Datei darf die Registratur nicht umgehen.
-                if anchored != 0 {
-                    return Err(CryptoError::IntegrityViolation.into());
-                }
-                let km = KeyManager::unlock(vfs.as_ref(), &dir, &passphrase)?;
-                Ok(StoreKeys {
-                    key_manager: Arc::new(km),
-                    registry: None,
-                    store_id: None,
-                })
-            }
-            Some(KeysHeaderKind::V2 { store_id, .. }) => {
-                // Das `MANIFEST` führt; ohne eines (Absturz beim Anlegen) die Kopfdatei.
-                let id = identity.map_or(store_id, |i| i.store_id);
-                let registry =
-                    SubjectKeyStore::open(vfs, &dir, context(id), &passphrase, anchored)?;
-                with_registry(registry, id)
-            }
-            None => {
-                let unanchored = NoAnchoredEpoch::from_manifest(anchored);
-                if open_kind != StoreOpenKind::Fresh || !pristine {
-                    return Err(ContextraError::UnsupportedStoreVersion {
-                        found: "verschlüsselter Store ohne keys.hdr".into(),
-                    });
-                }
-                let params = profile.map_or(KdfParams::DEFAULT, KdfParams::for_profile);
-                let registry = SubjectKeyStore::create(
-                    vfs,
-                    &dir,
-                    context(new_id),
-                    &passphrase,
-                    &params,
-                    unanchored,
-                )?;
-                with_registry(registry, new_id)
-            }
-        }
+        )
     })
     .await?;
     // Die Einträge müssen dauerhaft sein, bevor etwas verschlüsselt geschrieben wird.

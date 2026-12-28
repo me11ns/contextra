@@ -38,6 +38,14 @@ impl KeyRegistry {
     pub(crate) async fn lock_rotation(&self) -> tokio::sync::OwnedMutexGuard<()> {
         Arc::clone(&self.rotation_lock).lock_owned().await
     }
+
+    /// Synchroner Erwerb von `rotation_lock` (Rang 28) für `*_sync`-Pfade außerhalb eines
+    /// Tokio-Worker-Threads. Wird in M-4e mit dem Wechsel auf `parking_lot::Mutex` /
+    /// `RankedMutex` durch `.lock()` ersetzt.
+    #[allow(dead_code)]
+    pub(crate) fn lock_rotation_sync(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.rotation_lock.blocking_lock()
+    }
 }
 
 pub(crate) async fn blocking<T: Send + 'static>(
@@ -46,6 +54,20 @@ pub(crate) async fn blocking<T: Send + 'static>(
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|e| ContextraError::Storage(format!("Schlüssel-Task: {e}").into()))?
+}
+
+/// Beendet eine offene Rotation synchron (erwirbt `rotation_lock`, Rang 28, synchron):
+/// Epoche dauerhaft ins `MANIFEST`, erst dann die alten Schlüsselplätze nullen.
+/// Ohne offene Rotation geschieht nichts.
+///
+/// # Errors
+/// Fehler des `MANIFEST` oder der Schlüsseldateien; die Rotation bleibt dann für das nächste
+/// Öffnen stehen.
+// D-194 Schritt 1: Wird in M-4e von `lsm/recovery.rs` aufgerufen.
+#[allow(dead_code)]
+pub(crate) fn anchor_pending_sync(registry: &KeyRegistry, manifest: &Manifest) -> Result<()> {
+    let _rotation = registry.lock_rotation_sync();
+    anchor_pending_locked_sync(&registry.store(), manifest)
 }
 
 /// Beendet eine offene Rotation: Epoche dauerhaft ins `MANIFEST`, erst dann die alten
@@ -178,6 +200,20 @@ pub(crate) fn ensure_hold_key_locked_sync(
     Ok(u64::from(dek_id.get()))
 }
 
+/// Legt einen `KeyKind::Hold`-DEK für `hold_id_hash` synchron in `keys/subjects.kdb` an (oder
+/// liefert idempotent den bestehenden) und gibt seine `KeyId` als `u64` zurück (`AP4`, `D-222`
+/// Nr. 12). Erwirbt `rotation_lock` (Rang 28) synchron.
+// D-194 Schritt 1: Wird in M-4e von `lsm/engine.rs` aufgerufen.
+#[allow(dead_code)]
+pub(crate) fn ensure_hold_key_sync(
+    registry: &KeyRegistry,
+    manifest: &Manifest,
+    hold_id_hash: [u8; 16],
+) -> Result<u64> {
+    let _rotation = registry.lock_rotation_sync();
+    ensure_hold_key_locked_sync(&registry.store(), manifest, hold_id_hash)
+}
+
 /// Legt einen `KeyKind::Hold`-DEK für `hold_id_hash` in `keys/subjects.kdb` an (oder liefert
 /// idempotent den bestehenden) und gibt seine `KeyId` als `u64` zurück (`AP4`, `D-222` Nr. 12).
 pub(crate) async fn ensure_hold_key(
@@ -217,6 +253,20 @@ pub(crate) fn revoke_hold_key_if_present_locked_sync(
         anchor_pending_locked_sync(store, manifest)?;
     }
     Ok(())
+}
+
+/// Widerruft den `KeyKind::Hold`-DEK für `hold_id_hash` synchron, sofern noch vorhanden,
+/// verankert die neue Epoche im `MANIFEST` und nullt den alten Schlüsselplatz (`AP4`).
+/// Erwirbt `rotation_lock` (Rang 28) synchron.
+// D-194 Schritt 1: Wird in M-4e von `lsm/engine.rs` aufgerufen.
+#[allow(dead_code)]
+pub(crate) fn revoke_hold_key_if_present_sync(
+    registry: &KeyRegistry,
+    manifest: &Manifest,
+    hold_id_hash: [u8; 16],
+) -> Result<()> {
+    let _rotation = registry.lock_rotation_sync();
+    revoke_hold_key_if_present_locked_sync(&registry.store(), manifest, hold_id_hash)
 }
 
 /// Widerruft den `KeyKind::Hold`-DEK für `hold_id_hash`, sofern noch vorhanden, verankert die
