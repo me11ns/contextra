@@ -47,6 +47,46 @@ pub enum PressureLevel {
     Critical, // Backpressure aktiv: neue Inserts verlangsamen
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PressureSample {
+    pub wal_queue_depth: usize,
+    pub scheduler_queue_depth: f32,
+    pub blocking_util: f32,
+    pub embedding_queue_depth: usize,
+    pub max_embedding_permits: usize,
+}
+
+/// Berechnet die Backpressure-Stufe rein aus den Rohmesswerten (frei von `tokio`),
+/// damit auch synchrone Hintergrund-Threads (z. B. `MaintActor`) dieselbe Logik nutzen.
+/// Prüft zuerst `Critical`, dann `Elevated`, andernfalls `Normal`.
+pub fn compute_pressure_level(sample: PressureSample) -> PressureLevel {
+    if sample.scheduler_queue_depth > SCHEDULER_QUEUE_CRITICAL
+        || sample.blocking_util > BLOCKING_UTIL_CRITICAL
+        || sample.wal_queue_depth > WAL_QUEUE_CRITICAL_THRESHOLD
+        || (sample.max_embedding_permits > 0 && sample.embedding_queue_depth == 0)
+    {
+        PressureLevel::Critical
+    } else if sample.scheduler_queue_depth > SCHEDULER_QUEUE_ELEVATED
+        || sample.blocking_util > BLOCKING_UTIL_ELEVATED
+        || sample.wal_queue_depth > WAL_QUEUE_ELEVATED_THRESHOLD
+    {
+        PressureLevel::Elevated
+    } else {
+        PressureLevel::Normal
+    }
+}
+
+/// Wandelt eine Rohmessung synchron in ein vollständiges `SystemPressure`-Ergebnis um.
+pub fn evaluate_pressure_sample(sample: PressureSample) -> SystemPressure {
+    SystemPressure {
+        wal_queue_depth: sample.wal_queue_depth,
+        scheduler_queue_depth: sample.scheduler_queue_depth,
+        blocking_util: sample.blocking_util,
+        embedding_queue_depth: sample.embedding_queue_depth,
+        pressure_level: compute_pressure_level(sample),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SystemPressure {
     pub wal_queue_depth: usize,
@@ -101,28 +141,13 @@ impl SystemPressureMonitor {
         embedding_queue: usize,
         max_permits: usize,
     ) -> SystemPressure {
-        let level = if scheduler_queue_depth > SCHEDULER_QUEUE_CRITICAL
-            || blocking_util > BLOCKING_UTIL_CRITICAL
-            || wal_depth > WAL_QUEUE_CRITICAL_THRESHOLD
-            || (max_permits > 0 && embedding_queue == 0)
-        {
-            PressureLevel::Critical
-        } else if scheduler_queue_depth > SCHEDULER_QUEUE_ELEVATED
-            || blocking_util > BLOCKING_UTIL_ELEVATED
-            || wal_depth > WAL_QUEUE_ELEVATED_THRESHOLD
-        {
-            PressureLevel::Elevated
-        } else {
-            PressureLevel::Normal
-        };
-
-        SystemPressure {
+        evaluate_pressure_sample(PressureSample {
             wal_queue_depth: wal_depth,
             scheduler_queue_depth,
             blocking_util,
             embedding_queue_depth: embedding_queue,
-            pressure_level: level,
-        }
+            max_embedding_permits: max_permits,
+        })
     }
 
     pub async fn run(
@@ -275,6 +300,89 @@ mod tests {
 
         let critical_permits = monitor.compute_pressure(50, 0.2, 0.1, 0, 10);
         assert_eq!(critical_permits.pressure_level, PressureLevel::Critical);
+    }
+
+    #[test]
+    fn test_compute_pressure_level_boundary_values() {
+        // Exakte Schwellenwerte bleiben noch auf der niedrigeren Stufe (striktes `>`).
+        let at_elevated_wal = PressureSample {
+            wal_queue_depth: WAL_QUEUE_ELEVATED_THRESHOLD,
+            scheduler_queue_depth: SCHEDULER_QUEUE_ELEVATED,
+            blocking_util: BLOCKING_UTIL_ELEVATED,
+            embedding_queue_depth: 0,
+            max_embedding_permits: 0, // deaktiviert, darf kein Critical auslösen
+        };
+        assert_eq!(
+            compute_pressure_level(at_elevated_wal),
+            PressureLevel::Normal
+        );
+
+        // Knapp über Elevated-Schwellenwerten → Elevated.
+        let just_above_wal = PressureSample {
+            wal_queue_depth: WAL_QUEUE_ELEVATED_THRESHOLD + 1,
+            ..at_elevated_wal
+        };
+        assert_eq!(
+            compute_pressure_level(just_above_wal),
+            PressureLevel::Elevated
+        );
+
+        // Exakt auf Critical-Schwellenwerten → noch Elevated.
+        let at_critical_bounds = PressureSample {
+            wal_queue_depth: WAL_QUEUE_CRITICAL_THRESHOLD,
+            scheduler_queue_depth: SCHEDULER_QUEUE_CRITICAL,
+            blocking_util: BLOCKING_UTIL_CRITICAL,
+            embedding_queue_depth: 1,
+            max_embedding_permits: 1,
+        };
+        assert_eq!(
+            compute_pressure_level(at_critical_bounds),
+            PressureLevel::Elevated
+        );
+
+        // Knapp über Critical-WAL-Schwelle → Critical.
+        let just_above_critical_wal = PressureSample {
+            wal_queue_depth: WAL_QUEUE_CRITICAL_THRESHOLD + 1,
+            ..at_critical_bounds
+        };
+        assert_eq!(
+            compute_pressure_level(just_above_critical_wal),
+            PressureLevel::Critical
+        );
+    }
+
+    #[test]
+    fn test_compute_pressure_level_precedence_and_evaluate() {
+        // Critical übertrumpft gleichzeitige Elevated-Signale; Felder bleiben unverändert erhalten.
+        let sample = PressureSample {
+            wal_queue_depth: WAL_QUEUE_ELEVATED_THRESHOLD + 5,
+            scheduler_queue_depth: SCHEDULER_QUEUE_ELEVATED + 0.05,
+            blocking_util: BLOCKING_UTIL_CRITICAL + 0.01,
+            embedding_queue_depth: 2,
+            max_embedding_permits: 4,
+        };
+        let evaluated = evaluate_pressure_sample(sample);
+        assert_eq!(evaluated.pressure_level, PressureLevel::Critical);
+        assert_eq!(evaluated.wal_queue_depth, sample.wal_queue_depth);
+        assert_eq!(
+            evaluated.scheduler_queue_depth,
+            sample.scheduler_queue_depth
+        );
+        assert_eq!(evaluated.blocking_util, sample.blocking_util);
+        assert_eq!(
+            evaluated.embedding_queue_depth,
+            sample.embedding_queue_depth
+        );
+
+        // Ohne aktive Embedding-Permits bleibt bei normalen Werten Normal bestehen.
+        let idle = evaluate_pressure_sample(PressureSample {
+            wal_queue_depth: 0,
+            scheduler_queue_depth: 0.0,
+            blocking_util: 0.0,
+            embedding_queue_depth: 0,
+            max_embedding_permits: 0,
+        });
+        assert_eq!(idle.pressure_level, PressureLevel::Normal);
     }
 
     #[tokio::test]

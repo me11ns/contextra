@@ -61,6 +61,7 @@
 pub mod budget;
 pub(crate) mod catalog;
 pub(crate) mod catalog_key;
+pub mod commit_ticket;
 // TODO(DR1-18, F-13, B-903): Kernmodule über `sync` führen, damit sie unter Loom prüfbar sind;
 // `csg2` in `DR1-18` entfernen.
 #[cfg(not(contextra_loom))]

@@ -408,6 +408,23 @@ impl BorrowingScan {
     }
 }
 
+impl contextra_ports::kv_read::KvCursor for BorrowingScan {
+    fn advance(&mut self) -> Result<Option<(&[u8], &[u8])>> {
+        Self::advance(self)
+    }
+
+    fn advance_stoppable(
+        &mut self,
+        should_stop: &dyn Fn() -> bool,
+    ) -> Result<Option<(&[u8], &[u8])>> {
+        Self::advance_stoppable(self, should_stop)
+    }
+
+    fn seek(&mut self, target: &[u8]) -> Result<()> {
+        Self::seek(self, target)
+    }
+}
+
 /// Testzugang zu [`BorrowingScan`] (`B-549`); nur mit `test-hooks`.
 #[cfg(feature = "test-hooks")]
 pub struct BorrowingScanProbe(BorrowingScan);
@@ -447,5 +464,69 @@ impl LsmStorage {
             )
             .await?;
         Ok(BorrowingScanProbe(scan))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use contextra_ports::kv_read::KvCursor;
+    use std::sync::Arc;
+
+    #[test]
+    fn kv_cursor_seek_advance_eof_und_stop() -> Result<()> {
+        let mem = Arc::new(crate::memtable::MemTable::new());
+        for i in 0..80u32 {
+            let key = Bytes::from(format!("k/{i:03}"));
+            let val = Bytes::from(format!("v/{i:03}"));
+            mem.put(key, val, u64::from(i) + 1, 1);
+        }
+        let range = OwnedKeyRange::from_borrowed(KeyRange {
+            start: Bound::Included(b"k/"),
+            end: Bound::Unbounded,
+        });
+        let vis = Visibility {
+            snapshot_seq: 100,
+            last_tx: 100,
+        };
+        let mems = vec![mem];
+        let merge = MergeScan::new(
+            range.borrow(),
+            vis,
+            std::iter::empty(),
+            mems.iter().cloned(),
+            None,
+        )?;
+        let mut scan = BorrowingScan {
+            merge,
+            range,
+            vis,
+            ssts: Vec::new(),
+            mems,
+            gate: Arc::new(crate::erasure::gate::StoreGate::new()),
+            current: None,
+            visited: 0,
+        };
+
+        let cur: &mut dyn KvCursor = &mut scan;
+        // `seek` springt direkt zu "k/078", danach folgen "k/079" und EOF.
+        cur.seek(b"k/078")?;
+        assert_eq!(cur.advance()?, Some((&b"k/078"[..], &b"v/078"[..])));
+        assert_eq!(cur.advance()?, Some((&b"k/079"[..], &b"v/079"[..])));
+        assert_eq!(cur.advance()?, None);
+
+        // `advance_stoppable` bricht spätestens nach `DEADLINE_CHECK_STRIDE` ab.
+        cur.seek(b"k/000")?;
+        let mut seen = 0usize;
+        let stop_res = loop {
+            match cur.advance_stoppable(&|| true) {
+                Ok(Some(_)) => seen += 1,
+                Ok(None) => break Ok(seen),
+                Err(e) => break Err(e),
+            }
+        };
+        assert!(matches!(stop_res, Err(ContextraError::Timeout(_))));
+        assert!(seen < contextra_types::DEADLINE_CHECK_STRIDE);
+        Ok(())
     }
 }
