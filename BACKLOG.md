@@ -13,6 +13,50 @@ Offene Arbeit steht genau einmal (`D-194`): in der `BACKLOG.md` des Crates, das 
 5. **Neuer Befund:** in die Datei des Crates eintragen, in dem die Ursache liegt, mit Datei, rotem Test und Evidenzklasse. Kennung: nächste freie aus dem Bereich dieses Crates.
 6. **Evidenz:** **Verifiziert**, **Statisch geprüft**, **Soll** oder **Ungeprüft**. Nicht Prüfbares (Windows, macOS, R1) bleibt **Ungeprüft**.
 
+## Übergabe 2026-12-28: hier weitermachen
+
+Stand beim Anhalten auf Wunsch des Besitzers. `main` = Code von `f045851f5` plus Regelwerk (`252be6bc1`) und `D-225`-Nachtrag (`aa7f0ff8b`). **Fertiger, aber fast durchweg ungeprüfter Code liegt auf den lokalen Zweigen unten**, nicht auf `main` und nicht auf GitHub. Je Zweig ein Worktree `../contextra-wt/<Name>`; dessen Crate-Backlogs enthalten Befunde, Rotlauf-Anleitung und offene Reste und gelten erst nach der Integration.
+
+**Aufträge des Besitzers dazu:** Store-Plan ab M-4e zu Ende führen; Projekt wartbarer und schlanker machen, ohne Funktionen aus der SPEC zu verlieren; toten und nicht angeschlossenen Code löschen oder anschließen; Komponenten nur gegen gleichwertige tauschen (`D-225`: Speicherkern, MCP und Ingest bleiben eigen); echte Tests und Messungen; weniger Regeln für Agenten (erledigt).
+
+### Zweige in Reihenfolge der Integration
+
+Simuliert mit `git merge-tree` am 2026-12-28: in dieser Reihenfolge kein Textkonflikt. Ob der gemeinsame Stand übersetzt, ist offen.
+
+| Nr. | Zweig | Inhalt | Zuerst prüfen |
+| --- | --- | --- | --- |
+| 1 | `wt/fix-purge` | P0 Löschkette: `B-749a` (neue Leser hungern `Purged` aus), `B-749b` (falscher Erfolg bei offener Ableitung), `D-222` Nr. 14 und 15 | Rotlauf laut Engine-Backlog, dann mit Fix; `erase_recovery`, `erase_residue`, `purge_tests`, `relations`, `ps_loeschen` |
+| 2 | `wt/fix-ci` | CI: Hardlinks unter Windows (Produktfehler), nicht gelaufene Loom-Tests, HFS+ für macOS, Miri; fester Test `regression_no_such_file` | `regression_no_such_file` zuerst: Verdacht auf echten Fehler beim Wiederöffnen ohne `close`, während Hintergrundarbeit läuft (`B-770`) |
+| 3 | `wt/opt-bau` | schnellere Prüfläufe | vorher/nachher messen: `contextra-store --lib` 236 s, `--test core` 669 s (ein Thread) |
+| 4 | `wt/rf-crypto` | −207 Zeilen, fünf Commits T1 bis T5 | T1 (feste Bytes) **gegen den alten Code**, erst dann T2 bis T5 |
+| 5 | `wt/rf-text` | −302 Zeilen | Umlaut-Golden stammt aus einem Python-Nachbau: erster Commit allein gegen den alten Splitter |
+| 6 | `wt/rf-vector` | −660 Zeilen, alter `ScalarQuantizer` weg | mit und ohne `rabitq,adaptive-ef` |
+| 7 | `wt/rf-engine` | ein Vorbereitungsweg für Klartext und versiegelt | `commit::prepare`, Rot-Probe der zwei neuen Tests |
+| 8 | `wt/opt-ingest` | −1.288 Zeilen Ingest | **Differenztest alt gegen neu zuerst**, in `../contextra-wt/opt-ingest/target/diff-ingest`: `cargo test --manifest-path target/diff-ingest/Cargo.toml --release --offline -- --nocapture`. Jede Abweichung ist ein Fehler im neuen Stand, bis das Gegenteil belegt ist |
+| 9 | `wt/opt-fassade` | gemeinsamer MCP-Serverlauf, `B-827` (Löschstatus unter Hold), `B-828` (Löschfrist-Profil), nicht lesbare Dateien nie sauber | neue Tests einmal ohne Fix; `output_safety`, `ps_loeschen` |
+| 10 | `wt/opt-simdsys` | −60 Zeilen, Tests gegen das echte Betriebssystem | AVX-512 und `aarch64` übersetzen, Rot-Probe |
+| 11 | `wt/rf-types` | −1.204 Zeilen | `cargo check --workspace --all-targets`, zuletzt, weil alles neu baut |
+| 12 | `wt/opt-messen` | Messwerkzeuge | Agent schließt noch ab, siehe Zweig |
+| 13 | `wt/plattenfehler` | Prüfstand für echte Plattenfehler (`B-528`, `B-219`) | Agent schließt noch ab, siehe Zweig |
+
+**Store-Umbau, getrennte Kette** (sammelt sich auf `wt/m4f-null-tokio`, erst nach M-4h auf `main`, sonst blockiert Datei-I/O den Tokio-Executor): `wt/m4f-blaetter` (M-4f-1) (Agent schließt noch ab; bisher `--lib` 483 grün, `core` 438 grün und 1 bekannt rot) → `wt/m4f-actor` (M-4f-2: `ctx-commit`/`ctx-apply` als Threads, ungeprüft; auf M-4f-1 umsetzen, behebt das rote Gate `no_untracked_spawn`) → M-4g → M-4h → M-5. Plan, Maßstab und Abbauliste: Store-Backlog auf `wt/m4f-null-tokio`, Abschnitt „Übernahmen aus Format 9S in die Refaktorisierung“. Die Fixes aus Nr. 1 und 2 nach der Integration dorthin übernehmen.
+
+### Danach
+
+1. **`B-781` (P1, Löschkette, Code in `contextra-engine`):** Legal Hold auf eine Quelle meldet Erfolg, schützt aber ein ausgeblendetes Dokument unter anderem Schlüssel nicht; `purge` entfernt es. Roter Test zuerst.
+2. **`B-749d` (P1, vermutet):** `purge_retired` kann bei offener alter Fassung einer Ableitung `Purged` melden.
+3. **Fehlende Tests der Löschkette** (Durchsicht 2026-12-28, Zuordnung nur gelesen): Siegelbedingungen `all_zero_remaining` und `!missing_or_disabled` (`contextra-store/src/erasure/seal.rs`) sowie `crypto_erased` nur mit `sealed_since_genesis` fing kein Test; EIO/ENOSPC an jeder Operation der Löschung; Hold gleichzeitig mit `erase`; `drop_collection`/`erase_tenant` mit Absturz an jeder Operation und verschlüsselt; Bitfehler in einer SSTable, dann löschen oder verdichten.
+4. **Scheintests ersetzen:** `crash_kill_durability.rs` (sucht `*.log` statt `*.wal`), `sstable_audit.rs` (`Ok(None)` nach Bitfehler gilt als bestanden), `chaos_matrix.rs`, `layer_conformance_selftest.rs` und `erasure_ports.rs` (prüfen einen nachgebauten Kern), `loom_gate.rs` (prüft den ungenutzten `HoldCoordinator`-Weg), `commit_flusher_window_single_writer.rs` (Option ohne Wirkung).
+5. **Dateigrößen-Gate:** rot mit 21 Dateien, nach den Paketen voraussichtlich 18. Grenze nicht anheben; Store-Dateien schrumpfen mit M-4g bis N-2, den Rest danach aufteilen.
+6. **`B-631`:** `.yaml`, `.toml`, `.csv` mit `# `-Zeile landen als Markdown im Index; erst mit dem nächsten Sprung der `CHUNKER_VERSION` beheben.
+
+### Arbeitsweise und Umgebung
+
+- Prüfen ist der Engpass (10 GB RAM): nur ein Agent baut oder testet, die anderen schreiben. Gemeinsames `CARGO_TARGET_DIR=../contextra-wt/m4f-null-tokio/target`; nach einem Wechsel des Worktrees gilt die `touch`-Regel aus `AGENTS.md` (selbst noch ungeprüft).
+- **CI auf `main` ist rot** (Lauf 52279788859 auf `96ee88a61`, ebenso der laufende 52352470073 auf `aa7f0ff8b`); Ursachen decken Nr. 1, Nr. 2 und Punkt 5 ab. Offen: `b599…compact_cutover` unter Windows.
+- Root: Der Besitzer hat `sudo` für Plattenfehler-Tests erlaubt, nur auf eigenen Abbilddateien; Passwort beim Besitzer erfragen. `dm_flakey`, `dm_log_writes` und `dm_dust` lassen sich laden.
+- Hilfsdateien (Patches, Baseline, Größenliste, Differenztest ohne den alten Stand) liegen in `../contextra-prompts/uebergabe-2026-12-28/`, die fünf Refaktorisierungspläne in `docs/refactor/` (uncommittet, gehören dem Besitzer).
+
 ## Löschkette (oberste Priorität, `D-224`)
 
 Release-Gate ist `SPEC §10` A-9 mit den Kriterien `L-1` bis `L-9` aus `SPEC §9.2.1`: keine Reste, verschlüsselt und unverschlüsselt, auch nach Absturz, und nie Erfolg ohne Nachweis. Reihenfolge nach dem Audit am Stand `a183a5d01`; die Arbeit selbst steht im Backlog des Crates.
@@ -85,7 +129,7 @@ Reihenfolge beim Fortsetzen: `types`/`ports` vor `store` vor `engine` vor `conte
 
 ## Aufträge des Besitzers: Stand und offene Arbeit (2026-12-25)
 
-**Hier beginnt jede neue Sitzung.** Diese Liste fasst alle Aufträge zusammen; Einzelheiten stehen im genannten Abschnitt oder Crate-Backlog. Sie wird mit jeder erledigten Aufgabe nachgeführt, erledigte Zeilen entfallen.
+**Zuerst „Übergabe 2026-12-28“ oben lesen.** Diese Liste fasst alle Aufträge zusammen; Einzelheiten stehen im genannten Abschnitt oder Crate-Backlog. Sie wird mit jeder erledigten Aufgabe nachgeführt, erledigte Zeilen entfallen.
 
 ### Die Aufträge
 
@@ -103,7 +147,7 @@ Vorgaben, die für alles gelten: Implementierung läuft ohne Rückfragen weiter;
 
 **Messwerkzeug, Nachtrag aus dem Colab-Lauf `8d43c9118` (2026-12-25, Zweig `wt/fix-messwerkzeug2`):** Nur im `ign`-Lauf rote Tests zählen; Testausgabe vor `ok` ist kein „flaky“ mehr; nicht lesbare Messbedingungen heißen `UNGEPRUEFT` mit wahrem Grund (belastbar höchstens `eingeschraenkt`); der Feature-Rückfall meldet die erste Ursache; `features-einzeln` ohne `--no-dev-deps`; absichtlich rote Tests (`#[ignore]` plus Name `v0_red_…` oder Begründung „offen“) stehen als `absicht-rot` im Flake-Bericht. Produktfehler dabei behoben: Cloud-Sync-Ordner auf `overlayfs`/`tmpfs` wurden nicht erkannt (`contextra-sys`); `SameDevicePolicy::Reject` griff auf `overlayfs` nicht (`contextra-crypto`). Ungeprüft: kein Mess- oder Colab-Lauf.
 
-### Nächste Sitzung: zuerst das (Stand Sitzungsende 2026-12-25)
+### Nächste Sitzung: Stand 2026-12-25, nachrangig zur Übergabe 2026-12-28
 
 **Ziel des Besitzers:** `tools/bench/bench_all.py` läuft in Colab, um das System maximal zu messen und zu testen (`B-49`). Dafür wird alles Nötige fertiggestellt.
 
