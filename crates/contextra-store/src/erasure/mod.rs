@@ -406,6 +406,75 @@ impl StoreErasureKernel {
             .ok_or(ErasureError::NotFound)
     }
 
+    /// Dedupliziert Auftrags-IDs unter Beibehaltung der ersten Vorkommensreihenfolge.
+    fn dedup_erasure_ids(ids: &[ErasureId]) -> Vec<ErasureId> {
+        let mut unique_ids = Vec::with_capacity(ids.len());
+        let mut seen = std::collections::BTreeSet::new();
+        for &id in ids {
+            if seen.insert(id) {
+                unique_ids.push(id);
+            }
+        }
+        unique_ids
+    }
+
+    /// `AP4`: Ermittelt ehemals als `Restricted` gesperrte Dokumente, die inzwischen ohne aktiven
+    /// Legal Hold sind (`ReadyToPurge`), damit `DiscardRule::MayDrop` sie physisch bereinigen darf.
+    /// Aktive Holds bleiben geschützt im Gate.
+    async fn collect_unheld_restricted_gates(
+        &self,
+    ) -> Result<(Vec<[u8; 32]>, Vec<ErasureId>), ErasureError> {
+        let snap = self
+            .gate
+            .snapshot()
+            .map_err(|e| ErasureError::Io(e.to_string()))?;
+        if snap.restricted_doc_hashes.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let holds = self.holds.lock().await;
+        let mut unheld = Vec::new();
+        let mut drop_ids = Vec::new();
+        for hash in &snap.restricted_doc_hashes {
+            if holds.get_doc(hash).is_none() {
+                unheld.push(*hash);
+                drop_ids.push(synthetic_hold_gate_id(hash));
+            }
+        }
+        Ok((unheld, drop_ids))
+    }
+
+    /// Validiert alle Batch-Kandidaten unter gehaltener Kernel-Sperre und sammelt fehlende
+    /// `PurgeStart`-Journal-Einträge.
+    fn collect_purge_batch_starts(
+        ks: &KernelState,
+        unique_ids: &[ErasureId],
+        now: u64,
+    ) -> Result<PurgeBatchPlan, ErasureError> {
+        let mut results = Vec::with_capacity(unique_ids.len());
+        let mut to_start: Vec<(ErasureId, JournalRecord)> = Vec::new();
+
+        for &id in unique_ids {
+            let job = ks.jobs.get(&id).ok_or(ErasureError::NotFound)?;
+            if !job.revoke_targets.is_empty() && !job.keys_destroyed {
+                return Err(ErasureError::InvalidTransition);
+            }
+            if job.holds > 0 {
+                return Err(ErasureError::InvalidTransition);
+            }
+            if !transitions::is_valid_begin_purge_state(&job.state) || job.gated_seq.is_none() {
+                return Err(ErasureError::InvalidTransition);
+            }
+            let resume_transition = !matches!(&job.state, ErasureState::Purging);
+            if !job.purge_started || resume_transition {
+                transitions::check_transition(&job.state, &ErasureState::Purging)?;
+                to_start.push((id, JournalRecord::PurgeStart { id, ts: now }));
+            }
+            results.push((id, Arc::clone(&job.plan), job.attempt));
+        }
+
+        Ok(PurgeBatchPlan { results, to_start })
+    }
+
     /// `B-590a`: Schaltet mehrere bereite Löschaufträge atomar nach `Purging` um.
     ///
     /// - Prüft jeden Auftrag vorab gegen `revoke_targets`/`keys_destroyed` (Fail-Closed `B-573`/`L-7`)
@@ -417,13 +486,7 @@ impl StoreErasureKernel {
         &self,
         ids: &[ErasureId],
     ) -> Result<Vec<(ErasureId, Arc<ResolvedScope>, u32)>, ErasureError> {
-        let mut unique_ids = Vec::with_capacity(ids.len());
-        let mut seen = std::collections::BTreeSet::new();
-        for &id in ids {
-            if seen.insert(id) {
-                unique_ids.push(id);
-            }
-        }
+        let unique_ids = Self::dedup_erasure_ids(ids);
         if unique_ids.is_empty() {
             return Ok(Vec::new());
         }
@@ -475,30 +538,7 @@ impl StoreErasureKernel {
             erase_wal_cut(self.deps_ref()?, &self.gate, &filter, None, &self.pending).await?;
         }
 
-        // `AP4`: Vor dem Umschalten auf `GatePhase::Erased` prüfen, welche ehemals als
-        // `Restricted` gesperrten Dokumente inzwischen ohne aktiven Hold sind (`ReadyToPurge`),
-        // damit `DiscardRule::MayDrop` sie nun physisch bereinigen darf. Aktive Holds bleiben
-        // geschützt im Gate.
-        let (clear_hashes, drop_hold_gates) = {
-            let snap = self
-                .gate
-                .snapshot()
-                .map_err(|e| ErasureError::Io(e.to_string()))?;
-            if snap.restricted_doc_hashes.is_empty() {
-                (Vec::new(), Vec::new())
-            } else {
-                let holds = self.holds.lock().await;
-                let mut unheld = Vec::new();
-                let mut drop_ids = Vec::new();
-                for hash in &snap.restricted_doc_hashes {
-                    if holds.get_doc(hash).is_none() {
-                        unheld.push(*hash);
-                        drop_ids.push(synthetic_hold_gate_id(hash));
-                    }
-                }
-                (unheld, drop_ids)
-            }
-        };
+        let (clear_hashes, drop_hold_gates) = self.collect_unheld_restricted_gates().await?;
 
         let mut ks = self.state.lock().await;
         if ks.journal.is_poisoned() {
@@ -506,28 +546,8 @@ impl StoreErasureKernel {
         }
 
         let now = self.clock.read().now_unix_nanos();
-        let mut results = Vec::with_capacity(unique_ids.len());
-        let mut to_start: Vec<(ErasureId, JournalRecord)> = Vec::new();
-
-        for &id in &unique_ids {
-            let job = ks.jobs.get(&id).ok_or(ErasureError::NotFound)?;
-            if !job.revoke_targets.is_empty() && !job.keys_destroyed {
-                return Err(ErasureError::InvalidTransition);
-            }
-            if job.holds > 0 {
-                return Err(ErasureError::InvalidTransition);
-            }
-            let valid_state = transitions::is_valid_begin_purge_state(&job.state);
-            if !valid_state || job.gated_seq.is_none() {
-                return Err(ErasureError::InvalidTransition);
-            }
-            let resume_transition = !matches!(&job.state, ErasureState::Purging);
-            if !job.purge_started || resume_transition {
-                transitions::check_transition(&job.state, &ErasureState::Purging)?;
-                to_start.push((id, JournalRecord::PurgeStart { id, ts: now }));
-            }
-            results.push((id, Arc::clone(&job.plan), job.attempt));
-        }
+        let PurgeBatchPlan { results, to_start } =
+            Self::collect_purge_batch_starts(&ks, &unique_ids, now)?;
 
         if !to_start.is_empty() {
             let records: Vec<JournalRecord> = to_start.iter().map(|(_, rec)| rec.clone()).collect();
@@ -880,11 +900,18 @@ impl StoreErasureKernel {
     /// Erst nach `attach_manifest` aufrufen: Nur dann bleiben vom Manifest referenzierte
     /// Dateien auch bei einem veralteten Listeneintrag erhalten (B-511).
     pub(crate) async fn boot_cleanup(&self, temp_paths: &[PathBuf]) -> Result<u32, ErasureError> {
-        let mut deleted = self.pending.drain_pending().await?;
-        if !temp_paths.is_empty() {
-            deleted = deleted.saturating_add(self.pending.remove_after_commit(temp_paths).await?);
-        }
-        Ok(deleted)
+        // Beide synchronen I/O-Schritte in einem `spawn_blocking`-Hop bündeln (`M-3d-1`).
+        let pending = Arc::clone(&self.pending);
+        let temps = temp_paths.to_vec();
+        tokio::task::spawn_blocking(move || {
+            let mut deleted = pending.drain_pending_sync()?;
+            if !temps.is_empty() {
+                deleted = deleted.saturating_add(pending.remove_after_commit_sync(&temps)?);
+            }
+            Ok(deleted)
+        })
+        .await
+        .map_err(|e| ErasureError::Io(e.to_string()))?
     }
 
     pub(crate) fn attach_deps(&self, deps: StoreDeps) {
@@ -1122,9 +1149,11 @@ impl StoreErasureKernel {
         // Ausstehende Dateilöschungen können Nutzdaten außerhalb jeder Scanner-Sicht
         // tragen (alte Segmente/SSTables nach dem Manifest-Wechsel): nie `Sealed`, solange
         // die Liste nicht leer ist (WPS-06). Ein Versuch, sie abzuarbeiten, geht voraus.
+        // `snapshot_entries_sync` liest nur das In-Memory-Set; `has_outstanding` bleibt async,
+        // bis `pending_delete.rs` seine Hülle im Folgeschritt entfernt.
         if self.pending.has_outstanding().await? {
             self.pending.drain_pending().await?;
-            let outstanding_files = self.pending.snapshot_entries().await?.len();
+            let outstanding_files = self.pending.snapshot_entries_sync()?.len();
             if outstanding_files > 0 {
                 return Err(ErasureError::PendingUnlink { outstanding_files });
             }
@@ -1204,6 +1233,12 @@ impl StoreErasureKernel {
         }
         Ok(())
     }
+}
+
+/// Ergebnis der Batch-Validierung vor dem Schreiben von `PurgeStart`.
+struct PurgeBatchPlan {
+    results: Vec<(ErasureId, Arc<ResolvedScope>, u32)>,
+    to_start: Vec<(ErasureId, JournalRecord)>,
 }
 
 /// Gebündelte Siegel-Metadaten für die Übernahme in den Live-Zustand.
