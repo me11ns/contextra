@@ -35,31 +35,6 @@ fn test_model_fingerprint_hash_uniqueness_and_equality() {
 }
 
 #[test]
-/// Prüft Textdarstellung und JSON-Roundtrip aller Varianten von `RetrievalStrategy`.
-fn test_retrieval_strategy_variants_and_display() {
-    let v = RetrievalStrategy::Vector;
-    let t = RetrievalStrategy::Text;
-    let g = RetrievalStrategy::Graph;
-    let h = RetrievalStrategy::Hybrid;
-    let glob = RetrievalStrategy::Global {
-        max_community_nodes: Some(50),
-        min_community_size: Some(3),
-    };
-
-    assert_eq!(v.to_string(), "Vector");
-    assert_eq!(t.to_string(), "Text");
-    assert_eq!(g.to_string(), "Graph");
-    assert_eq!(h.to_string(), "Hybrid");
-    assert_eq!(glob.to_string(), "Global");
-
-    check_serde_json_roundtrip(&v);
-    check_serde_json_roundtrip(&t);
-    check_serde_json_roundtrip(&g);
-    check_serde_json_roundtrip(&h);
-    check_serde_json_roundtrip(&glob);
-}
-
-#[test]
 /// Prüft verschachtelte Token-Reservierungen und die selektive Rückerstattung beim Verwerfen.
 fn test_token_budget_reservations_and_concurrent_drops() {
     let budget = TokenBudget::new(2000, 200);

@@ -9,14 +9,6 @@
 //! der relationale (`Eq`, `Ne`, `Gt`, `Gte`, `Lt`, `Lte`, `In`, `NotIn`, `Exists`)
 //! und logische Operatoren (`And`, `Or`, `Not`) rein im Speicher gegen `serde_json::Value` auswertet.
 
-// FILE-CONTEXT
-// STAND: 2026-08-30T18:51:56Z (SESSION: e459bd5f)
-// ZWECK: Kanonische Metadata Filter DSL (FilterExpr) und Evaluierungs-Engine.
-// INVARIANTEN: Reines In-Memory Evaluieren gegen serde_json::Value ohne Nebenwirkungen.
-// HOTSPOTS: 20-220
-// NICHT-OFFENSICHTLICH: Legacy MetadataFilter aus contextra-engine konvertiert verlustfrei in FilterExpr.
-// SIEHE AUCH: rules/tag_taxonomy.md, DECISIONS.md
-
 use crate::{ContextraError, Result};
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +24,6 @@ pub const MAX_FILTER_VALUES: usize = 256;
 /// Metadata filter expressions for pre/post filtering.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-// ANCHOR[contextra-types:FILTER-EXPR]
 pub enum FilterExpr {
     /// Exact match: field == value
     Eq {

@@ -16,8 +16,6 @@ mod distance_metrics_and_embeddings_suite;
 mod erasure_types;
 #[path = "error_and_witness_suite.rs"]
 mod error_and_witness_suite;
-#[path = "error_dto_and_schema_suite.rs"]
-mod error_dto_and_schema_suite;
 #[path = "filter_expressions_suite.rs"]
 mod filter_expressions_suite;
 #[path = "golden_bytes_suite.rs"]
@@ -38,8 +36,6 @@ mod observation_suite;
 mod pub_fn_budget_suite;
 #[path = "serde_roundtrips_suite.rs"]
 mod serde_roundtrips_suite;
-#[path = "tenant_scope_isolation.rs"]
-mod tenant_scope_isolation;
 #[path = "wire_contract_suite.rs"]
 mod wire_contract_suite;
 #[path = "ws8_anchors_suite.rs"]

@@ -1,8 +1,8 @@
 #![allow(deprecated)]
-//! Integrations-Testsuite für Fehlerpfade, RequestContext und Saga-Protokolle.
+//! Integrations-Testsuite für Fehlerpfade, RequestContext und Restmessung.
 //! Stellt sicher, dass Restmessungstypen und Tombstones fehlerfrei interagieren.
 
-//! Error, Witness, Tombstone, and TenantScoped isolation test suite for `contextra-types`.
+//! Error, Witness, and Tombstone test suite for `contextra-types`.
 
 #![allow(
     clippy::unwrap_used,
@@ -32,16 +32,8 @@ fn test_request_context_creation_and_fields() {
 }
 
 #[test]
-/// Prüft `SagaRecord`-Hash-Felder und die Serialisierung aller `ScanMethod`-Varianten.
-fn test_saga_record_and_scan_methods() {
-    let hash = [0x55u8; 32];
-    let saga = SagaRecord::new(hash);
-    assert_eq!(saga.deleted_keys_hash, hash);
-
-    let json = serde_json::to_string(&saga).unwrap();
-    let deser: SagaRecord = serde_json::from_str(&json).unwrap();
-    assert_eq!(deser.deleted_keys_hash, hash);
-
+/// Prüft die Serialisierung aller `ScanMethod`-Varianten.
+fn test_scan_methods() {
     for method in [
         ScanMethod::Structural,
         ScanMethod::NotMeasured("compaction pending".to_string()),
@@ -51,37 +43,6 @@ fn test_saga_record_and_scan_methods() {
         let deser_m: ScanMethod = serde_json::from_str(&json_m).unwrap();
         assert_eq!(method, deser_m);
         assert!(!format!("{method:?}").is_empty());
-    }
-}
-
-#[test]
-/// Testet die Durchsetzung von Mandantengrenzen beim Entpacken mittels `into_inner_checked`.
-fn test_tenant_scoped_wrapper_and_checked_extraction() {
-    let tenant1 = TenantId::try_new(100).unwrap();
-    let tenant2 = TenantId::try_new(200).unwrap();
-
-    let scoped = TenantScoped::new(tenant1, "secret_data".to_string());
-    assert_eq!(scoped.tenant_id(), &tenant1);
-
-    // Mapped value
-    let mapped = scoped.map(|s| s.len());
-    assert_eq!(mapped.tenant_id(), &tenant1);
-
-    // Valid extraction
-    let val = mapped
-        .into_inner_checked(&tenant1)
-        .expect("Matching tenant must succeed");
-    assert_eq!(val, 11);
-
-    // Mismatched extraction
-    let scoped_mismatch = TenantScoped::new(tenant1, "sensitive_value".to_string());
-    let err = scoped_mismatch.into_inner_checked(&tenant2);
-    assert!(err.is_err());
-    if let Err(TenantScopeViolation::Mismatch { expected, actual }) = err {
-        assert_eq!(expected, tenant2);
-        assert_eq!(actual, tenant1);
-    } else {
-        panic!("Expected TenantScopeViolation error");
     }
 }
 
@@ -115,16 +76,5 @@ proptest! {
         // Bit 63 must always be set in encoded seq
         prop_assert!(SeqBitTombstone::is_tombstone(encoded_seq, flags));
         prop_assert_eq!(encoded_seq & !TOMBSTONE_BIT, seq & !TOMBSTONE_BIT);
-    }
-
-    #[test]
-        /// Property-Test: Unberechtigtes Entpacken mit abweichender TenantId schlägt immer fehl.
-    fn prop_tenant_scoped_isolation(t1_raw in 1u64..=1000, t2_raw in 1001u64..=2000, data in "\\PC*") {
-        let t1 = TenantId::try_new(t1_raw).unwrap();
-        let t2 = TenantId::try_new(t2_raw).unwrap();
-
-        let scoped = TenantScoped::new(t1, data.clone());
-        let err = scoped.into_inner_checked(&t2);
-        prop_assert!(err.is_err());
     }
 }

@@ -243,10 +243,6 @@ fn tst_ports_08_reexports_match_contextra_types() {
         TypeId::of::<contextra_types::TargetKind>()
     );
     assert_eq!(
-        TypeId::of::<contextra_ports::observer::TargetKind>(),
-        TypeId::of::<contextra_types::TargetKind>()
-    );
-    assert_eq!(
         TypeId::of::<contextra_ports::erasure::EraseTarget>(),
         TypeId::of::<contextra_types::EraseTarget>()
     );

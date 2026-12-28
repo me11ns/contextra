@@ -8,7 +8,7 @@
 use contextra_types::{
     BudgetStrategy, ContextChunk, ContextraError, DeploymentProfile, DocId, Edge, Embedding,
     Entity, EntityId, ErasureError, ErrorClass, FilterExpr, LayerErrorKind, ProfileId,
-    ResourceBudget, ResourceTracker, TokenBudget, TxId, WorkflowState,
+    ResourceBudget, ResourceTracker, TokenBudget,
 };
 use serde_json::json;
 
@@ -140,7 +140,6 @@ fn token_anzahl_saettigt_statt_ueberzulaufen() {
         token_count: usize::MAX,
         metadata: None,
         contextual_prefix: Some("praefix!".into()),
-        links: Vec::new(),
     };
     assert_eq!(chunk.combined_token_count(), usize::MAX);
 }
@@ -184,19 +183,4 @@ fn erschoepftes_token_budget_ist_eine_grenze_und_kein_interner_fehler() {
     );
     assert_eq!(fehler.class(), ErrorClass::Input);
     assert_eq!(budget.consumed(), 0);
-}
-
-#[test]
-fn graph_hash_nimmt_nur_hexziffern() {
-    let zustand = WorkflowState {
-        tx: TxId::new(1),
-        graph_hash: [0x05; 32],
-    };
-    let json = serde_json::to_string(&zustand).expect("serialisierbar");
-    assert_eq!(
-        serde_json::from_str::<WorkflowState>(&json).ok(),
-        Some(zustand)
-    );
-    let vorzeichen = json.replace("05", "+5");
-    assert!(serde_json::from_str::<WorkflowState>(&vorzeichen).is_err());
 }

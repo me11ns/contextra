@@ -21,13 +21,12 @@ use std::pin::Pin;
 
 /// Re-export canonical `contextra-types` submodules explicitly per Contract M3 / AR-10.
 pub use contextra_types::{
-    error, ids, model_fingerprint, refs, tenant_scope, types, witness, CatalogColId, ChunkSlot,
-    CollectionName, CollectionRef, CommitSeq, ContextChunk, ContextWindow, ContextraError, DocId,
-    DocKey, EntityId, ErasureId, FsClass, GenerationId, ModelFingerprint, OperatorRef,
-    QueryRewriteOutput, RequestContext, RerankResult, ResourceBudget, ResourceTracker, Result,
-    RetrievalStrategy, SagaRecord, ScanMethod, ScoredEntry, Seq, SubjectRef, TenantId, TenantRef,
-    TenantScopeViolation, TenantScoped, Timestamp, TokenBudget, TxId, WalTailAmbiguousDetail,
-    WorkflowState, MAX_REF_LEN,
+    error, ids, model_fingerprint, refs, types, witness, CatalogColId, ChunkSlot, CollectionName,
+    CollectionRef, CommitSeq, ContextChunk, ContextWindow, ContextraError, DocId, DocKey, EntityId,
+    ErasureId, FsClass, GenerationId, ModelFingerprint, OperatorRef, QueryRewriteOutput,
+    RequestContext, ResourceBudget, ResourceTracker, Result, ScanMethod, ScoredEntry, Seq,
+    SubjectRef, TargetKind, TenantId, TenantRef, Timestamp, TokenBudget, TxId,
+    WalTailAmbiguousDetail, MAX_REF_LEN,
 };
 
 /// Type alias for a pinned, heap-allocated `Future` that is `Send` and dyn-compatible.
@@ -46,8 +45,6 @@ pub mod commit_applier;
 pub mod commit_sink;
 /// Embedding provider and LLM generation traits.
 pub mod embedding;
-/// Unique ID generator port trait and atomic implementation.
-pub mod id_gen;
 /// Synchroner Persistenz-Port `IndexCache` für ableitbare Schichten (`Z-9`, `B-152`).
 pub mod index_cache;
 /// Kopf und Prüfungen der Index-Cache-Nutzlast (`B-43e`).
@@ -69,7 +66,7 @@ pub mod vector_index;
 /// Virtual File System (VFS) port interface and contracts.
 pub mod vfs;
 
-/// Environment abstractions (Clock, Rng, IdGen, MetricsSink) with sub-prelude.
+/// Environment abstractions (Clock, Rng, MetricsSink) with sub-prelude.
 pub mod env;
 /// Filesystem abstractions (Vfs, VfsFile) with sub-prelude.
 pub mod fs;
@@ -85,7 +82,6 @@ pub use clock::*;
 pub use commit_applier::*;
 pub use commit_sink::{CommitHandle, CommitSink, CommitStatus};
 pub use embedding::*;
-pub use id_gen::*;
 pub use index_cache::{IndexCache, IndexCacheMeta};
 pub use index_cache_format::{
     open_index_cache, seal_index_cache, CacheMiss, CacheReader, IndexCacheKind,
@@ -113,7 +109,6 @@ mod dyn_safety {
     fn _assert_dyn_embedding(_: Option<&dyn TextEmbeddingEngine>) {}
     fn _assert_dyn_clock(_: Option<&dyn Clock>) {}
     fn _assert_dyn_rng(_: Option<&dyn Rng>) {}
-    fn _assert_dyn_id_gen(_: Option<&dyn IdGen>) {}
     fn _assert_dyn_layer_scanner(_: Option<&dyn LayerScanner>) {}
     fn _assert_dyn_read_gate(_: Option<&dyn ReadGate>) {}
     fn _assert_dyn_erasure_layer(_: Option<&dyn ErasureLayer>) {}
@@ -122,7 +117,6 @@ mod dyn_safety {
     fn _assert_dyn_progress_sink(_: Option<&dyn ProgressSink>) {}
     fn _assert_dyn_cancel(_: Option<&dyn Cancel>) {}
     fn _assert_dyn_privileged_read(_: Option<&dyn PrivilegedRead>) {}
-    fn _assert_dyn_erasure_observer(_: Option<&dyn ErasureObserver>) {}
     fn _assert_dyn_vfs(_: Option<&dyn Vfs>) {}
     fn _assert_dyn_egress_policy(_: Option<&dyn crate::policy::EgressPolicy>) {}
     fn _assert_dyn_backup_source(_: Option<&dyn BackupSource>) {}
@@ -149,15 +143,7 @@ mod dyn_safety {
             TypeId::of::<contextra_types::Timestamp>()
         );
         assert_eq!(
-            TypeId::of::<crate::observer::Timestamp>(),
-            TypeId::of::<contextra_types::Timestamp>()
-        );
-        assert_eq!(
             TypeId::of::<crate::TargetKind>(),
-            TypeId::of::<contextra_types::TargetKind>()
-        );
-        assert_eq!(
-            TypeId::of::<crate::observer::TargetKind>(),
             TypeId::of::<contextra_types::TargetKind>()
         );
         assert_eq!(
@@ -177,7 +163,6 @@ mod dyn_safety {
         _assert_dyn_embedding(None);
         _assert_dyn_clock(None);
         _assert_dyn_rng(None);
-        _assert_dyn_id_gen(None);
         _assert_dyn_layer_scanner(None);
         _assert_dyn_read_gate(None);
         _assert_dyn_erasure_layer(None);
@@ -186,7 +171,6 @@ mod dyn_safety {
         _assert_dyn_progress_sink(None);
         _assert_dyn_cancel(None);
         _assert_dyn_privileged_read(None);
-        _assert_dyn_erasure_observer(None);
         _assert_dyn_vfs(None);
         _assert_dyn_egress_policy(None);
         _assert_dyn_backup_source(None);
@@ -201,7 +185,6 @@ mod dyn_safety {
 
 pub mod erasure;
 pub mod gate;
-pub mod observer;
 
 pub use erasure::{
     compute_plan_hash, AcceptReceipt, Cancel, DocScope, EraseRequest, ErasureKernel, ErasureLayer,
@@ -210,4 +193,3 @@ pub use erasure::{
     ResolvedScope, SealReceipt, Verdict,
 };
 pub use gate::{DiscardRule, GateDecision, RangeGate, ReadGate};
-pub use observer::{ErasureEvent, ErasureObserver, ObservedPhase, ObserverError, TargetKind};

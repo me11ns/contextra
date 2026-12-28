@@ -1,10 +1,9 @@
-//! Wissensgraphen-Elemente (`Entity`, `Edge`), `MemoryType`, `WorkflowState` und Verfallskonstanten.
+//! Wissensgraphen-Elemente (`Entity`, `Edge`), `MemoryType`, PPR-Konfiguration und Grenzwerte.
 //!
 //! # Architektur-Rolle: Ring 0 (Wissensgraph & Gedächtnismodelle)
 //!
 //! Dieses Modul enthält Strukturen für:
-//! - `WorkflowState`: Eingefrorener Workflow-Zustand mit Transaktions- und Graph-Hash als Savepoint.
-//! - `Entity`, `Edge`, `LinkRelation`: Wissensgraphen- und Zettelkasten-Primitive (A-MEM).
+//! - `Entity`, `Edge`: Wissensgraphen-Primitive.
 //! - `MemoryType`: Kognitive Einteilung (episodisch, semantisch, prozedural, working) mit Verfallsraten.
 //! - `PprConfig`: Konfigurationsparameter für Graph-Diffusionsalgorithmen (Personalized PageRank).
 
@@ -28,63 +27,9 @@ pub fn encode_hex(bytes: &[u8]) -> String {
     out
 }
 
-mod hex {
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub(super) fn serialize<S>(bytes: &[u8; 32], serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&super::encode_hex(bytes))
-    }
-
-    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<[u8; 32], D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let s = String::deserialize(deserializer)?;
-        if s.len() != 64 {
-            return Err(serde::de::Error::custom(format!(
-                "invalid hex string length {}, expected 64",
-                s.len()
-            )));
-        }
-        // `from_str_radix` nähme sonst ein Vorzeichen an (`+5`).
-        if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(serde::de::Error::custom("invalid hex digit"));
-        }
-        let mut bytes = [0u8; 32];
-        for (i, slot) in bytes.iter_mut().enumerate() {
-            let start = i * 2;
-            let end = start + 2;
-            let slice = s
-                .get(start..end)
-                .ok_or_else(|| serde::de::Error::custom("invalid hex slice"))?;
-            *slot = u8::from_str_radix(slice, 16).map_err(serde::de::Error::custom)?;
-        }
-        Ok(bytes)
-    }
-}
-
-/// Defines a frozen workflow state acting as a savepoint.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-// ANCHOR[contextra-types:MISC-WORKFLOW]
-pub struct WorkflowState {
-    /// Associated transaction.
-    pub tx: TxId,
-    /// Agent memory graph state footprint (BLAKE3 hash digest).
-    #[serde(with = "hex")]
-    pub graph_hash: [u8; 32],
-}
-
 // INVARIANT: Bit 63 der SeqNo markiert Tombstones.
 /// Bit mask for identifying tombstones in sequence numbers.
-// ANCHOR[contextra-types:MISC-TOMBSTONE-BIT]
 pub const TOMBSTONE_BIT: u64 = 1 << 63;
-
-/// Reserved metadata key for sequence-based document TTL expiration.
-// ANCHOR[contextra-types:MISC-EXPIRY-KEY]
-pub const EXPIRY_METADATA_KEY: &str = "__expires_at_seq";
 
 /// Maximum number of search results that any hybrid/vector/text search may return.
 ///
@@ -97,38 +42,10 @@ pub const EXPIRY_METADATA_KEY: &str = "__expires_at_seq";
 ///
 /// # DECISION-REF
 /// AGT-DB-003 — Boundary defence at Layer 2 against unbounded `k` from untrusted JSON-RPC.
-// ANCHOR[contextra-types:MISC-MAX-SEARCH-K]
 pub const MAX_SEARCH_K: usize = 1_000;
-
-/// Relationship types between Zettelkasten memory chunks (A-MEM).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-// ANCHOR[contextra-types:MISC-LINK]
-pub enum LinkRelation {
-    /// Target memory provides more detail or context.
-    Elaborates,
-    /// Target memory contradicts this memory.
-    Contradicts,
-    /// Target memory supersedes this memory, replacing its context.
-    Supersedes,
-    /// General reference without specific semantics.
-    References,
-}
-
-/// A directional link to another memory chunk in the Zettelkasten.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-// ANCHOR[contextra-types:MISC-MEMLINK]
-pub struct MemoryLink {
-    /// The target document ID.
-    pub target: DocId,
-    /// The type of relationship.
-    pub relation: LinkRelation,
-    /// The transaction ID when this link was created.
-    pub created_at_tx: TxId,
-}
 
 /// Represents a canonical node in the knowledge graph.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-// ANCHOR[contextra-types:MISC-ENTITY]
 pub struct Entity {
     /// Unique entity ID.
     pub id: EntityId,
@@ -217,7 +134,6 @@ impl Entity {
 /// Im Gegensatz dazu ist `contextra_graph::csr::types::Edge` (bzw. `CsrEdge`) ein speicherkompakter
 /// Adjazenz-Eintrag der CSR-Graphengine für hochperformante SIMD-Traversierungen.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-// ANCHOR[contextra-types:MISC-EDGE]
 pub struct Edge {
     /// Source entity identifier.
     pub from: EntityId,
@@ -340,7 +256,6 @@ impl Edge {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
-// ANCHOR[contextra-types:MISC-MEMTYPE]
 pub enum MemoryType {
     /// Episodisches Gedächtnis: Erlebnisse, Unterhaltungen, zeitlich verankerte Ereignisse.
     /// Retrieval: Zeitliche Nähe und Relevanz zur aktuellen Session.
@@ -409,7 +324,6 @@ impl MemoryType {
 /// Selection of algorithm strategy for Personalized PageRank (PPR).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
-// ANCHOR[contextra-types:MISC-PPRALG]
 pub enum PprAlgorithm {
     /// Auto heuristic dispatch based on seed count (ForwardPush for <= 100 seeds, DensePowerIteration otherwise).
     #[default]
@@ -424,7 +338,6 @@ pub enum PprAlgorithm {
 
 /// Configuration parameters for Personalized PageRank (PPR).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-// ANCHOR[contextra-types:MISC-PPRCFG]
 pub struct PprConfig {
     /// Damping factor (probability of continuing random walk vs restarting). Default: 0.85.
     pub damping_factor: f32,
@@ -462,7 +375,6 @@ impl Default for PprConfig {
 /// Mode for automatic OpenIE entity extraction during document ingestion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-// ANCHOR[contextra-types:MISC-EXTRACTMODE]
 pub enum AutoExtractionMode {
     /// Automatic entity extraction is enabled.
     Enabled,

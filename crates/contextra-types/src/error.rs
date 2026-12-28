@@ -13,14 +13,6 @@
 //!   ohne Downstream-Gleichheitsprüfungen (`match`) zu brechen.
 //! - Keine Panics: Alle Hilfs- und Konvertierungsmethoden sind panic-frei.
 
-// FILE-CONTEXT
-// STAND: 2026-08-30T21:51:46Z (SESSION: a43b7682)
-// ZWECK: Kanonische unified ContextraError Enum für den gesamten Workspace.
-// INVARIANTEN: Zero-Panic via ? propagation; #[non_exhaustive] für binäre Abwärtskompatibilität. KEINE neue Error-Enum in anderen Crates anlegen.
-// HOTSPOTS: 20-180
-// NICHT-OFFENSICHTLICH: Neue Fehler-Varianten NUR unten anhängen; Downstream-Crates brauchen Wildcard-Match arm.
-// SIEHE AUCH: rules/tag_taxonomy.md, DECISIONS.md
-
 // INVARIANT: Einzige Error-Enum für den gesamten Workspace.
 // Neue Varianten nur ANHÄNGEN (niemals umsortieren) → binäre Kompatibilität.
 // DOWNSTREAM: contextra-store, contextra-index, contextra-engine konvertieren via `?` und `From`.
@@ -32,7 +24,6 @@ use thiserror::Error;
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 #[repr(transparent)]
-// ANCHOR[contextra-types:ERR-002]
 pub struct StepId(pub u64);
 
 impl StepId {
@@ -265,7 +256,6 @@ pub struct WalTailAmbiguousDetail {
 }
 
 /// Convenience alias for `Result<T, ContextraError>`.
-// ANCHOR[contextra-types:ERR-004]
 pub type Result<T> = std::result::Result<T, ContextraError>;
 
 /// Unified error type for all `Contextra` operations across the entire workspace.
@@ -279,7 +269,6 @@ pub type Result<T> = std::result::Result<T, ContextraError>;
 /// New variants are appended strictly to the bottom of the enum to preserve binary and FFI compatibility.
 #[derive(Error, Debug)]
 #[non_exhaustive]
-// ANCHOR[contextra-types:ERR-005]
 pub enum ContextraError {
     // ═══ Core & Logic ═══
     /// Internal engine logic error.
@@ -398,7 +387,7 @@ pub enum ContextraError {
     Serialization(Box<str>),
 
     /// JSON processing error wrapper. Die Anzeige enthält nur Fehlerklasse und Position, nie
-    /// Eingabewerte (`invalid type: string "…"` würde Nutzdaten in Logs und DTOs tragen, S9).
+    /// Eingabewerte (`invalid type: string "…"` würde Nutzdaten in Logs tragen, S9).
     #[error("JSON error: {}", json_error_summary(.0))]
     Json(#[from] serde_json::Error),
 
@@ -588,7 +577,7 @@ pub enum ContextraError {
     /// A panic was caught at a call boundary (`B-101`, `D-204`: `CTX_ERR_PANIC`; `DR2-20`).
     ///
     /// Carries only the boundary or a category. The panic message itself may contain user data
-    /// and must not be copied in here: this text ends up in logs and DTOs.
+    /// and must not be copied in here: this text ends up in logs.
     #[error("Panic caught at call boundary: {0}")]
     Panic(Box<str>),
     /// The filesystem turned read-only (`EROFS`, e.g. `ext4 errors=remount-ro`; `DR1-16`).
@@ -737,7 +726,6 @@ impl ContextraError {
     }
 
     /// Creates a `LimitExceeded` error.
-    // ANCHOR[contextra-types:ERR-FN-LIMIT_EXCEEDED]
     pub fn limit_exceeded(limit: usize, context: impl Into<String>) -> Self {
         Self::LimitExceeded(Box::new(LimitExceededDetail {
             limit,
@@ -746,7 +734,6 @@ impl ContextraError {
     }
 
     /// Creates a `ModelLoad` error.
-    // ANCHOR[contextra-types:ERR-FN-MODEL_LOAD]
     pub fn model_load(path: impl Into<String>, reason: impl Into<String>) -> Self {
         Self::ModelLoad(Box::new(ModelLoadDetail {
             path: path.into(),
@@ -755,7 +742,6 @@ impl ContextraError {
     }
 
     /// Creates an `OrphanedVectorReference` error.
-    // ANCHOR[contextra-types:ERR-FN-ORPHANED_VECTOR_REFERENCE]
     pub fn orphaned_vector_reference(
         doc_id: impl Into<String>,
         index_id: impl Into<String>,
@@ -767,7 +753,6 @@ impl ContextraError {
     }
 
     /// Creates a `CapabilityUnsupported` error.
-    // ANCHOR[contextra-types:ERR-FN-CAPABILITY_UNSUPPORTED]
     pub fn capability_unsupported(
         capability: impl Into<String>,
         reason: impl Into<String>,
@@ -778,13 +763,11 @@ impl ContextraError {
         }))
     }
     /// Creates an `InvalidInput` error from any displayable value.
-    // ANCHOR[contextra-types:ERR-FN-INVALID_INPUT]
     pub fn invalid_input(msg: impl Into<String>) -> Self {
         Self::InvalidInput(msg.into().into_boxed_str())
     }
 
     /// Creates a `WalCorruption` error.
-    // ANCHOR[contextra-types:ERR-FN-WAL_CORRUPTION]
     pub fn wal_corruption(offset: u64, reason: impl Into<String>) -> Self {
         Self::WalCorruption(Box::new(WalCorruptionDetail {
             segment: 0,
@@ -803,7 +786,6 @@ impl ContextraError {
     }
 
     /// Creates a `ChecksumMismatch` error.
-    // ANCHOR[contextra-types:ERR-FN-CHECKSUM_MISMATCH]
     pub fn checksum_mismatch(path: impl Into<String>, block_id: u64) -> Self {
         Self::ChecksumMismatch(Box::new(ChecksumMismatchDetail {
             path: path.into(),
@@ -812,7 +794,6 @@ impl ContextraError {
     }
 
     /// Creates a `CrossDeviceLink` error.
-    // ANCHOR[contextra-types:ERR-FN-CROSS_DEVICE_LINK]
     pub fn cross_device_link(
         source_path: impl Into<String>,
         target_path: impl Into<String>,
@@ -824,7 +805,6 @@ impl ContextraError {
     }
 
     /// Creates a `WalTruncationDetected` error.
-    // ANCHOR[contextra-types:ERR-FN-WAL_TRUNCATION_DETECTED]
     pub fn wal_truncation_detected(expected_hmac: [u8; 32], actual_hmac: [u8; 32]) -> Self {
         Self::WalTruncationDetected(Box::new(WalTruncationDetectedDetail {
             expected_hmac,
@@ -833,7 +813,6 @@ impl ContextraError {
     }
 
     /// Returns `true` if this error represents an optimistic concurrency control (OCC) conflict or stale read.
-    // ANCHOR[contextra-types:ERR-FN-IS_OCC_CONFLICT]
     pub fn is_occ_conflict(&self) -> bool {
         matches!(self, Self::StaleRead(_) | Self::Conflict(_))
     }
@@ -1353,22 +1332,6 @@ mod tests {
             err_chk,
             ContextraError::ChecksumMismatch(ref d) if d.path == "/var/data.sst" && d.block_id == 7
         ));
-    }
-
-    #[test]
-    fn test_dto_with_details_override() {
-        use crate::error_dto::ContextraErrorDto;
-        let dto = ContextraErrorDto::with_details(
-            "CustomKind",
-            "Custom message",
-            serde_json::json!({"trace_id": "12345"}),
-        );
-        assert_eq!(dto.kind, "CustomKind");
-        assert_eq!(dto.message, "Custom message");
-        assert_eq!(
-            dto.details.expect("details present").get("trace_id"),
-            Some(&serde_json::json!("12345"))
-        );
     }
 
     #[test]

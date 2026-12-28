@@ -10,12 +10,6 @@
 //! Dieses Modul definiert:
 //! - `ScanMethod`: Angewandte Methodik bei der Restprüfung der Speicherschichten (deprecated).
 //! - `RequestContext`: Autorisierungskontext mit `TenantId` und `TxId`.
-//! - `SagaRecord`: Transaktions-Hash-Zusammenfassung für Lösch-Sagas.
-
-// FILE-CONTEXT
-// ZWECK: Typsichere Restmessung und Basistypen für physische Löschnachweise (§4.2, §20.5, INV-WITNESS-MINT-1).
-// INVARIANTEN: LayerWitness liegt ausschließlich in contextra-ports::scanner.
-// HOTSPOTS: [1-40]
 
 #![forbid(unsafe_code)]
 //!   Residual measurement and context types (§4.2, §20.5).
@@ -29,10 +23,8 @@
 
 use serde::{Deserialize, Serialize};
 
-// ANCHOR[contextra-types:WITNESS-001]
 /// Scanner methodology applied during storage residue verification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-// ANCHOR[contextra-types:WIT-001]
 pub enum ScanMethod {
     /// Direct structural scan of storage files, indices, or tables.
     Structural,
@@ -42,10 +34,8 @@ pub enum ScanMethod {
     FeatureDisabled,
 }
 
-// ANCHOR[contextra-types:WITNESS-002]
 /// Request context containing tenant and transaction identity for deletion operations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-// ANCHOR[contextra-types:WIT-002]
 pub struct RequestContext {
     /// Tenant identifier for authorization and scope isolation.
     pub tenant_id: crate::TenantId,
@@ -54,7 +44,6 @@ pub struct RequestContext {
 }
 
 impl RequestContext {
-    // ANCHOR[contextra-types:WITNESS-003]
     /// Creates a new `RequestContext`.
     ///
     /// # Parameter
@@ -62,25 +51,5 @@ impl RequestContext {
     /// - `tx_id`: Zugeordnete Transaktions-ID.
     pub fn new(tenant_id: crate::TenantId, tx_id: crate::TxId) -> Self {
         Self { tenant_id, tx_id }
-    }
-}
-
-// ANCHOR[contextra-types:WITNESS-004]
-/// Saga record containing deletion tracking state and digests.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-// ANCHOR[contextra-types:WIT-003]
-pub struct SagaRecord {
-    /// BLAKE3 hash of deleted keys.
-    pub deleted_keys_hash: [u8; 32],
-}
-
-impl SagaRecord {
-    // ANCHOR[contextra-types:WITNESS-005]
-    /// Creates a new `SagaRecord`.
-    ///
-    /// # Parameter
-    /// - `deleted_keys_hash`: BLAKE3-Hash der zu löschenden Schlüssel.
-    pub fn new(deleted_keys_hash: [u8; 32]) -> Self {
-        Self { deleted_keys_hash }
     }
 }

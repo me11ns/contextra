@@ -72,7 +72,6 @@ fn test_serde_invalid_json_payloads_rejected() {
     // Invalid enum variants
     assert!(serde_json::from_str::<DistanceMetric>("\"UnknownMetric\"").is_err());
     assert!(serde_json::from_str::<MemoryType>("\"UnknownType\"").is_err());
-    assert!(serde_json::from_str::<LinkRelation>("\"NonExistent\"").is_err());
     assert!(serde_json::from_str::<Signal>("\"InvalidSignal\"").is_err());
     assert!(serde_json::from_str::<OnSignalFailure>("\"InvalidPolicy\"").is_err());
 }
@@ -87,11 +86,6 @@ fn test_serde_complex_nested_structures() {
         token_count: 15,
         metadata: Some(serde_json::json!({"tags": ["rust", "database"]})),
         contextual_prefix: Some("Overview".to_string()),
-        links: vec![MemoryLink {
-            target: DocId::new(202),
-            relation: LinkRelation::Elaborates,
-            created_at_tx: TxId::new(5),
-        }],
     };
 
     let window = ContextWindow {
@@ -103,34 +97,6 @@ fn test_serde_complex_nested_structures() {
     let window_json = serde_json::to_string(&window).unwrap();
     let window_deser: ContextWindow = serde_json::from_str(&window_json).unwrap();
     assert_eq!(window_deser.chunks.len(), 1);
-    assert_eq!(
-        window_deser
-            .chunks
-            .first()
-            .unwrap()
-            .links
-            .first()
-            .unwrap()
-            .relation,
-        LinkRelation::Elaborates
-    );
-}
-
-#[test]
-/// Prüft die hexadezimale Serialisierung des 32-Byte-Hashes in `WorkflowState`.
-fn test_workflow_state_hex_serialization() {
-    let hash = [0x12u8; 32];
-    let state = WorkflowState {
-        tx: TxId::new(42),
-        graph_hash: hash,
-    };
-
-    let json = serde_json::to_string(&state).unwrap();
-    assert!(json.contains("1212121212121212121212121212121212121212121212121212121212121212"));
-
-    let deser: WorkflowState = serde_json::from_str(&json).unwrap();
-    assert_eq!(deser.graph_hash, hash);
-    assert_eq!(deser.tx, TxId::new(42));
 }
 
 #[test]
@@ -163,7 +129,6 @@ fn debug_ausgaben_enthalten_keine_dokumentinhalte() {
         token_count: 3,
         metadata: Some(serde_json::json!({"mail": "GEHEIM-METADATEN"})),
         contextual_prefix: Some("GEHEIM-PREFIX".into()),
-        links: Vec::new(),
     };
     let rewrite = contextra_types::QueryRewriteOutput::new(
         Some("GEHEIM-TEXTANFRAGE".into()),
@@ -178,4 +143,13 @@ fn debug_ausgaben_enthalten_keine_dokumentinhalte() {
     let ausgabe = format!("{chunk:?} {chunk:#?} {rewrite:?} {entry:?}");
     assert!(!ausgabe.contains("GEHEIM"), "{ausgabe}");
     assert!(ausgabe.contains("doc_id"), "{ausgabe}");
+}
+
+#[test]
+/// Vor B-102 gespeicherte Chunks tragen `links`; sie müssen lesbar bleiben.
+fn chunk_mit_frueherem_links_feld_bleibt_lesbar() {
+    let alt = r#"{"doc_id":7,"content":"a","relevance":0.5,"token_count":1,"metadata":null,
+        "links":[{"target":8,"relation":"Elaborates","created_at_tx":5}]}"#;
+    let chunk: ContextChunk = serde_json::from_str(alt).unwrap();
+    assert_eq!(chunk.doc_id, DocId::new(7));
 }

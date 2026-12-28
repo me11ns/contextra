@@ -19,7 +19,7 @@ Durch die Verwendung von Ports existieren keine direkten Abhängigkeiten zwische
 - **Features:** keine.
 
 ## Modul-Übersicht & Sub-Preludes
-- **`env`:** Injektion der Umgebung (`Clock`, `Rng`, `IdGen`, `MetricsSink`). Sub-Prelude: `contextra_ports::env::prelude::*`.
+- **`env`:** Injektion der Umgebung (`Clock`, `Rng`, `MetricsSink`). Sub-Prelude: `contextra_ports::env::prelude::*`.
 - **`fs`:** Virtuelles Dateisystem (`Vfs`, `VfsFile`, `VfsOpenOptions`, `VerifiedVia`). Sub-Prelude: `contextra_ports::fs::prelude::*`.
 - **`storage`:** Key-Value- und LSM-Speicherabstraktionen (`StorageEngine`). Die synchronen Ports `KvRead`, `CommitSink` und `IndexCache` sind angelegt; nach `D-207` ersetzen sie `StorageEngine` (`B-152`, `B-153`).
 - **`index_cache` / `index_cache_format`:** `IndexCache` (ersetzbarer Cache abgeleiteter Indizes), Nutzlastkopf (`seal_index_cache`, `open_index_cache`), Fehlgrund `CacheMiss` und `CacheReader` (`B-43e`). Layout: `docs/SPEC-IMPL-DR2.md` §4.1.

@@ -193,7 +193,6 @@ fn test_context_chunk_text_and_token_methods() {
         token_count: 10,
         metadata: None,
         contextual_prefix: None,
-        links: Vec::new(),
     };
 
     assert_eq!(
@@ -210,7 +209,6 @@ fn test_context_chunk_text_and_token_methods() {
         token_count: 10,
         metadata: None,
         contextual_prefix: Some("Contextual Header Prefix".to_string()), // 24 chars -> +6 tokens
-        links: Vec::new(),
     };
 
     assert_eq!(
@@ -233,13 +231,6 @@ fn test_query_rewrite_output_methods() {
         vec!["entity_a".to_string()],
     );
     assert!(!full_rewrite.is_empty());
-}
-
-#[test]
-/// Prüft die Bytegrößen von `DocIdWidth`.
-fn test_schema_versions_and_doc_id_width() {
-    let width_default = DocIdWidth::current();
-    assert_eq!(width_default, DocIdWidth::Bit64);
 }
 
 #[test]
@@ -321,26 +312,12 @@ fn test_all_error_variant_constructors_and_helpers() {
 }
 
 #[test]
-/// Prüft Schritt-IDs (`StepId`) und die Formatierung aller Retrieval-Strategien.
-fn test_retrieval_strategy_and_step_id() {
+/// Prüft Schritt-IDs (`StepId`).
+fn test_step_id() {
     let s = StepId::new(1001);
     assert_eq!(s.inner(), 1001);
     assert_eq!(format!("{s}"), "StepId(1001)");
     assert_eq!(StepId::from(1001), s);
-
-    for strat in [
-        RetrievalStrategy::Vector,
-        RetrievalStrategy::Text,
-        RetrievalStrategy::Graph,
-        RetrievalStrategy::Hybrid,
-        RetrievalStrategy::Global {
-            max_community_nodes: Some(10),
-            min_community_size: Some(2),
-        },
-    ] {
-        let disp = format!("{strat}");
-        assert!(!disp.is_empty());
-    }
 }
 
 #[test]

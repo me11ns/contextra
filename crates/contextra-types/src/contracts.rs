@@ -97,7 +97,7 @@ impl TryFrom<u8> for WallTrust {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum FusionMode {
-    /// Gewichtete Reciprocal Rank Fusion (`RRF_K = 60`).
+    /// Gewichtete Reciprocal Rank Fusion (`RRF_K`, `docs/SPEC.md` §8.2).
     #[default]
     WeightedRrf,
     /// Konvexe Kombination normalisierter Rohscores (1.1-Anker).

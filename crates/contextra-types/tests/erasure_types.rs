@@ -7,9 +7,8 @@
 )]
 
 use contextra_types::{
-    ContextraError, ContextraErrorDto, Cursor, EraseTarget, ErasureError, ErasureException,
-    ErasureId, ErasureState, ErasureStatus, Guarantee, LayerErrorKind, LayerState, LayerStatus,
-    TargetKind, TenantId,
+    ContextraError, Cursor, EraseTarget, ErasureError, ErasureException, ErasureId, ErasureState,
+    ErasureStatus, Guarantee, LayerErrorKind, LayerState, LayerStatus, TargetKind, TenantId,
 };
 use proptest::prelude::*;
 
@@ -200,7 +199,7 @@ fn tst_types_02_delimiter_collision_resistance() {
     assert_ne!(a.canonical_bytes(), b.canonical_bytes());
 }
 
-/// TST-TYPES-03: Golden-Test für `canonical_bytes`, `target_hash`, JSON-Feldnamen und `ContextraErrorDto`.
+/// TST-TYPES-03: Golden-Test für `canonical_bytes`, `target_hash`, JSON-Feldnamen.
 #[test]
 fn tst_types_03_golden_bytes_and_json_contract() {
     let target = EraseTarget::Document {
@@ -264,15 +263,6 @@ fn tst_types_03_golden_bytes_and_json_contract() {
     ] {
         assert!(obj.contains_key(field), "missing field {field}");
     }
-
-    // Golden DTO for ContextraError::Erased (§6.3)
-    let dto = ContextraErrorDto::from(&ContextraError::Erased);
-    assert_eq!(dto.kind, "ERASED");
-    assert!(dto.details.is_none());
-    assert_eq!(
-        dto.message,
-        "Operation rejected: target is subject to erasure"
-    );
 }
 
 /// TST-TYPES-04: `Guarantee`-Invariante; `meet` ist kommutativ, assoziativ, idempotent.

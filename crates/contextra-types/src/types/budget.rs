@@ -8,17 +8,11 @@
 //! - `ResourceTracker`: Speicherüberwachung (RAM) mit automatischem Backpressure-Signal
 //!   (`has_memory_capacity`), wenn die 95%-Grenze erreicht wird.
 //!
+//! - `SearchBudget`/`DegradedSignal`: Fristgebundene Suche (`B-45a`, `D-186`).
+//!
 //! # Invarianten
 //! - Atomare Zähler mit `Ordering::Acquire`, `Ordering::Release` und `compare_exchange_weak`.
 //! - Sättigende Subtraktion (`saturating_sub`) verhindert Underflow-Wrapping bei Speicherfreigaben.
-
-// FILE-CONTEXT
-// STAND: 2026-08-30T18:51:56Z (SESSION: e459bd5f)
-// ZWECK: Token- und Resource-Budget-Management mit atomarem Tracking & Memory Backpressure.
-// INVARIANTEN: Atomares Memory Tracking; MemoryBudgetExceeded bei >95% Kapazität.
-// HOTSPOTS: 40-220
-// NICHT-OFFENSICHTLICH: TokenBudget reserviert Puffer für System-Prompts & Antworten in ContextManager.
-// SIEHE AUCH: rules/tag_taxonomy.md, DECISIONS.md
 
 //! # Architektur
 //! Implementiert den `ResourceTracker`, der den Speicherverbrauch überwacht
@@ -31,11 +25,12 @@
 use crate::error::{ContextraError, Result};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
 /// Strategie für Token-Budget-Management.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-// ANCHOR[contextra-types:BUDGET-STRAT]
 pub enum BudgetStrategy {
     /// Konservativ: 80% des Limits als sicherer Puffer (Standard)
     Conservative,
@@ -47,7 +42,6 @@ pub enum BudgetStrategy {
 
 /// Token budget configuration for LLM context management.
 #[derive(Debug)]
-// ANCHOR[contextra-types:BUDGET-TOKEN]
 pub struct TokenBudget {
     /// Maximum total token limit.
     pub limit: usize,
@@ -127,7 +121,6 @@ impl<'de> Deserialize<'de> for TokenBudget {
 
 /// RAII reservation structure for guaranteed atomicity & drop-refund against double-spend.
 #[derive(Debug)]
-// ANCHOR[contextra-types:BUDGET-RESERVE]
 pub struct Reservation<'a> {
     budget: &'a TokenBudget,
     amount: usize,
@@ -285,7 +278,6 @@ impl Default for TokenBudget {
 
 /// Resource budget for memory management.
 #[derive(Debug, Clone, Copy)]
-// ANCHOR[contextra-types:BUDGET-RESOURCE]
 pub struct ResourceBudget {
     /// Maximum allowed memory usage in bytes.
     pub memory_limit: u64,
@@ -301,7 +293,6 @@ impl Default for ResourceBudget {
 
 /// Tracks resource usage against a budget.
 #[derive(Debug)]
-// ANCHOR[contextra-types:BUDGET-TRACKER]
 pub struct ResourceTracker {
     /// The configured budget.
     budget: ResourceBudget,
@@ -400,7 +391,94 @@ impl ResourceTracker {
     }
 }
 
-// INTENT: Resource Tracker (Memory Budget & Backpressure) verified by 5 tests.
+pub use crate::constants::DEADLINE_CHECK_STRIDE;
+
+/// Komponente, die bei Fristablauf oder Engpass ein Degradierungssignal auslöst (`D-186`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum DegradedSignal {
+    /// Wartezeit auf einen Such-Slot war erschöpft.
+    AdmissionQueue,
+    /// Aufbau des Suchbereichs (`QueryScope`) wurde unterbrochen.
+    Scope,
+    /// Volltextsuche lieferte ein Teilergebnis.
+    Text,
+    /// Vektorsuche lieferte ein Teilergebnis.
+    Vector,
+    /// Die Graph-Suche wurde abgebrochen oder ausgelassen.
+    Graph,
+    /// Einbetten der Suchanfrage fiel aus oder überschritt die Frist.
+    Embedder,
+    /// Nachladen von Treffertexten wurde wegen Fristablauf gekürzt.
+    Hydration,
+    /// Ein Index holt noch auf und ist nur teilweise sichtbar.
+    IndexCatchingUp,
+}
+
+/// Geteiltes Suchbudget mit harter Frist und 80-%-Signalgrenze (`B-45a`, `D-186`).
+///
+/// Klone teilen sich denselben Abbruchzustand (`cancel`).
+#[derive(Debug, Clone)]
+pub struct SearchBudget {
+    /// Monotone Startzeit in Nanosekunden (`Clock::monotonic_nanos`).
+    pub start_ns: u64,
+    /// Harte Gesamtfrist in Nanosekunden (über `saturating_add` berechnet).
+    pub deadline_ns: u64,
+    /// Frist für parallele Suchsignale (80 % des Gesamtbudgets ab `start_ns`).
+    pub signal_deadline_ns: u64,
+    /// Gemeinsames Abbruchflag über alle Klone hinweg.
+    pub cancel: Arc<AtomicBool>,
+}
+
+impl SearchBudget {
+    /// Erzeugt ein Budget ab `start_ns` für die Gesamtdauer `total`.
+    #[must_use]
+    pub fn new(start_ns: u64, total: Duration) -> Self {
+        let total_ns = u64::try_from(total.as_nanos()).unwrap_or(u64::MAX);
+        let signal_ns = total_ns / 5 * 4;
+        Self {
+            start_ns,
+            deadline_ns: start_ns.saturating_add(total_ns),
+            signal_deadline_ns: start_ns.saturating_add(signal_ns),
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// `true`, wenn `now_ns >= deadline_ns` oder über `cancel` abgebrochen wurde.
+    #[must_use]
+    pub fn is_expired(&self, now_ns: u64) -> bool {
+        now_ns >= self.deadline_ns || self.is_cancelled()
+    }
+
+    /// Wie [`Self::is_expired`], aber mit der früheren Grenze der Signalsuche: Der Rest des
+    /// Budgets gehört Fusion und Hydration.
+    #[must_use]
+    pub fn signal_expired(&self, now_ns: u64) -> bool {
+        now_ns >= self.signal_deadline_ns || self.is_expired(now_ns)
+    }
+
+    /// Verbleibende Zeit bis zur Gesamtfrist; `0` nach Ablauf oder Abbruch.
+    #[must_use]
+    pub fn remaining_ns(&self, now_ns: u64) -> u64 {
+        if self.is_cancelled() {
+            0
+        } else {
+            self.deadline_ns.saturating_sub(now_ns)
+        }
+    }
+
+    /// Bricht die Suche ab; wirkt auf alle Klone.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+
+    /// `true` nach [`Self::cancel`] an diesem oder einem Klon.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Acquire)
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -643,5 +721,56 @@ mod tests {
         assert_eq!(success_count, 1);
         assert_eq!(fail_count, 1);
         assert_eq!(budget.consumed(), 600);
+    }
+}
+
+#[cfg(test)]
+mod such_budget_tests {
+    use super::*;
+
+    #[test]
+    fn budget_abgelaufen_bei_now_gleich_deadline() {
+        let budget = SearchBudget::new(1_000, Duration::from_millis(100));
+        assert_eq!(budget.deadline_ns, 100_001_000);
+        assert_eq!(budget.signal_deadline_ns, 80_001_000);
+        assert!(!budget.is_expired(100_000_999));
+        assert!(budget.is_expired(budget.deadline_ns));
+    }
+
+    #[test]
+    fn budget_saturiert_bei_ueberlauf() {
+        let budget = SearchBudget::new(u64::MAX - 10, Duration::from_secs(10));
+        assert_eq!(budget.deadline_ns, u64::MAX);
+    }
+
+    #[test]
+    fn signalgrenze_liegt_vor_der_gesamtfrist() {
+        let budget = SearchBudget::new(0, Duration::from_nanos(100));
+        assert!(!budget.signal_expired(79));
+        assert!(budget.signal_expired(80));
+        assert!(!budget.is_expired(80));
+        assert_eq!(budget.remaining_ns(80), 20);
+        assert_eq!(budget.remaining_ns(101), 0);
+    }
+
+    #[test]
+    fn cancel_beendet_beide_grenzen() {
+        let budget = SearchBudget::new(0, Duration::from_secs(1));
+        let klon = budget.clone();
+        assert!(!klon.is_cancelled());
+        budget.cancel();
+        assert!(klon.is_cancelled());
+        assert!(klon.signal_expired(0) && klon.is_expired(0));
+        assert_eq!(klon.remaining_ns(0), 0);
+    }
+
+    #[test]
+    fn abbruch_wirkt_ueber_klone() {
+        let budget = SearchBudget::new(0, Duration::from_secs(5));
+        let clone = budget.clone();
+        assert!(!clone.cancel.load(Ordering::Acquire));
+        budget.cancel.store(true, Ordering::Release);
+        assert!(clone.cancel.load(Ordering::Acquire));
+        assert!(clone.is_expired(1));
     }
 }

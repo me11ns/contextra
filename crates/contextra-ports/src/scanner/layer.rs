@@ -1,8 +1,3 @@
-// FILE-CONTEXT
-// ZWECK: Definition der Schichten und Scantechniken (Vertrag V1, §12.7.4).
-// INVARIANTEN: Schichten und Scantechniken definieren typsichere Parameter für Nachweis-Sessions.
-// HOTSPOTS: [1-80]
-
 #![forbid(unsafe_code)]
 
 use serde::{Deserialize, Serialize};

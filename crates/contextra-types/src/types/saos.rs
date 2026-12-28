@@ -4,7 +4,7 @@
 //!
 //! Dieses Modul stellt bereit:
 //! - `FusionWeights`: Auf 1.0 normalisierte Gewichte für Vektor-, Text- und Graph-Signale.
-//! - `ContextChunk` & `ContextWindow`: Für LLMs aufbereitete Textsegmente inklusive Tokenzählung und Zettelkasten-Links.
+//! - `ContextChunk` & `ContextWindow`: Für LLMs aufbereitete Textsegmente inklusive Tokenzählung.
 
 use super::domain::DocId;
 use crate::error::{ContextraError, Result};
@@ -13,21 +13,16 @@ use serde::{Deserialize, Serialize};
 /// Normalized fusion weights for hybrid search.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "FusionWeightsRoh", deny_unknown_fields)]
-// ANCHOR[contextra-types:SAOS-WEIGHTS]
 pub struct FusionWeights {
     vector: f32,
     text: f32,
     graph: f32,
-    /// Reserved for future metadata-signal fusion; currently always 0.0. Do not expose a public constructor parameter for this until the fusion logic is implemented (see TRACKING-ISSUE #144).
+    /// Reserved for future metadata-signal fusion; currently always 0.0. Do not expose a public constructor parameter for this until the fusion logic is implemented.
     metadata: f32,
 }
 
-/// Default-RRF-Gewichte (Vektor, Text, Graph): `1.0 : 0.65 : 0.35` (`docs/SPEC.md` §8.2),
-/// auf Summe 1 normiert. Die RRF-Reihenfolge hängt nur vom Verhältnis ab.
-/// Zentrale RRF-Konstante `k` (SPEC §8.3, Invariante `I-RNK-2`).
-pub const RRF_K: u32 = 60;
-
-/// Kanonische Standard-RRF-Gewichte `(vector, text, graph)` nach SPEC §8.3.
+/// Standardgewichte `(vector, text, graph)`: Verhältnis `1.0 : 0.65 : 0.35` (`docs/SPEC.md` §8.2),
+/// auf Summe 1 normiert; die RRF-Reihenfolge hängt nur vom Verhältnis ab.
 pub const DEFAULT_RRF_WEIGHTS: (f32, f32, f32) = (0.5, 0.325, 0.175);
 
 /// Ungeprüfte Wire-Form von [`FusionWeights`]; die Prüfung läuft über [`FusionWeights::new`].
@@ -117,7 +112,6 @@ impl FusionWeights {
 
 /// A chunk of context for LLM budget allocation.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-// ANCHOR[contextra-types:SAOS-CHUNK]
 pub struct ContextChunk {
     /// Document identifier associated with this chunk.
     pub doc_id: DocId,
@@ -133,9 +127,6 @@ pub struct ContextChunk {
     /// None = kein Contextual Retrieval für diesen Chunk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contextual_prefix: Option<String>,
-    /// Zettelkasten Memory Links associated with this chunk.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub links: Vec<crate::types::domain::MemoryLink>,
 }
 
 impl ContextChunk {
@@ -176,7 +167,6 @@ impl ContextChunk {
 
 /// An aggregated context window constrained by a token budget.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-// ANCHOR[contextra-types:SAOS-WINDOW]
 pub struct ContextWindow {
     /// List of included context chunks.
     pub chunks: Vec<ContextChunk>,
@@ -206,7 +196,6 @@ impl std::fmt::Display for ContextWindow {
 /// Im Gegensatz dazu ist `contextra_rank::fusion::types::Signal` eine interne Signal-Repräsentation
 /// der Rank-Engine zur Gewichtsmodulation und Z-Score/RRF-Kalibrierung.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-// ANCHOR[contextra-types:SAOS-SIGNAL]
 pub enum Signal {
     /// Dense vector embedding search signal.
     Vector,
@@ -239,7 +228,6 @@ impl std::fmt::Display for Signal {
 /// *Note*: An empty but valid result from a signal (e.g. no documents matched lexical text or zero vector)
 /// is NOT a signal failure and does not trigger this behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-// ANCHOR[contextra-types:SAOS-FAILPOLICY]
 pub enum OnSignalFailure {
     /// Abort hybrid search and return an error on signal failure (Default per Spec Teil 6.5 P1).
     #[default]
@@ -250,7 +238,6 @@ pub enum OnSignalFailure {
 
 /// Output of a query rewriter containing text, semantic, and graph anchor reformulations.
 #[derive(Clone, PartialEq, Default, Serialize, Deserialize)]
-// ANCHOR[contextra-types:SAOS-REWRITE]
 pub struct QueryRewriteOutput {
     /// Textual reformulation intended for lexical keyword search.
     pub text_query: Option<String>,
@@ -288,7 +275,6 @@ impl QueryRewriteOutput {
 
 /// Evaluated result for hybrid/4-signal search.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-// ANCHOR[contextra-types:SAOS-SCOREDENTRY]
 pub struct ScoredEntry {
     /// Unique result identifier.
     pub id: String,
@@ -309,7 +295,6 @@ impl std::fmt::Debug for ContextChunk {
             .field("token_count", &self.token_count)
             .field("has_metadata", &self.metadata.is_some())
             .field("has_context_prefix", &self.has_context_prefix())
-            .field("links", &self.links.len())
             .finish()
     }
 }
@@ -442,7 +427,6 @@ mod tests {
             token_count: 1,
             metadata: None,
             contextual_prefix: None,
-            links: Vec::new(),
         };
         let window = ContextWindow {
             chunks: vec![chunk],
@@ -470,7 +454,6 @@ mod tests {
             token_count: 2,
             metadata: None,
             contextual_prefix: Some("Dokument Kontext".to_string()),
-            links: Vec::new(),
         };
         assert_eq!(
             chunk.combined_text_owned(),
@@ -488,7 +471,6 @@ mod tests {
             token_count: 2,
             metadata: None,
             contextual_prefix: None,
-            links: Vec::new(),
         };
         assert_eq!(chunk.combined_text_owned(), "Raw content");
         assert!(!chunk.has_context_prefix());
@@ -503,7 +485,6 @@ mod tests {
             token_count: 2,
             metadata: None,
             contextual_prefix: Some("".to_string()),
-            links: Vec::new(),
         };
         assert_eq!(chunk.combined_text_owned(), "Raw content");
         assert!(!chunk.has_context_prefix());
@@ -525,7 +506,6 @@ mod tests {
             token_count: 10,
             metadata: None,
             contextual_prefix: None,
-            links: Vec::new(),
         };
         assert_eq!(chunk_no_prefix.combined_token_count(), 10);
 
@@ -536,7 +516,6 @@ mod tests {
             token_count: 10,
             metadata: None,
             contextual_prefix: Some("1234567812345678".to_string()), // 16 chars -> +4 tokens
-            links: Vec::new(),
         };
         assert_eq!(chunk_with_prefix.combined_token_count(), 14);
         assert!(chunk_with_prefix.combined_token_count() > chunk_with_prefix.token_count);

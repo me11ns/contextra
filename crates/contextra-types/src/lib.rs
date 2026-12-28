@@ -8,7 +8,7 @@
 //! - Keine asynchronen Laufzeiten (kein `tokio`).
 //! - Keine direkten I/O- oder Dateisystemabhängigkeiten.
 //! - Kein `unsafe` (`#![forbid(unsafe_code)]`).
-//! - Vollständig deterministische Datenstrukturen und fehlerresistente DTO-Konvertierungen.
+//! - Vollständig deterministische Datenstrukturen und fehlerresistente Konvertierungen.
 //!
 //! # Einbindung im Workspace
 //!
@@ -30,9 +30,8 @@
 /// Zentrale Konstanten (`SPEC Anhang A`, `B-100`).
 pub mod constants;
 pub use constants::*;
-/// Suchbudget und Degradierungssignale (`B-45a`, `D-186`).
-pub mod budget;
-pub use budget::{DegradedSignal, SearchBudget, DEADLINE_CHECK_STRIDE};
+/// Budgets; der Pfad `contextra_types::budget` bleibt gültig.
+pub use types::budget;
 /// Gemeinsamer Binär-Codec (`ByteReader`, `ByteWriter`, `seal_crc`, `open_crc`).
 pub mod codec;
 /// Verträge V1–V3 für den Speicherkern (`B-103`, `D-207`, `D-209`, `D-211`).
@@ -46,17 +45,12 @@ pub mod det;
 pub use det::{DetBuildHasher, DetMap, DetSet};
 /// Kanonischer Durability-Modus.
 pub mod durability;
-// ANCHOR[contextra-types:MOD-ERR]
 /// Fehlertypen und Fehler-Hierarchie für Contextra.
 pub mod error;
-// ANCHOR[contextra-types:MOD-DTO]
-/// Serialisierbare Data-Transfer-Objects (DTO) für fehlerresistente Schnittstellenübertragung.
-pub mod error_dto;
 #[cfg(test)]
 mod fehler_tabelle;
 /// Reservierte Metadaten-Schlüssel (`_ctx.`-Präfix, `D-195`).
 pub mod metadata;
-// ANCHOR[contextra-types:MOD-FP]
 /// Kryptografische Modell-Fingerabdrücke zur Validierung von Embedding- und Inferenz-Konfigurationen.
 pub mod model_fingerprint;
 
@@ -69,27 +63,15 @@ pub use profile::{DeploymentProfile, ProfileId, RetentionClass};
 /// Auditierbare Herkunftsnachweise (`ProvenanceRecord`, `SignalContribution`).
 pub mod provenance;
 pub use provenance::{ProvenanceRecord, SignalContribution};
-// ANCHOR[contextra-types:MOD-RET]
-/// Retrieval-Strategien und Routing-Optionen für die hybride Suche.
-pub mod retrieval_strategy;
-// ANCHOR[contextra-types:MOD-SCH]
-/// Manifest-Schemaversionen und Dokument-ID-Breitenkonfigurationen.
-pub mod schema;
-// ANCHOR[contextra-types:MOD-TS]
-/// Mandantenspezifische Wrapper-Typen zur Durchsetzung strikter Mandantenisolation.
-pub mod tenant_scope;
-// ANCHOR[contextra-types:MOD-TOMB]
-/// Bitmaskenbasierte Tombstones (Löschmarker) für Multi-Version-Concurrency-Control (MVCC).
-pub mod tombstone;
-// ANCHOR[contextra-types:MOD-TYP]
-/// Zentrale Domänentypen, Filter, Budgets, Scoring-Funktionen und SAOS-Suchstrukturen.
-pub mod types;
-// ANCHOR[contextra-types:MOD-WIT]
-/// Audit-Trails, Zeugnisse (Witnesses) und Saga-Transaktionsaufzeichnungen.
 /// Kanonische Datentypen der Löschkette (Auftrag, Ziel, Garantiemodell, Zustandsautomat, Fehler).
 pub mod erasure;
 pub mod ids;
 pub mod refs;
+/// Bitmaskenbasierte Tombstones (Löschmarker) für Multi-Version-Concurrency-Control (MVCC).
+pub mod tombstone;
+/// Zentrale Domänentypen, Filter, Budgets, Scoring-Funktionen und SAOS-Suchstrukturen.
+pub mod types;
+/// Anforderungskontext und Restmessmethode der Löschkette.
 pub mod witness;
 
 pub use erasure::{
@@ -115,12 +97,8 @@ pub use error::{
     SegmentCorruptDetail, TimeoutDetail, WalCorruptionDetail, WalTailAmbiguousDetail,
     WalTruncationDetectedDetail,
 };
-pub use error_dto::ContextraErrorDto;
 pub use model_fingerprint::ModelFingerprint;
-pub use retrieval_strategy::RetrievalStrategy;
-pub use schema::DocIdWidth;
-pub use tenant_scope::{TenantScopeViolation, TenantScoped};
 pub use tombstone::{SeqBitTombstone, TombstoneSemanticsCheck};
 pub use types::*;
 #[allow(deprecated)]
-pub use witness::{RequestContext, SagaRecord, ScanMethod};
+pub use witness::{RequestContext, ScanMethod};

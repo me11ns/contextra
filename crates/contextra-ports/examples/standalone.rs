@@ -181,14 +181,12 @@ impl EgressPolicy for SimplePolicy {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 1. Injected environment (M4)
     let clock = contextra_ports::env::SystemClock::new();
-    let id_gen = contextra_ports::env::SequentialIdGen::new(100);
     let metrics = contextra_ports::env::InMemoryMetricsSink::new();
 
     let now = clock.now_unix_nanos();
-    let next_id = id_gen.next_id();
     metrics.record_counter("example_runs", 1, &[("module", "ports")]);
 
-    println!("Clock: {now}, Next ID: {next_id}");
+    println!("Clock: {now}");
 
     // 2. Filesystem abstraction (VFS)
     let vfs = InMemoryVfs::default();

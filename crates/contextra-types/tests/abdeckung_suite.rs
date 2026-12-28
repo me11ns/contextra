@@ -319,10 +319,6 @@ fn kleine_konstruktoren_und_standardwerte() {
     assert!(ppr.warn_on_non_convergence);
     assert_eq!(PprConfig::default().max_iterations, 100);
     assert_eq!(AutoExtractionMode::default(), AutoExtractionMode::Enabled);
-    for kaputt in [json!("zz"), json!("z".repeat(64))] {
-        let zustand = json!({"tx": 1, "graph_hash": kaputt});
-        assert!(serde_json::from_value::<WorkflowState>(zustand).is_err());
-    }
     let falsche_dimension = DistanceMetric::Cosine.compute(&[1.0], &[1.0, 2.0]);
     assert!(falsche_dimension.is_err());
     let segment = ContextraError::wal_corruption_at(3, 4, "x").to_string();
@@ -340,7 +336,6 @@ fn kontextpraefix_steht_vor_dem_inhalt() {
         token_count: 2,
         metadata: None,
         contextual_prefix: None,
-        links: Vec::new(),
     };
     for leer in [None, Some(String::new())] {
         chunk.contextual_prefix = leer;
@@ -390,7 +385,6 @@ fn kontextfenster_zeigt_die_inhalte_zeilenweise() {
         token_count: 1,
         metadata: None,
         contextual_prefix: None,
-        links: Vec::new(),
     };
     let fenster = ContextWindow {
         chunks: vec![chunk("a"), chunk("b")],

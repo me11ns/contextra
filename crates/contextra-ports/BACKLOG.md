@@ -17,6 +17,10 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 | `B-161` | P3 | `InMemoryMetricsSink`: Zahl der Label-Kombinationen unbegrenzt, `MetricKey::new` belegt je Aufruf neu (auch auf dem Lesepfad der Zähler). Erst messen (`B-162`), dann entscheiden. | `B-162` | — | Statisch geprüft |
 | `B-162` | P3 | Kein Bench-Ziel für `KeyScope::contains` (linear über bis zu 4096 Regeln), `compute_plan_hash`, `seal_index_cache`/`open_index_cache` und `MetricsSink::record_*`. Braucht `criterion` als Dev-Abhängigkeit (ändert `Cargo.lock`). | Freigabe für `Cargo.lock` | — | Statisch geprüft |
 | `B-163` | P3 | `LayerWitness::new` (`src/scanner/witness.rs`) meldet für `ScanTechnique::NeedleScan` `MeasureKind::Sample { n, total: n }`: Eine Stichprobe behauptet damit, alle Einheiten gesehen zu haben. Außerhalb liest derzeit niemand `measure_kind()`; die Gesamtzahl müsste die `ScanSession` erfassen (ergänzende Methode). | — | — | Ungeprüft |
+| `B-167` | P3 | `src/lib.rs` re-exportiert rund 40 Namen und sechs Module aus `contextra-types`. Aufrufer auf `contextra_types` umstellen, dann die Re-Exporte entfernen (berührt Ring 1 bis 4). | — | `D-179` | Statisch geprüft |
+| `B-165` | P3 | `EmbeddingProvider` und `TextEmbeddingEngine` (`src/embedding.rs`) überschneiden sich; auf einen Vertrag zusammenführen (berührt `engine`, `infer-http`, Fassade). | — | `D-179` | Statisch geprüft |
+| `B-166` | P2 | Schwelle für HNSW: `SPEC` nennt `HNSW_MIN_VECTORS = 5.000`, die Engine arbeitet mit 20.000. Messen, dann `SPEC` oder Code angleichen. | Messung | `SPEC` Anhang A | Ungeprüft |
+
 
 ## Spezifikationen
 
@@ -42,7 +46,7 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 - **Offen.** `impl BootClock` in `contextra-store`, für den `boot_epoch` im Superblock (`SPEC` §5.3).
 - **Fallstrick.** `/proc` ist in Containern nicht zwingend vorhanden; ein fehlender Pfad liefert `None` und führt **nicht** zum Abbruch des Öffnens.
 
-### `B-153`: Alte Ports entfernen (wartet auf `B-537`, `B-452`)
+### `B-153`: Alte Ports entfernen (wartet auf `B-537`)
 
 - Betrifft `StorageEngine` (**27** Methoden, alle mit `BoxFuture`, `src/storage.rs`), `KvPair`, `MAX_SCAN_MERGE_ACCUMULATOR`, `FrozenViews`, `FrozenCollectionView`.
 - **Reihenfolge.** Erst entfernen, wenn `rg 'StorageEngine' crates/ --glob '*.rs'` außerhalb dieses Crates 0 Treffer liefert. Vorher ist das Entfernen ein Bruch, kein Aufräumen.
@@ -64,9 +68,15 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 Änderungen für `B-155` bis `B-160`, `README.md` sowie `tests/port_standards.rs` (mit behobenem Import `contextra_ports::policy::EgressDecision`) wurden additiv auf den `main`-Stand (einschließlich `AP5`/`AP6`-Erweiterungen) übernommen. Evidenz bis zum zentralen Cargo-Prüflauf (Tests, beide Clippy-Läufe, Zero-Panic): **Statisch geprüft** (noch nicht durch den Orchestrator kompiliert/getestet).
 
 - `B-155`: Eigenes redigiertes `Debug` für `CommitRequest` (`src/commit_applier.rs`, inkl. `AP6` `DropCollection` ohne Klartextnamen/-werte).
-- `B-156`: Redigiertes `Debug` mit Längen für `ContextSegment`, `EgressDecision::Redact` und `GroundingAssessment::reason` (`src/embedding.rs`, `src/policy.rs`, `src/lifecycle.rs`).
+- `B-156`: Redigiertes `Debug` mit Längen für `ContextSegment`, `EgressDecision::Redact` (`src/embedding.rs`, `src/policy.rs`).
 - `B-157`: `VfsFile::read_verified`-Standardfassung (`src/vfs.rs`) liest in 64-KiB-Häppchen über Teil-Reads und `Interrupted` hinweg ohne Vorab-Allokation von `len`.
 - `B-158`: `StorageEngine::scan_prefix_bounded`-Standardfassung (`src/storage.rs`) liefert bei `limit == 0` sofort leer.
 - `B-159`: `HistogramState::observe` (`src/metrics.rs`) trennt `NaN`/`inf` in einen optionalen Eimer `non_finite`, ohne `sum`/`count`/`min`/`max` zu verderben.
 - `B-160`: `ManualTimer` (`src/clock.rs`) übersteht vergiftete Sperren, dedupliziert Waker per `will_wake` und weckt außerhalb der Sperre.
 - `B-161`..`B-163` bleiben offen in `## Offen`.
+
+## Erledigt (Entschlackung `RF-Types`, 2026-12-28)
+
+- `observer.rs` (`ErasureObserver`, `ErasureEvent`, `ObservedPhase`, `ObserverError`) und `id_gen.rs` (`IdGen`, `SequentialIdGen`) ohne Nutzer entfernt; `TargetKind` kommt direkt aus `contextra-types`.
+- Die Ablösung von `StorageEngine` bleibt `B-153`.
+

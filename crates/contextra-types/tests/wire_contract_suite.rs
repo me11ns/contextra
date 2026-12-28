@@ -3,7 +3,7 @@
 //! Die Golden-Strings sind der heutige Draht. Ändert sich einer, ist das eine Formatänderung
 //! für Clients: nicht den String anpassen, sondern Rückfrage und Entscheidung (CLAUDE.md).
 
-use contextra_types::{ContextraError, ContextraErrorDto, ProvenanceRecord, SignalContribution};
+use contextra_types::{ProvenanceRecord, SignalContribution};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -54,46 +54,5 @@ fn provenance_empty_and_minimal() -> TestResult {
     let empty = ProvenanceRecord::default();
     assert_eq!(serde_json::to_string(&empty)?, r#"{"coherence_bonus":0.0}"#);
     assert_eq!(serde_json::from_str::<ProvenanceRecord>("{}")?, empty);
-    Ok(())
-}
-
-/// `ErrorDto`-Draht für typische Varianten: `kind`, `message` und `details` exakt.
-#[test]
-fn error_dto_json_golden() -> TestResult {
-    let cases = [
-        (
-            ContextraError::NotFound("doc 7".into()),
-            r#"{"kind":"NotFound","message":"doc 7","details":null}"#,
-        ),
-        (
-            ContextraError::invalid_input("k fehlt"),
-            r#"{"kind":"InvalidInput","message":"k fehlt","details":null}"#,
-        ),
-        (
-            ContextraError::wal_corruption(512, "crc"),
-            r#"{"kind":"WalCorruption","message":"WAL corruption detected in segment 0 at offset 512: crc","details":{"offset":512,"reason":"crc","segment":0}}"#,
-        ),
-        (
-            ContextraError::checksum_mismatch("a.sst", 3),
-            r#"{"kind":"ChecksumMismatch","message":"Checksum mismatch: file=a.sst, block=3","details":{"block_id":3,"path":"a.sst"}}"#,
-        ),
-        (
-            ContextraError::limit_exceeded(10, "k"),
-            r#"{"kind":"LimitExceeded","message":"Limit exceeded: k (limit: 10)","details":{"context":"k","limit":10}}"#,
-        ),
-        (
-            ContextraError::capability_unsupported("simd", "no_avx2"),
-            r#"{"kind":"CapabilityUnsupported","message":"Capability unsupported: simd - no_avx2","details":{"capability":"simd","reason":"no_avx2"}}"#,
-        ),
-        (
-            ContextraError::Erased,
-            r#"{"kind":"ERASED","message":"Operation rejected: target is subject to erasure","details":null}"#,
-        ),
-    ];
-    for (err, golden) in cases {
-        let dto = ContextraErrorDto::from(&err);
-        assert_eq!(serde_json::to_string(&dto)?, golden, "Draht für {err:?}");
-        assert_eq!(serde_json::from_str::<ContextraErrorDto>(golden)?, dto);
-    }
     Ok(())
 }

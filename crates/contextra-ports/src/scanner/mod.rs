@@ -1,8 +1,3 @@
-// FILE-CONTEXT
-// ZWECK: Trait LayerScanner und Modul-Export für gesperrte Scanner-Messungen (SPEC §12.7.4, INV-WITNESS-MINT-1).
-// INVARIANTEN: LayerScanner::scan besitzt eine Default-Implementierung, die begin_scan, scan_units und finish ausführt.
-// HOTSPOTS: [1-120]
-
 #![forbid(unsafe_code)]
 
 /// Layer and technique descriptor types.

@@ -1,9 +1,5 @@
 //! Text index and segment synthesizer traits.
 
-// FILE-CONTEXT
-// ZWECK: SyncTextIndex & SegmentSynthesizer Trait-Definitionen für BM25/Inverted Index.
-// INVARIANTEN: Synchroner ChunkSlot-Suchpfad, BoxFuture for SegmentSynthesizer.
-
 use super::BoxFuture;
 use crate::Result;
 use serde::{Deserialize, Serialize};

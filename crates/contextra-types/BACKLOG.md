@@ -10,9 +10,8 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
-| `B-102` | P2 | Rest: (1) Fusionsgewichte (E2), erst Recall messen. (2) `MemoryLink` samt Feld `ContextChunk::links` und `LinkRelation` entfernen: Außerhalb von `types` gibt es seit den `text`-Änderungen keinen Nutzer mehr (`rg`, Stand `6402b3589`). Gespeicherte JSON-Formen mit `links` müssen lesbar bleiben. | (1) Recall-Messung; (2) Erlaubnis, eine öffentliche Schnittstelle zu entfernen | `D-202`, `D-179` | Statisch geprüft |
-| `B-103` | P2 | Rest der Store-Kern-Typen: `SegmentId`, `SourceId`, `ByteLen`, `Lsn` erst mit benanntem Aufrufer anlegen; `ExpectedVersion`/`EraseStage` in `contextra-engine` durch die Typen hier ersetzen (`B-105`). | `B-105` | `D-207`, `D-209`, `D-211` | Soll |
-| `B-105` | P2 | Engine übernimmt `contextra_types::{EraseStage, ExpectedVersion}` und streicht die eigenen: `erasure/mod.rs` (`EraseStage`, JSON bleibt gleich; `match` braucht `CryptoErased`), `commit/mod.rs` (`ExpectedVersion::Exactly(u64)` wird `Exactly(KeyVersion)`, `0` an der Eingabe als `InvalidInput` ablehnen). | — | `D-101`, `D-201` | Statisch geprüft |
+| `B-102` | P2 | Rest: Fusionsgewichte (E2), erst Recall messen. Die Engine nutzt nur ihre eigenen (`search/fusion.rs`); `FusionWeights` und `DEFAULT_RRF_WEIGHTS` hier haben außerhalb von `types` keinen Nutzer und bleiben, weil `D-206` (E2) sie nennt: entweder die Engine darauf umstellen oder beide samt Satz in `D-206` entfernen. | Recall-Messung | `D-202`, `D-206` | Statisch geprüft |
+| `B-103` | P2 | Rest der Store-Kern-Typen: `SegmentId`, `SourceId`, `ByteLen`, `Lsn` erst mit benanntem Aufrufer anlegen. | benannter Aufrufer | `D-207`, `D-209`, `D-211` | Soll |
 
 ## Spezifikationen
 
@@ -52,3 +51,9 @@ Zeilenabdeckung `src/`: 90,48 % auf 97,74 % (90 von 3988 offen, Tests in `src` m
 ## Erledigt (Audit 2026-12-28)
 
 - `B-115` (Types-Anteil, additiv nach `D-194`): `impl FromStr for ErasureReason` mit `ParseErasureReasonError` (genau die fünf kanonischen Strings aus `cli`/`mcp`) sowie zero-panic `encode_hex(bytes: &[u8]) -> String` in `types/domain/misc.rs` (wird von `mod hex::serialize` genutzt und ersetzt den nicht auslösbaren `write!`-Fehlerpfad). Aufrufer in `cli`, `mcp` und `engine` werden im Folgeschritt umgestellt.
+
+## Erledigt (Entschlackung `RF-Types`, 2026-12-28)
+
+- `B-105`: am Code umgesetzt, `contextra-engine` führt `EraseStage`/`ExpectedVersion` nicht mehr selbst.
+- Ohne Nutzer und ohne Dokumentforderung entfernt: `ContextraErrorDto` (samt Golden-Test; Exit- und Fehlercodes hängen an `ErrorClass`), `WorkflowState`, `TenantScoped`/`TenantScopeViolation`, `SagaRecord`, `DocIdWidth`, `RerankResult`, `RetrievalStrategy`, `EXPIRY_METADATA_KEY`, `RRF_K` (die Engine nutzt ihr eigenes, `SPEC` §8.2), `MemoryLink`/`LinkRelation`/`ContextChunk::links` (`B-102`; altes JSON mit `links` bleibt lesbar).
+- `budget.rs` liegt in `types/budget.rs`, `types/domain/ids.rs` in `ids.rs`; die bisherigen Importpfade gelten weiter.

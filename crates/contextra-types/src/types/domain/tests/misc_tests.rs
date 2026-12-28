@@ -1,4 +1,4 @@
-//! Unittests für Graph-Entitäten, Edges und WorkflowState.
+//! Unittests für Graph-Entitäten, Edges und Grenzwerte.
 //! Stellt sicher, dass Serialisierungen und Invarianten intakt bleiben.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -8,30 +8,6 @@ use crate::error::ContextraError;
 use crate::types::domain::*;
 
 use proptest::{prop_assert, prop_assert_eq};
-
-#[test]
-/// Prüft die Hex-Serialisierung und -Deserialisierung des `WorkflowState`-Graph-Hashes.
-fn test_workflow_state_hex_serde_roundtrip() {
-    let hash = *blake3::hash(b"test_graph_hash_state").as_bytes();
-    let state = WorkflowState {
-        tx: TxId::new(42),
-        graph_hash: hash,
-    };
-
-    let json = serde_json::to_string(&state).expect("serialize WorkflowState");
-    assert!(json.contains("\"graph_hash\":"));
-
-    let deserialized: WorkflowState =
-        serde_json::from_str(&json).expect("deserialize WorkflowState");
-    assert_eq!(state, deserialized);
-    assert_eq!(deserialized.graph_hash, hash);
-}
-
-#[test]
-/// Prüft den reservierten Schlüssel für TTL-Sequenzmetadaten.
-fn test_expiry_metadata_key_constant() {
-    assert_eq!(EXPIRY_METADATA_KEY, "__expires_at_seq");
-}
 
 #[test]
 /// Verifiziert die JSON-Roundtrip-Serialisierung aller Domänen-Identifikatoren.
