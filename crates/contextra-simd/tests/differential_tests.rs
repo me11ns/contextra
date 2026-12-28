@@ -28,7 +28,6 @@ use contextra_simd::kernels::scalar::{
     cosine_similarity_parts_u8_scalar, dot_product_f32_bytes_scalar, dot_product_f32_u8,
     dot_product_scalar, dot_product_u8_scalar, euclidean_distance_f32_bytes_scalar,
     euclidean_distance_scalar, euclidean_distance_sq_f32_u8, euclidean_distance_sq_u8_scalar,
-    normalize_inplace,
 };
 use contextra_simd::{Dispatcher, SimdTarget};
 
@@ -313,24 +312,6 @@ fn test_sequential_dimensions_cosine_similarity_parts_f32_u8() {
         let parts = cosine_similarity_parts_f32_u8(&a, &b);
         assert!(parts.norm_a_sq >= 0.0);
         assert!(parts.norm_b_sq >= 0.0);
-    }
-}
-
-#[test]
-// ANCHOR[contextra-simd:TEST-DIFF-SEQ-NORMALIZE]
-// Prüft In-Place-Normalisierung auf Einheitslänge für Dimensionen 1 bis 257.
-fn test_sequential_dimensions_normalize_inplace() {
-    let mut rng = DeterministicRng::with_seed(0x1122_3344_5566_7788);
-
-    for dim in 1..=257 {
-        let mut v = rng.gen_f32_vec(dim, -10.0, 10.0);
-        normalize_inplace(&mut v);
-
-        let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
-        assert!(
-            (norm - 1.0).abs() < 1e-4,
-            "Normalized vector L2 norm at dim {dim} should be ~1.0, got {norm}"
-        );
     }
 }
 

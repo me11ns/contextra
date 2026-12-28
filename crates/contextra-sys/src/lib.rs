@@ -58,7 +58,7 @@ pub mod vault;
 // ANCHOR[contextra-sys:LIB-REEXPORT-001]
 // Öffentliche Re-Exports für ergonomischen Direktzugriff durch übergeordnete Ringe (z. B. contextra-store, contextra-vector).
 pub use acl_win32::{set_restrictive_file_acl, verify_file_acl_owner_only};
-pub use boot::{boot_id, boot_sample, boottime_nanos, parse_boot_id_uuid, read_boot_id_from_path};
+pub use boot::{boot_id, boot_sample, boottime_nanos};
 pub use capabilities::{KernelCapabilities, ProbeOutcome};
 pub use dir::{sync_dir, DirSyncStatus};
 pub use direct_io::{

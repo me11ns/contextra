@@ -13,7 +13,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | `contextra-crypto` | Ring 0 | beta | ja | `crates/contextra-crypto` | `contextra-ports`, `contextra-sys`, `contextra-types` | `test-utils` |
 | `contextra-ports` | Ring 0 | stable | ja | `crates/contextra-ports` | `contextra-types` | – |
-| `contextra-simd` | Ring 0 | beta | ja | `crates/contextra-simd` | – | `simd-avx512`, `std` (Default: `std`) |
+| `contextra-simd` | Ring 0 | beta | ja | `crates/contextra-simd` | – | `simd-avx512` |
 | `contextra-sys` | Ring 0 | beta | ja | `crates/contextra-sys` | – | – |
 | `contextra-text` | Ring 0 | beta | ja | `crates/contextra-text` | `contextra-ports`, `contextra-types` | `domain-vocabs` (Default: `domain-vocabs`) |
 | `contextra-types` | Ring 0 | beta | ja | `crates/contextra-types` | – | – |

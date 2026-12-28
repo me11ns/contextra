@@ -1,5 +1,5 @@
 //! Fehlerzweige und Grenzfälle der öffentlichen Schnittstelle: Längenprüfungen, nicht
-//! unterstützte Ziele, kanonischer Pfad und `normalize_inplace`.
+//! unterstützte Ziele, kanonischer Pfad.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -7,8 +7,8 @@ use contextra_simd::{
     batch_dot_u8_i8_x4, batch_dot_u8_u8_x4, canonical_distance_f64, canonical_dot_u8_i8_i32,
     cosine_distance_f32_bytes, cosine_parts_f32_u8_scaled, cosine_parts_u8_u8_scaled,
     cosine_similarity_parts_u8, dot_product_distance_f32_bytes, dot_product_u8,
-    euclidean_distance_f32_bytes, euclidean_distance_sq_u8, normalize_inplace, Dispatcher,
-    KernelMetric, SimdError, SimdTarget,
+    euclidean_distance_f32_bytes, euclidean_distance_sq_u8, Dispatcher, KernelMetric, SimdError,
+    SimdTarget,
 };
 
 fn mismatch(left: usize, right: usize) -> SimdError {
@@ -162,22 +162,6 @@ fn kanonische_distanz_nutzt_nur_den_gemeinsamen_anfang() {
     }
 }
 
-/// B-258: Die Norm darf weder überlaufen noch verschwinden.
-#[test]
-fn normalize_inplace_traegt_sehr_grosse_und_sehr_kleine_betraege() {
-    for magnitude in [1.0e-30f32, 1.0, 3.0e30] {
-        let mut v = [magnitude * 3.0, magnitude * 4.0];
-        normalize_inplace(&mut v);
-        assert!(
-            (v[0] - 0.6).abs() < 1e-6 && (v[1] - 0.8).abs() < 1e-6,
-            "{magnitude}: {v:?}"
-        );
-    }
-    let mut zero = [0.0f32; 3];
-    normalize_inplace(&mut zero);
-    assert_eq!(zero, [0.0; 3]);
-}
-
 #[test]
 fn fehlertexte_nennen_die_ursache() {
     assert_eq!(
@@ -185,8 +169,4 @@ fn fehlertexte_nennen_die_ursache() {
         "dimension mismatch: left=3, right=2"
     );
     assert_eq!(SimdError::InvalidInput("x").to_string(), "invalid input: x");
-    assert_eq!(
-        SimdError::UnsupportedMetric.to_string(),
-        "unsupported metric"
-    );
 }

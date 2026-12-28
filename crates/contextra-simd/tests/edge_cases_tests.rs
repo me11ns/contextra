@@ -25,8 +25,8 @@ use contextra_simd::dispatch::{
 use contextra_simd::kernels::scalar::{
     cosine_distance_f32_bytes_scalar, cosine_distance_scalar, dot_product_f32_bytes_scalar,
     dot_product_scalar, dot_product_u8_scalar, euclidean_distance_f32_bytes_scalar,
-    euclidean_distance_scalar, euclidean_distance_sq_u8_scalar, normalize_inplace,
-    CosineSimilarityPartsF32U8, CosineSimilarityPartsU8,
+    euclidean_distance_scalar, euclidean_distance_sq_u8_scalar, CosineSimilarityPartsF32U8,
+    CosineSimilarityPartsU8,
 };
 use contextra_simd::{compute_distance_f32_bytes_trusted, compute_distance_trusted};
 use contextra_simd::{KernelMetric, SimdError};
@@ -247,28 +247,6 @@ fn test_single_element_vectors() {
     assert_eq!(cosine_distance(&a, &b).unwrap(), 0.0);
     assert_eq!(euclidean_distance(&a, &b).unwrap(), 2.0);
     assert_eq!(dot_product_distance(&a, &b).unwrap(), -8.0);
-}
-
-#[test]
-// ANCHOR[contextra-simd:TEST-EDGE-NORMALIZE-EDGES]
-// Prüft Grenzfälle der In-Place-Normalisierung (Nullvektor, leere Slice, Einheitsvektor).
-fn test_normalize_inplace_edge_cases() {
-    let mut zero_vec = vec![0.0f32; 10];
-    normalize_inplace(&mut zero_vec);
-    assert_eq!(zero_vec, vec![0.0f32; 10]);
-
-    let mut single = vec![5.0f32];
-    normalize_inplace(&mut single);
-    assert_eq!(single, vec![1.0f32]);
-
-    let mut neg_single = vec![-5.0f32];
-    normalize_inplace(&mut neg_single);
-    assert_eq!(neg_single, vec![-1.0f32]);
-
-    let mut v = vec![3.0f32, 4.0];
-    normalize_inplace(&mut v);
-    assert!((v[0] - 0.6).abs() < 1e-6);
-    assert!((v[1] - 0.8).abs() < 1e-6);
 }
 
 #[test]

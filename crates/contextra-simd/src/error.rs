@@ -10,9 +10,6 @@ pub enum SimdError {
 
     #[error("dimension mismatch: left={left}, right={right}")]
     DimensionMismatch { left: usize, right: usize },
-
-    #[error("unsupported metric")]
-    UnsupportedMetric,
 }
 
 pub type Result<T> = core::result::Result<T, SimdError>;

@@ -503,33 +503,3 @@ pub fn cosine_parts_u8_u8_scaled_scalar(
         norm_b_sq,
     }
 }
-
-// ANCHOR[contextra-simd:SCAL-NORMALIZE-INPLACE]
-/// Normalizes a vector in-place to unit L2 length.
-///
-/// # Semantics
-///
-/// Divides each element by $\sqrt{\sum v_i^2}$. Zero-norm vectors remain unmodified.
-/// The norm is accumulated in `f64`: in `f32` the squares of large finite values overflow (the
-/// vector would silently become zero) and those of tiny values vanish.
-///
-/// # Complexity
-///
-/// $O(N)$ time, $O(1)$ space where $N = v.len()$.
-pub fn normalize_inplace(v: &mut [f32]) {
-    let norm = v
-        .iter()
-        .map(|&x| f64::from(x) * f64::from(x))
-        .sum::<f64>()
-        .sqrt();
-    if norm > 0.0 {
-        for x in v.iter_mut() {
-            #[allow(
-                clippy::cast_possible_truncation,
-                reason = "Betrag höchstens 1, Rundung auf f32 ist gewollt"
-            )]
-            let unit = (f64::from(*x) / norm) as f32;
-            *x = unit;
-        }
-    }
-}

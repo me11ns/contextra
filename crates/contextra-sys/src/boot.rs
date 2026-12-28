@@ -2,17 +2,20 @@
 //!
 //! Nur unter Linux verfügbar; andere Plattformen liefern `Ok(None)`, niemals einen Ersatzwert.
 
-use crate::error::{Error, Result};
+#[cfg(any(test, target_os = "linux"))]
+use crate::error::Error;
+use crate::error::Result;
 
 /// Pfad zur Linux-Kernel-Boot-Kennung.
 #[cfg(target_os = "linux")]
 const BOOT_ID_PATH: &str = "/proc/sys/kernel/random/boot_id";
 
+#[cfg(any(test, target_os = "linux"))]
 /// Parst eine UUID (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`) in `[u8; 16]`.
 ///
 /// # Errors
 /// `Error::InvalidInput`, wenn Länge, Bindestriche oder Hex-Ziffern ungültig sind.
-pub fn parse_boot_id_uuid(raw: &str) -> Result<[u8; 16]> {
+fn parse_boot_id_uuid(raw: &str) -> Result<[u8; 16]> {
     let trimmed = raw.trim();
     let bytes = trimmed.as_bytes();
     if bytes.len() != 36 {
@@ -65,6 +68,7 @@ pub fn parse_boot_id_uuid(raw: &str) -> Result<[u8; 16]> {
     Ok(out)
 }
 
+#[cfg(any(test, target_os = "linux"))]
 fn hex_nibble(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -95,7 +99,8 @@ pub fn boot_id() -> Result<Option<[u8; 16]>> {
 ///
 /// # Errors
 /// I/O-Fehler oder ungültiges UUID-Format.
-pub fn read_boot_id_from_path(path: &std::path::Path) -> Result<[u8; 16]> {
+#[cfg(any(test, target_os = "linux"))]
+fn read_boot_id_from_path(path: &std::path::Path) -> Result<[u8; 16]> {
     let content = std::fs::read_to_string(path)?;
     parse_boot_id_uuid(&content)
 }

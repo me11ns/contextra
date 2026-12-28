@@ -173,4 +173,25 @@ mod tests {
             assert!(d.path().join(name).exists(), "{name}");
         }
     }
+
+    /// Nur reguläre Dateien werden gelöscht: Ein passend benannter Symlink oder Ordner bleibt,
+    /// das Ziel eines Symlinks erst recht.
+    #[test]
+    #[cfg_attr(miri, ignore = "Dateisystemzugriff")]
+    fn sweep_loescht_weder_symlink_noch_ordner_und_meldet_fehler() {
+        let d = tempfile::tempdir().unwrap();
+        let ziel = d.path().join("nutzdaten");
+        std::fs::write(&ziel, b"x").unwrap();
+        let link = d.path().join(".idx.2147483647.0.tmp");
+        std::os::unix::fs::symlink(&ziel, &link).unwrap();
+        let ordner = d.path().join(".idx.2147483647.1.tmp");
+        std::fs::create_dir(&ordner).unwrap();
+
+        assert_eq!(sweep_stale_tmp(d.path(), "idx").unwrap(), 0);
+        assert!(link.symlink_metadata().is_ok() && ordner.is_dir());
+        assert_eq!(std::fs::read(&ziel).unwrap(), b"x");
+
+        let fehlt = sweep_stale_tmp(&d.path().join("fehlt"), "idx").unwrap_err();
+        assert_eq!(fehlt.kind(), io::ErrorKind::NotFound);
+    }
 }

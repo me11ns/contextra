@@ -22,7 +22,7 @@
 //! 4. Sämtliche Vorbedingungen (z. B. identische Vektorlängen, Puffergrößen bei Bytes) werden
 //!    vor dem Betreten von `unsafe`-Blöcken strikt validiert.
 //! 5. Für Testläufe und Benchmarks existiert ein Thread-lokaler Überschreibungsmechanismus
-//!    (`SimdPathOverride`), um gezielt einzelne Pfade zu isolieren.
+//!    (`set_dispatch_override`), um gezielt einzelne Pfade zu isolieren.
 
 use crate::error::Result;
 use crate::error::SimdError;
@@ -45,27 +45,22 @@ pub enum SimdTarget {
     Neon,
 }
 
-// ANCHOR[contextra-simd:DISP-OVERRIDE-ENUM]
-/// SIMD path override options for testing purposes.
-#[cfg(test)]
-pub type SimdPathOverride = SimdTarget;
-
 #[cfg(test)]
 std::thread_local! {
-    static OVERRIDE_PATH: std::cell::Cell<Option<SimdPathOverride>> = const { std::cell::Cell::new(None) };
+    static OVERRIDE_PATH: std::cell::Cell<Option<SimdTarget>> = const { std::cell::Cell::new(None) };
 }
 
 // ANCHOR[contextra-simd:DISP-SET-OVERRIDE]
 /// Sets thread-local SIMD dispatch path override for testing.
 #[cfg(test)]
-pub fn set_dispatch_override(path: Option<SimdPathOverride>) {
+pub(crate) fn set_dispatch_override(path: Option<SimdTarget>) {
     OVERRIDE_PATH.with(|p| p.set(path));
 }
 
 // ANCHOR[contextra-simd:DISP-GET-OVERRIDE]
 /// Retrieves the current thread-local SIMD dispatch path override.
 #[cfg(test)]
-pub fn get_dispatch_override() -> Option<SimdPathOverride> {
+pub(crate) fn get_dispatch_override() -> Option<SimdTarget> {
     OVERRIDE_PATH.with(|p| p.get())
 }
 
@@ -79,7 +74,6 @@ pub struct Dispatcher {
     target: SimdTarget,
 }
 
-#[cfg(feature = "std")]
 static DETECTED_TARGET: std::sync::OnceLock<SimdTarget> = std::sync::OnceLock::new();
 
 /// Backend-Auswahlmetadaten für Miri-sichere Paritätsprüfungen zwischen `kernel_table()` und `Dispatcher`.
@@ -106,7 +100,7 @@ type CosinePartsU8U8ScaledFn =
 
 /// Einmalig initialisierte Funktionszeiger-Tabelle für branch-freien SIMD-Dispatch (WP-14).
 #[derive(Clone, Copy)]
-pub struct KernelTable {
+pub(crate) struct KernelTable {
     pub(crate) selection: KernelSelection,
     // SAFETY: CPU-Feature erkannt; liest nur den gemeinsamen Anfang.
     pub cosine_f32: unsafe fn(&[f32], &[f32]) -> f32,
@@ -461,10 +455,8 @@ impl KernelTable {
     }
 }
 
-#[cfg(feature = "std")]
 static KERNELS: std::sync::OnceLock<KernelTable> = std::sync::OnceLock::new();
 
-#[cfg(feature = "std")]
 #[inline]
 fn kernel_table() -> &'static KernelTable {
     KERNELS.get_or_init(|| {
@@ -496,21 +488,15 @@ fn detect_hardware() -> SimdTarget {
 /// Detects the best supported SIMD target on the host CPU, with support for caching and env override.
 #[allow(clippy::disallowed_methods)]
 pub fn detect_best_target() -> SimdTarget {
-    #[cfg(feature = "std")]
-    {
-        *DETECTED_TARGET.get_or_init(|| {
-            if std::env::var("CONTEXTRA_SIMD_SCALAR")
-                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-                .unwrap_or(false)
-            {
-                return SimdTarget::Scalar;
-            }
-            detect_hardware()
-        })
-    }
-
-    #[cfg(not(feature = "std"))]
-    detect_hardware()
+    *DETECTED_TARGET.get_or_init(|| {
+        if std::env::var("CONTEXTRA_SIMD_SCALAR")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+        {
+            return SimdTarget::Scalar;
+        }
+        detect_hardware()
+    })
 }
 
 /// Führt `f` auf der Tabelle der freien Funktionen aus. `Err` gibt es nur, wenn ein Test ein
@@ -521,12 +507,7 @@ fn with_active<T>(f: impl FnOnce(&KernelTable) -> T) -> Result<T> {
     if let Some(forced) = get_dispatch_override() {
         return KernelTable::for_target(forced).map(|t| f(&t));
     }
-    #[cfg(feature = "std")]
-    {
-        Ok(f(kernel_table()))
-    }
-    #[cfg(not(feature = "std"))]
-    KernelTable::for_target(detect_best_target()).map(|t| f(&t))
+    Ok(f(kernel_table()))
 }
 
 impl Dispatcher {
@@ -560,7 +541,6 @@ impl Dispatcher {
 
     #[inline]
     fn resolve_table(&self) -> Result<KernelTable> {
-        #[cfg(feature = "std")]
         if self.target == SimdTarget::Auto || self.target == detect_best_target() {
             return Ok(*kernel_table());
         }
@@ -1028,11 +1008,11 @@ mod tests {
         let _guard = OverrideGuard::new();
 
         assert_eq!(get_dispatch_override(), None);
-        set_dispatch_override(Some(SimdPathOverride::Scalar));
-        assert_eq!(get_dispatch_override(), Some(SimdPathOverride::Scalar));
+        set_dispatch_override(Some(SimdTarget::Scalar));
+        assert_eq!(get_dispatch_override(), Some(SimdTarget::Scalar));
 
-        set_dispatch_override(Some(SimdPathOverride::Avx2));
-        assert_eq!(get_dispatch_override(), Some(SimdPathOverride::Avx2));
+        set_dispatch_override(Some(SimdTarget::Avx2));
+        assert_eq!(get_dispatch_override(), Some(SimdTarget::Avx2));
 
         set_dispatch_override(None);
         assert_eq!(get_dispatch_override(), None);
@@ -1041,7 +1021,7 @@ mod tests {
     #[test]
     fn test_forced_scalar_path_cosine() -> Result<()> {
         let _guard = OverrideGuard::new();
-        set_dispatch_override(Some(SimdPathOverride::Scalar));
+        set_dispatch_override(Some(SimdTarget::Scalar));
 
         let a = [1.0f32, 2.0, 3.0, 4.0];
         let b = [2.0f32, 3.0, 4.0, 5.0];
@@ -1054,7 +1034,7 @@ mod tests {
     #[test]
     fn test_forced_scalar_path_euclidean() -> Result<()> {
         let _guard = OverrideGuard::new();
-        set_dispatch_override(Some(SimdPathOverride::Scalar));
+        set_dispatch_override(Some(SimdTarget::Scalar));
 
         let a = [3.0f32, 0.0];
         let b = [0.0f32, 4.0];
@@ -1067,7 +1047,7 @@ mod tests {
     #[test]
     fn test_forced_scalar_path_dot_product() -> Result<()> {
         let _guard = OverrideGuard::new();
-        set_dispatch_override(Some(SimdPathOverride::Scalar));
+        set_dispatch_override(Some(SimdTarget::Scalar));
 
         let a = [1.0f32, 2.0, 3.0];
         let b = [4.0f32, 5.0, 6.0];
@@ -1080,7 +1060,7 @@ mod tests {
     #[test]
     fn test_forced_scalar_path_f32_bytes() -> Result<()> {
         let _guard = OverrideGuard::new();
-        set_dispatch_override(Some(SimdPathOverride::Scalar));
+        set_dispatch_override(Some(SimdTarget::Scalar));
 
         let a = [1.0f32, 2.0, 3.0, 4.0];
         let b = [2.0f32, 3.0, 4.0, 5.0];
@@ -1099,7 +1079,7 @@ mod tests {
     #[test]
     fn test_forced_scalar_path_u8_metrics() -> Result<()> {
         let _guard = OverrideGuard::new();
-        set_dispatch_override(Some(SimdPathOverride::Scalar));
+        set_dispatch_override(Some(SimdTarget::Scalar));
 
         let a = [10u8, 20, 30, 40];
         let b = [5u8, 15, 25, 35];
@@ -1117,7 +1097,7 @@ mod tests {
     #[test]
     fn test_forced_scalar_path_high_level_facades() -> Result<()> {
         let _guard = OverrideGuard::new();
-        set_dispatch_override(Some(SimdPathOverride::Scalar));
+        set_dispatch_override(Some(SimdTarget::Scalar));
 
         let a = [1.0f32, 2.0, 3.0, 4.0];
         let b = [2.0f32, 3.0, 4.0, 5.0];
@@ -1141,7 +1121,7 @@ mod tests {
         #[cfg(target_arch = "x86_64")]
         {
             // Forcing ARM NEON on x86_64 host must return an unsupported error.
-            set_dispatch_override(Some(SimdPathOverride::Neon));
+            set_dispatch_override(Some(SimdTarget::Neon));
 
             let a = [1.0f32, 2.0, 3.0, 4.0];
             let b = [2.0f32, 3.0, 4.0, 5.0];
@@ -1159,7 +1139,7 @@ mod tests {
         #[cfg(target_arch = "aarch64")]
         {
             // Forcing AVX2 or AVX512 on aarch64 host must return an unsupported error.
-            set_dispatch_override(Some(SimdPathOverride::Avx2));
+            set_dispatch_override(Some(SimdTarget::Avx2));
 
             let a = [1.0f32, 2.0, 3.0, 4.0];
             let b = [2.0f32, 3.0, 4.0, 5.0];
@@ -1172,7 +1152,7 @@ mod tests {
     #[test]
     fn test_bitwise_reproducibility_fixed_path() -> Result<()> {
         let _guard = OverrideGuard::new();
-        set_dispatch_override(Some(SimdPathOverride::Scalar));
+        set_dispatch_override(Some(SimdTarget::Scalar));
 
         let a: Vec<f32> = (0..256).map(|i| (i as f32) * 0.137 - 17.5).collect();
         let b: Vec<f32> = (0..256).map(|i| (i as f32) * 0.219 - 8.3).collect();
@@ -1207,7 +1187,7 @@ mod tests {
                 dot_product_distance(a, b)?,
             ])
         };
-        set_dispatch_override(Some(SimdPathOverride::Scalar));
+        set_dispatch_override(Some(SimdTarget::Scalar));
         let expected = all(&a, &b)?;
         for target in [SimdTarget::Avx2, SimdTarget::Avx512, SimdTarget::Neon] {
             set_dispatch_override(Some(target));
@@ -1241,7 +1221,7 @@ mod tests {
         let default_val = cosine_distance(&a, &b)?;
 
         // Forced scalar dispatch
-        set_dispatch_override(Some(SimdPathOverride::Scalar));
+        set_dispatch_override(Some(SimdTarget::Scalar));
         let scalar_val = cosine_distance(&a, &b)?;
 
         // Reverted to default dispatch

@@ -53,8 +53,6 @@ pub use dispatch::{
     euclidean_distance_f32_bytes, euclidean_distance_sq_f32_u8, euclidean_distance_sq_u8,
     Dispatcher, SimdTarget,
 };
-#[cfg(test)]
-pub use dispatch::{get_dispatch_override, set_dispatch_override, SimdPathOverride};
 pub use error::{Error, Result, SimdError};
 pub use kernels::scalar::{
     batch_dot_u8_i8_x4_scalar, batch_dot_u8_u8_x4_scalar, cosine_distance_f32_bytes_scalar,
@@ -62,8 +60,7 @@ pub use kernels::scalar::{
     cosine_similarity_parts_f32_u8, cosine_similarity_parts_u8_scalar,
     dot_product_f32_bytes_scalar, dot_product_f32_u8, dot_product_scalar, dot_product_u8_scalar,
     euclidean_distance_f32_bytes_scalar, euclidean_distance_scalar,
-    euclidean_distance_sq_u8_scalar, normalize_inplace, CosineSimilarityPartsF32U8,
-    CosineSimilarityPartsU8,
+    euclidean_distance_sq_u8_scalar, CosineSimilarityPartsF32U8, CosineSimilarityPartsU8,
 };
 pub use metric::KernelMetric;
 pub use validate::{validate_and_norm_sq, validate_and_norm_sq_scalar};

@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub struct AllocSnapshot {
     /// Aktuell lebende Bytes.
     pub live: u64,
-    /// Höchststand der lebenden Bytes seit Start bzw. `reset_peak`.
+    /// Höchststand der lebenden Bytes seit Start.
     pub peak: u64,
     /// Anzahl aller Allokationen (inkl. `realloc`).
     pub allocs: u64,
@@ -50,12 +50,6 @@ impl<A: GlobalAlloc> CountingAlloc<A> {
             peak: self.peak.load(Ordering::Relaxed),
             allocs: self.allocs.load(Ordering::Relaxed),
         }
-    }
-
-    /// Setzt die Spitze auf den aktuellen Stand der lebenden Bytes.
-    pub fn reset_peak(&self) {
-        self.peak
-            .store(self.live.load(Ordering::Relaxed), Ordering::Relaxed);
     }
 
     fn add(&self, bytes: u64) {
@@ -263,8 +257,6 @@ mod tests {
         unsafe { a.dealloc(p, l2) };
         let s = a.snapshot();
         assert_eq!((s.live, s.peak, s.allocs), (0, 4096, 2));
-        a.reset_peak();
-        assert_eq!(a.snapshot().peak, 0);
     }
 
     /// Lehnt jede Anforderung ab.

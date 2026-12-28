@@ -25,7 +25,6 @@ use contextra_simd::dispatch::{
 use contextra_simd::kernels::scalar::{
     cosine_similarity_parts_f32_u8, cosine_similarity_parts_u8_scalar, dot_product_f32_u8,
     dot_product_u8_scalar, euclidean_distance_sq_f32_u8, euclidean_distance_sq_u8_scalar,
-    normalize_inplace,
 };
 
 /// Deterministic LCG pseudo-random generator for quantization tests.
@@ -239,7 +238,9 @@ fn test_normalized_vector_self_cosine_distance_is_zero() {
 
     for dim in [8, 16, 32, 64, 128, 256] {
         let mut v = rng.gen_f32(dim);
-        normalize_inplace(&mut v);
+        // Der Kern normalisiert nicht selbst; die Vorbedingung stellt der Test her.
+        let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        v.iter_mut().for_each(|x| *x /= norm);
 
         let dist = contextra_simd::dispatch::cosine_distance(&v, &v).unwrap();
         assert!(

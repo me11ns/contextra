@@ -14,8 +14,6 @@ ring = "0"
 klasse = "A"
 
 [features]
-default = ["std"]
-std = []
 simd-avx512 = []
 
 [dependencies]
