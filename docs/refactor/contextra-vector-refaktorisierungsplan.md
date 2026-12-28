@@ -1,3 +1,5 @@
+> **Veraltet, nicht als Anleitung verwenden (2026-12-28).** Der Plan beschreibt einen älteren Stand. Die geprüften Teile sind auf `wt/rf-vector` umgesetzt (ungeprüft, siehe „Übergabe 2026-12-28“ in der Wurzel-`BACKLOG.md`); offene Arbeit steht nur in den Backlogs. `B-383` bis `B-389` gibt es in keinem Backlog. Nicht als toter Code löschen: `f32_to_usize` (`adaptive-ef`), `ram_entry_point` (Teil des Cache-Formats), `FilteredIndex` (zweite Implementierung ist die exakte Vergleichssuche der Tests). `raw_vector` erst entfernen, wenn `compact_zeroize` die SQ8-Codes mit Positivkontrolle prüft: Das ist ein Löschnachweis.
+
 # Refaktorisierungsplan `contextra-vector`
 
 Stand: 2026-12-28, Basis-Commit `d407dcabf`. Entspricht `B-383` bis `B-389` im Crate-`BACKLOG.md`.

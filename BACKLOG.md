@@ -61,7 +61,7 @@ Simuliert mit `git merge-tree` am 2026-12-28: in dieser Reihenfolge kein Textkon
 - Prüfen ist der Engpass (10 GB RAM): nur ein Agent baut oder testet, die anderen schreiben. Gemeinsames `CARGO_TARGET_DIR=../contextra-wt/m4f-null-tokio/target`; nach einem Wechsel des Worktrees gilt die `touch`-Regel aus `AGENTS.md` (die Falle ist belegt: ein Basisvergleich lief gegen das falsche Binary; die Regel selbst ist ungeprüft, im Zweifel eigenes Zielverzeichnis).
 - **CI auf `main` ist rot** (Lauf 52279788859 auf `96ee88a61`, ebenso der laufende 52352470073 auf `aa7f0ff8b`); Ursachen decken Nr. 1, Nr. 2 und Punkt 5 ab. Offen: `b599…compact_cutover` unter Windows.
 - Root: Der Besitzer hat `sudo` für Plattenfehler-Tests erlaubt, nur auf eigenen Abbilddateien; Passwort beim Besitzer erfragen. `dm_flakey`, `dm_log_writes` und `dm_dust` lassen sich laden.
-- Hilfsdateien (Patches, Baseline, Größenliste, Differenztest ohne den alten Stand) liegen in `../contextra-prompts/uebergabe-2026-12-28/`, die fünf Refaktorisierungspläne in `docs/refactor/` (uncommittet, gehören dem Besitzer).
+- Hilfsdateien (Patches, Baseline, Größenliste, Differenztest ohne den alten Stand) liegen in `../contextra-prompts/uebergabe-2026-12-28/`, die fünf Refaktorisierungspläne in `docs/refactor/` (seit `2f094a2b7` im Repository, vom Besitzer). Sie sind in Teilen überholt und falsch, Hinweis steht jeweils oben; maßgeblich sind die Zweige und Backlogs. Nach der Integration der Zweige kann der Ordner entfallen.
 
 ## Löschkette (oberste Priorität, `D-224`)
 

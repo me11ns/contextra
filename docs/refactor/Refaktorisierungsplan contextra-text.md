@@ -1,3 +1,5 @@
+> **Veraltet, nicht als Anleitung verwenden (2026-12-28).** Der Plan beschreibt einen älteren Stand. Die geprüften Teile sind auf `wt/rf-text` umgesetzt (ungeprüft, siehe „Übergabe 2026-12-28“ in der Wurzel-`BACKLOG.md`); offene Arbeit steht nur in den Backlogs. `B-419` und `B-420` sind dort für andere Befunde vergeben. Drei Integrationstests (`domain_compound_integration`, `domain_vocab_quality`, `analyzer_golden`) greifen auf `morphology/` zu; `pub(crate)` erst nach deren Umstellung.
+
 # Refaktorisierungsplan contextra-text
 
 28\. Dez. 2026 · @kiki

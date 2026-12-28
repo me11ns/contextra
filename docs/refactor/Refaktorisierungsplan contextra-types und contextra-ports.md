@@ -1,3 +1,5 @@
+> **Veraltet, nicht als Anleitung verwenden (2026-12-28).** Der Plan beschreibt einen älteren Stand. Die geprüften Teile sind auf `wt/rf-types` umgesetzt (ungeprüft, siehe „Übergabe 2026-12-28“ in der Wurzel-`BACKLOG.md`); offene Arbeit steht nur in den Backlogs. Was bleibt und warum, steht in den Backlogs dieses Zweigs.
+
 # Refaktorisierungsplan contextra-types und contextra-ports
 
 28\. Dez. 2026 · @tfufu

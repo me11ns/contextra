@@ -1,3 +1,5 @@
+> **Veraltet, nicht als Anleitung verwenden (2026-12-28).** Der Plan beschreibt einen älteren Stand. Die geprüften Teile sind auf `wt/rf-engine` umgesetzt (ungeprüft, siehe „Übergabe 2026-12-28“ in der Wurzel-`BACKLOG.md`); offene Arbeit steht nur in den Backlogs. R-00 (Löschkette) liegt auf `wt/fix-purge`. Nicht löschen: `set_hold`/`release_hold` (seit `0a7973e49` über Fassade, CLI und MCP angeschlossen), `is_sealed_since_genesis` (vom Ingest genutzt), `doc_id_for_key` (Benchmark). Prüfen mit `tools/cc/gate.sh lint` über `tools/cc/iso.sh` statt mit der Liste in Abschnitt 8.
+
 # Refaktorisierungsplan `contextra-engine`
 
 **Stand:** Commit `d407dcabf`, geprüft am 28.12.2026 mit Rust 1.89.0
