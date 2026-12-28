@@ -29,7 +29,7 @@ impl Staleness {
         self.stale = self.stale
             || tombstone
             || versions > 1
-            || crate::lsm::catalog_state::is_generation_key(key)
+            || crate::catalog::state::is_generation_key(key)
             || self.older.iter().any(|table| table.may_contain_key(key));
     }
 
@@ -107,7 +107,7 @@ mod tests {
         staleness.observe(b"t:1:c:1:fp", 1, false);
         assert_eq!(staleness.stamp(100, 200), 0);
 
-        let gen_key = crate::lsm::catalog_state::generation_key(
+        let gen_key = crate::catalog::state::generation_key(
             contextra_types::TenantId(1),
             contextra_types::CatalogColId(1),
         );

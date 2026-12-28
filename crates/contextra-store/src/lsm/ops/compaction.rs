@@ -739,7 +739,16 @@ fn gated_slots_at_freeze(
     if !gate.is_active() {
         return std::collections::BTreeSet::new();
     }
-    let snap = gate.snapshot();
+    let snap = match gate.snapshot() {
+        Ok(s) => s,
+        Err(err) => {
+            tracing::error!(
+                error = %err,
+                "INV-LOCK-1: gated_slots_at_freeze fail-closed — alle Slots gesperrt behalten"
+            );
+            return col.vis_entries.iter().map(|(slot, _, _)| *slot).collect();
+        }
+    };
     col.vis_entries
         .iter()
         .filter(|(slot, ins, _)| {

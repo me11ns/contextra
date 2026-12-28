@@ -1229,8 +1229,6 @@ pub fn check_sync_ausserhalb_sys(
 pub const OSRNG_ALLOWLIST: &[&str] = &[
     // Zentrale Betriebssystem-Zufallsquelle für Schlüsselmaterial (CG-05, R-3).
     "crates/contextra-crypto/src/zufall.rs",
-    // `OsKeyMaterialSource`: Schlüsselquelle des Löschkerns (`erasure`), fail-closed.
-    "crates/contextra-store/src/key_source.rs",
 ];
 
 /// Sucht `OsRng` im Produktionscode aller Crates (ohne Kommentare, Strings und `#[cfg(test)]`-Rest).

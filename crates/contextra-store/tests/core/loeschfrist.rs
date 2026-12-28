@@ -15,7 +15,7 @@ use contextra_store::{LsmConfig, LsmStorage};
 use contextra_testkit::ManualClock;
 use contextra_types::{
     CatalogColId, ChunkSlot, CollectionName, ContextraError, DeploymentProfile, DocKey,
-    GenerationId, TenantId, TxId,
+    DurabilityMode, GenerationId, TenantId, TxId,
 };
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -55,10 +55,18 @@ fn config(dir: &Path, clock: Arc<dyn Clock>, tick: Duration) -> LsmConfig {
     config
 }
 
+async fn open_with_mode(
+    dir: &Path,
+    clock: &Arc<ManualClock>,
+    durability: DurabilityMode,
+) -> LsmStorage {
+    let mut cfg = config(dir, Arc::clone(clock) as _, HOUR);
+    cfg.durability_mode = durability;
+    LsmStorage::open(cfg).await.expect("open")
+}
+
 async fn open(dir: &Path, clock: &Arc<ManualClock>) -> LsmStorage {
-    LsmStorage::open(config(dir, Arc::clone(clock) as _, HOUR))
-        .await
-        .expect("open")
+    open_with_mode(dir, clock, DurabilityMode::Synced).await
 }
 
 async fn put(store: &LsmStorage, tx: u64, key: &str, value: &str) {
@@ -321,25 +329,51 @@ fn staged_manifest(content_hash: [u8; 32], uri: &str) -> Bytes {
     Bytes::from(manifest.encode().expect("encode staged manifest"))
 }
 
+#[derive(Clone, Copy)]
+enum B599Ablauf {
+    /// Durchgehend geöffnet; ein Snapshot vor Cutover hält `g:0` zunächst fest (`Conflict`).
+    Offen,
+    /// Geordneter Neustart nach Flush hinter `CompactCutover`.
+    NeustartNachFlush,
+    /// Absturz/Neustart direkt nach `CompactCutover` ohne vorherigen Flush (kein `close()`).
+    NeustartOhneFlush,
+}
+
 /// `B-599`: Nach `CompactCutover` (`g:0 -> g:1`) haben die veralteten Datensätze der Generation 0
 /// keinen Grabstein im KV. Ein Snapshot vor dem Cutover hält sie fest (`Conflict`), nach seinem
 /// Ende und Ablauf der Frist verschwinden sie physisch, während `g:1` weiter lesbar bleibt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b599_frist_entfernt_alte_generation_nach_compact_cutover() {
-    alte_generation_verschwindet_zur_frist(false).await;
+    alte_generation_verschwindet_zur_frist(DurabilityMode::Synced, B599Ablauf::Offen).await;
 }
 
 /// `B-599`: Wie oben, aber mit Neustart zwischen Cutover und Frist. Danach steht keine
 /// Flush-Barriere mehr an, der Generationsstand muss also schon beim Öffnen bekannt sein.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn b599_frist_entfernt_alte_generation_auch_nach_neustart() {
-    alte_generation_verschwindet_zur_frist(true).await;
+    alte_generation_verschwindet_zur_frist(DurabilityMode::Synced, B599Ablauf::NeustartNachFlush)
+        .await;
 }
 
-async fn alte_generation_verschwindet_zur_frist(neustart: bool) {
+/// `B-599`: Gleiches Szenario unter `DurabilityMode::Buffered`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b599_frist_entfernt_alte_generation_buffered() {
+    alte_generation_verschwindet_zur_frist(DurabilityMode::Buffered, B599Ablauf::Offen).await;
+}
+
+/// `B-599`: Absturz/Neustart unmittelbar nach `CompactCutover` ohne anschließenden Flush
+/// (nur `drop(store)`, da `close()` einen Flush auslöst). Nach dem Wiederöffnen muss die
+/// Fristverdichtung `g:0` dennoch vollständig entfernen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b599_frist_entfernt_alte_generation_nach_neustart_ohne_flush_nach_cutover() {
+    alte_generation_verschwindet_zur_frist(DurabilityMode::Synced, B599Ablauf::NeustartOhneFlush)
+        .await;
+}
+
+async fn alte_generation_verschwindet_zur_frist(durability: DurabilityMode, ablauf: B599Ablauf) {
     let dir = tempfile::tempdir().expect("tempdir");
     let clock = Arc::new(ManualClock::default());
-    let mut store = open(dir.path(), &clock).await;
+    let mut store = open_with_mode(dir.path(), &clock, durability).await;
 
     let tenant = TenantId::try_new(1).expect("tenant");
     let col = CatalogColId(1);
@@ -428,34 +462,46 @@ async fn alte_generation_verschwindet_zur_frist(neustart: bool) {
         .expect("compact_collection");
     assert_eq!(report.new_gen, GenerationId(1));
     assert!(snap_vor_cutover.seq_no() < report.cutover_seq.as_u64());
-    store.flush().await.expect("flush nach cutover");
+    if !matches!(ablauf, B599Ablauf::NeustartOhneFlush) {
+        store.flush().await.expect("flush nach cutover");
+    }
 
     assert!(
         !files_with(dir.path(), "kanarie-alt").is_empty(),
         "Positivkontrolle: kanarie-alt liegt vor der Frist noch auf Platte"
     );
 
-    if neustart {
-        drop(snap_vor_cutover);
-        store.close().await.expect("close vor der Frist");
-        drop(store);
-        store = open(dir.path(), &clock).await;
-        clock.advance(HOUR * 24);
-    } else {
-        clock.advance(HOUR * 24);
-        let err = store
-            .run_deadline_maintenance()
-            .await
-            .expect_err("Snapshot vor Cutover muss Bereinigung von g:0 aufschieben");
-        assert!(
-            matches!(err, ContextraError::Conflict(_)),
-            "erwartet Conflict, war: {err:?}"
-        );
-        assert!(
-            !files_with(dir.path(), "kanarie-alt").is_empty(),
-            "kanarie-alt muss unter aktivem Snapshot erhalten bleiben"
-        );
-        drop(snap_vor_cutover);
+    match ablauf {
+        B599Ablauf::NeustartNachFlush => {
+            drop(snap_vor_cutover);
+            store.close().await.expect("close vor der Frist");
+            drop(store);
+            store = open_with_mode(dir.path(), &clock, durability).await;
+            clock.advance(HOUR * 24);
+        }
+        B599Ablauf::NeustartOhneFlush => {
+            drop(snap_vor_cutover);
+            // Bewusst ohne `close()`, weil `close()` einen Flush ausführt.
+            drop(store);
+            store = open_with_mode(dir.path(), &clock, durability).await;
+            clock.advance(HOUR * 24);
+        }
+        B599Ablauf::Offen => {
+            clock.advance(HOUR * 24);
+            let err = store
+                .run_deadline_maintenance()
+                .await
+                .expect_err("Snapshot vor Cutover muss Bereinigung von g:0 aufschieben");
+            assert!(
+                matches!(err, ContextraError::Conflict(_)),
+                "erwartet Conflict, war: {err:?}"
+            );
+            assert!(
+                !files_with(dir.path(), "kanarie-alt").is_empty(),
+                "kanarie-alt muss unter aktivem Snapshot erhalten bleiben"
+            );
+            drop(snap_vor_cutover);
+        }
     }
     store
         .run_deadline_maintenance()

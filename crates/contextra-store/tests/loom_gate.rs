@@ -229,9 +229,9 @@ fn loom_set_hold_vs_erase_never_purges_confirmed_hold() {
         let e_restricted = Arc::clone(&erase_restricted);
         let e_finished = Arc::clone(&erase_finished);
         let erase_t = thread::spawn(move || loop {
-            match e_model.gate_and_decide_erase(doc_key, 1) {
+            match e_model.gate_and_decide_erase(doc_key, 1).unwrap() {
                 EraseHoldDecision::RetryAfterHold => {
-                    e_model.wait_while_rekeying(doc_key);
+                    e_model.wait_while_rekeying(doc_key).unwrap();
                 }
                 EraseHoldDecision::ProceedToPurge => {
                     e_model.finish_purge(doc_key, 1).unwrap();
@@ -284,14 +284,14 @@ fn loom_set_hold_vs_erase_never_purges_confirmed_hold() {
         if confirmed {
             assert!(restricted, "bestaetigter Hold muss Restricted erzwingen");
             assert!(matches!(
-                model.doc_state(doc_key),
+                model.doc_state(doc_key).unwrap(),
                 DocHoldState::Restricted { .. }
             ));
             assert_eq!(model.gate_check(doc_key), GateDecision::Restricted);
             assert_eq!(model.gate_discard_rule(doc_key, 1), DiscardRule::Keep);
         } else {
             assert!(purged, "abgelehnter Hold muss Purge erlauben");
-            assert_eq!(model.doc_state(doc_key), DocHoldState::Purged);
+            assert_eq!(model.doc_state(doc_key).unwrap(), DocHoldState::Purged);
             assert_eq!(model.gate_check(doc_key), GateDecision::Erased);
             assert_eq!(model.gate_discard_rule(doc_key, 1), DiscardRule::MayDrop);
         }
@@ -324,9 +324,9 @@ fn loom_abort_hold_crash_lets_erase_stay_consistent() {
         let e_model = Arc::clone(&model);
         let e_purged = Arc::clone(&erase_purged);
         let erase_t = thread::spawn(move || loop {
-            match e_model.gate_and_decide_erase(doc_key, 2) {
+            match e_model.gate_and_decide_erase(doc_key, 2).unwrap() {
                 EraseHoldDecision::RetryAfterHold => {
-                    e_model.wait_while_rekeying(doc_key);
+                    e_model.wait_while_rekeying(doc_key).unwrap();
                 }
                 EraseHoldDecision::ProceedToPurge => {
                     e_model.finish_purge(doc_key, 2).unwrap();
@@ -346,7 +346,7 @@ fn loom_abort_hold_crash_lets_erase_stay_consistent() {
         erase_t.join().unwrap();
 
         assert!(erase_purged.load(Ordering::Acquire));
-        assert_eq!(model.doc_state(doc_key), DocHoldState::Purged);
+        assert_eq!(model.doc_state(doc_key).unwrap(), DocHoldState::Purged);
         assert_eq!(model.gate_check(doc_key), GateDecision::Erased);
         assert_eq!(model.gate_discard_rule(doc_key, 2), DiscardRule::MayDrop);
     });
@@ -363,7 +363,7 @@ fn loom_release_vs_neuer_hold_auf_restricted_behaelt_die_sperre() {
         let token = model.begin_hold(doc_key, "h1").unwrap();
         model.commit_hold(doc_key, token).unwrap();
         assert!(matches!(
-            model.gate_and_decide_erase(doc_key, 1),
+            model.gate_and_decide_erase(doc_key, 1).unwrap(),
             EraseHoldDecision::Restricted { .. }
         ));
 
@@ -378,7 +378,7 @@ fn loom_release_vs_neuer_hold_auf_restricted_behaelt_die_sperre() {
             loop {
                 match r_model.release_hold(doc_key, "h1") {
                     Ok(_) => break,
-                    Err(_) => r_model.wait_while_rekeying(doc_key),
+                    Err(_) => r_model.wait_while_rekeying(doc_key).unwrap(),
                 }
             }
         });
@@ -386,7 +386,7 @@ fn loom_release_vs_neuer_hold_auf_restricted_behaelt_die_sperre() {
         release_t.join().unwrap();
 
         assert!(
-            matches!(model.doc_state(doc_key), DocHoldState::Restricted { ref hold_ids, .. } if hold_ids.len() == 1),
+            matches!(model.doc_state(doc_key).unwrap(), DocHoldState::Restricted { ref hold_ids, .. } if hold_ids.len() == 1),
             "{:?}",
             model.doc_state(doc_key)
         );

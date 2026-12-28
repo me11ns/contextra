@@ -310,6 +310,32 @@ fn validate_open_and_fs(config: &LsmConfig) -> Result<()> {
     {
         return Err(ContextraError::UnsupportedFilesystem { class: fs_class });
     }
+
+    // B-534: Laufzeitmessung der Kernel-/Dateisystemfähigkeiten auf Linux; `ext4 data=journal`
+    // wird fail-closed abgelehnt, da `O_DIRECT` und Crash-Dauerhaftigkeit dort nicht gelten.
+    #[cfg(target_os = "linux")]
+    if config.path.is_dir() {
+        match contextra_sys::capabilities::KernelCapabilities::probe(&config.path) {
+            Ok(caps) if caps.ext4_data_journal == Some(true) => {
+                tracing::error!(
+                    pfad = ?config.path,
+                    "Datenverzeichnis liegt auf ext4 mit data=journal: fail-closed abgelehnt"
+                );
+                return Err(ContextraError::UnsupportedFilesystem { class: fs_class });
+            }
+            Ok(caps) => {
+                tracing::debug!(
+                    fs_class = ?caps.fs_class,
+                    dio_supported = caps.dio_supported,
+                    ext4_data_journal = ?caps.ext4_data_journal,
+                    outcome = ?caps.outcome,
+                    "KernelCapabilities gemessen"
+                );
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(ContextraError::Io(e)),
+        }
+    }
     Ok(())
 }
 

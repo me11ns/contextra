@@ -36,11 +36,11 @@ serde = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 
-rand = { workspace = true }
 tokio-util = { version = "0.7.18", features = ["rt"] }
 
 
 [dev-dependencies]
+rand = { workspace = true }
 contextra-crypto = { workspace = true, features = ["test-utils"] }
 contextra-testkit = { workspace = true }
 libc = "0.2"

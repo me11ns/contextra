@@ -330,6 +330,8 @@ pub(crate) async fn cleanup_sealed_wals(
         return;
     }
     let to_remove: Vec<std::path::PathBuf> = guard.drain(..).collect();
+    // Lock vor Datei-I/O freigeben, damit `sealed_wal_paths` rein im RAM bleibt.
+    drop(guard);
     if let Err(e) = pending_delete.remove_after_commit(&to_remove).await {
         tracing::warn!("Pending-delete for sealed MFW5 WALs deferred: {e}");
     }

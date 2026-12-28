@@ -73,14 +73,17 @@ pub(super) struct ScanRequest<'a> {
 impl LsmStorage {
     /// Evaluates detailed traversal metrics (evaluated_sstables, bloom_passes, range_passes, block_reads, found) for point lookups.
     pub async fn point_lookup_metrics(&self, key: &[u8]) -> (usize, usize, usize, usize, bool) {
-        let sstables = self.sstables.read().await;
+        let guard = self.sstables.read().await;
+        let sstables: Vec<_> = guard.iter().rev().cloned().collect();
+        // Read-Lock vor dem Datei-I/O in `lookup_metrics` freigeben.
+        drop(guard);
         let mut total_eval = 0usize;
         let mut total_bloom_pass = 0usize;
         let mut total_range_pass = 0usize;
         let mut total_block_read = 0usize;
         let mut found = false;
 
-        for sst in sstables.iter().rev() {
+        for sst in &sstables {
             total_eval += 1;
             let (b_pass, r_pass, blk_read, k_found) = sst.lookup_metrics(key).await;
             if b_pass {

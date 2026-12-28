@@ -94,6 +94,10 @@ pub const RANK_PENDING_SIGNAL: u8 = 41;
 pub const RANK_MEMTABLE_SHARDS: u8 = 50;
 /// S3-FIFO-Block-Cache-Shard; Blattsperre ohne Datei-I/O.
 pub const RANK_BLOCK_CACHE: u8 = 52;
+/// Legal-Hold-Koordinator; liegt strikt vor `StoreGate::snap`.
+pub const RANK_HOLD_COORD: u8 = 53;
+/// ReadGate-Snapshot; darf unter `HoldCoordinator::state` genommen werden.
+pub const RANK_ERASURE_GATE: u8 = 54;
 
 #[cfg(not(contextra_loom))]
 std::thread_local! {
@@ -406,7 +410,8 @@ pub const LOCK_INVENTORY: &[LockEntry] = &[
     entry("FileLedger::inner", 46, false),
     entry("MemTable::shards", RANK_MEMTABLE_SHARDS, false),
     entry("S3FifoCacheBackend::state", RANK_BLOCK_CACHE, false),
-    entry("StoreGate::snap", 54, false),
+    entry("HoldCoordinator::state", RANK_HOLD_COORD, false),
+    entry("StoreGate::snap", RANK_ERASURE_GATE, false),
     entry("SnapshotRegistry::active", 56, false),
     entry("SnapshotRegistry::config", 58, false),
     entry("Pipeline::time_index", 60, false),
@@ -460,7 +465,9 @@ pub const NESTINGS: &[(&str, &str)] = &[
     ("LsmStorage::flush_mutex", "LsmStorage::wal_anchor"),
     ("LsmStorage::catalog_mutex", "LsmStorage::wal_anchor"),
     ("StoreErasureKernel::state", "Journal::file"),
+    ("StoreErasureKernel::state", "HoldCoordinator::state"),
     ("StoreErasureKernel::state", "StoreGate::snap"),
+    ("HoldCoordinator::state", "StoreGate::snap"),
     ("StoreErasureKernel::state", "SnapshotRegistry::active"),
     ("StoreErasureKernel::state", "Clock-Zellen (clock)"),
     (

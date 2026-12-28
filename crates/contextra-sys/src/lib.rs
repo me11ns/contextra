@@ -52,6 +52,7 @@ pub mod memory;
 mod mounts;
 pub mod posix;
 mod probe;
+pub mod random;
 pub mod vault;
 
 // ANCHOR[contextra-sys:LIB-REEXPORT-001]
@@ -72,6 +73,7 @@ pub use fsclass::{classify_filesystem, SysFsClass};
 pub use hardware_diag::{diagnose_storage_env, StorageEnvReport, StorageHint};
 pub use memory::physical_memory_bytes;
 pub use posix::{available_space, ensure_fd_limit, hard_link_count, set_fd_limit};
+pub use random::fill_random_bytes;
 pub use vault::{
     LockedRegion, SysVaultError, VaultLockStatus, VaultPinPolicy, MAX_LOCKED_VAULT_BYTES,
 };

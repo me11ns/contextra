@@ -11,18 +11,14 @@ pub trait KeyMaterialSource: Send + Sync + Debug + 'static {
     fn fill_key_bytes(&self, dest: &mut [u8]) -> Result<()>;
 }
 
-/// Default production implementation using OS CSPRNG (`rand::rngs::OsRng`).
+/// Default production implementation using the OS CSPRNG via `contextra_sys::fill_random_bytes`.
 /// Fail-closed: returns error on entropy exhaustion or failure without fallback.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct OsKeyMaterialSource;
 
 impl KeyMaterialSource for OsKeyMaterialSource {
     fn fill_key_bytes(&self, dest: &mut [u8]) -> Result<()> {
-        use rand::rngs::OsRng;
-        use rand::RngCore;
-
-        OsRng
-            .try_fill_bytes(dest)
+        contextra_sys::fill_random_bytes(dest)
             .map_err(|e| ContextraError::Storage(format!("OS entropy source error: {e}").into()))
     }
 }

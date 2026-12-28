@@ -319,7 +319,7 @@ async fn stage_rewrites(
         staged.created.push(path.clone());
         deps.io.write_atomic(&path, new.bytes).await.map_err(|e| {
             // ENOSPC ist kein Defekt, sondern `Pending { blocker: NoSpace }` (WPS-06).
-            if crate::lsm::ops::compaction::is_enospc_error(&e) {
+            if crate::io_seam::is_enospc_error(&e) {
                 ErasureError::InsufficientSpace {
                     needed: len,
                     available: 0,

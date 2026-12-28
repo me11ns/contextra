@@ -39,24 +39,27 @@ impl GateModel {
         let Ok(scope) = KeyScope::new(vec![pattern]) else {
             return 0;
         };
-        self.inner.install_snapshot(move |s, ep| {
-            let job = JobGate {
-                id: ErasureId([id; 16]),
-                scope: Arc::new(scope.clone()),
-                docs: Vec::new(),
-                up_to: Seq(10),
-                phase: GatePhase::Restricted,
-                reinsert_after_sealed: false,
-                sealed: false,
-            };
-            s.with_upserted_job(ep, job)
-        })
+        self.inner
+            .install_snapshot(move |s, ep| {
+                let job = JobGate {
+                    id: ErasureId([id; 16]),
+                    scope: Arc::new(scope.clone()),
+                    docs: Vec::new(),
+                    up_to: Seq(10),
+                    phase: GatePhase::Restricted,
+                    reinsert_after_sealed: false,
+                    sealed: false,
+                };
+                s.with_upserted_job(ep, job)
+            })
+            .unwrap_or(0)
     }
 
     /// Installiert einen leeren Snapshot (entspricht dem Ende aller Auftraege).
     pub fn install_empty(&self) -> u64 {
         self.inner
             .install_snapshot(|_old, ep| GateSnapshot::from_jobs(ep, Vec::new()))
+            .unwrap_or(0)
     }
 
     /// Aktiviert den Fail-Closed-Modus (korruptes Journal, I-7).
@@ -110,11 +113,15 @@ impl HoldRaceModel {
         self.coord.abort_hold(doc_key, token)
     }
 
-    pub fn wait_while_rekeying(&self, doc_key: &[u8]) {
-        self.coord.wait_while_rekeying(doc_key);
+    pub fn wait_while_rekeying(&self, doc_key: &[u8]) -> Result<(), HoldCoordError> {
+        self.coord.wait_while_rekeying(doc_key)
     }
 
-    pub fn gate_and_decide_erase(&self, doc_key: &[u8], erasure_id: u8) -> EraseHoldDecision {
+    pub fn gate_and_decide_erase(
+        &self,
+        doc_key: &[u8],
+        erasure_id: u8,
+    ) -> Result<EraseHoldDecision, HoldCoordError> {
         let scope = match KeyScope::new(vec![(KeyPattern::Exact(doc_key.to_vec()), Verdict::In)]) {
             Ok(s) => s,
             Err(_) => KeyScope::default(),
@@ -140,7 +147,7 @@ impl HoldRaceModel {
         self.coord.release_hold(doc_key, hold_id)
     }
 
-    pub fn doc_state(&self, doc_key: &[u8]) -> DocHoldState {
+    pub fn doc_state(&self, doc_key: &[u8]) -> Result<DocHoldState, HoldCoordError> {
         self.coord.state(doc_key)
     }
 

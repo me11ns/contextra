@@ -480,7 +480,10 @@ impl StoreErasureKernel {
         // damit `DiscardRule::MayDrop` sie nun physisch bereinigen darf. Aktive Holds bleiben
         // geschützt im Gate.
         let (clear_hashes, drop_hold_gates) = {
-            let snap = self.gate.snapshot();
+            let snap = self
+                .gate
+                .snapshot()
+                .map_err(|e| ErasureError::Io(e.to_string()))?;
             if snap.restricted_doc_hashes.is_empty() {
                 (Vec::new(), Vec::new())
             } else {
@@ -541,9 +544,16 @@ impl StoreErasureKernel {
                     upserted_gates.push(job_mut.to_job_gate());
                 }
             }
-            self.gate.install_snapshot(|s, ep| {
-                s.with_upserted_jobs(ep, upserted_gates.clone(), &clear_hashes, &drop_hold_gates)
-            });
+            self.gate
+                .install_snapshot(|s, ep| {
+                    s.with_upserted_jobs(
+                        ep,
+                        upserted_gates.clone(),
+                        &clear_hashes,
+                        &drop_hold_gates,
+                    )
+                })
+                .map_err(|e| ErasureError::Io(e.to_string()))?;
             self.refresh_caches(&ks);
         }
 
@@ -628,12 +638,17 @@ impl StoreErasureKernel {
             gate_jobs.iter().map(|j| j.id).collect();
         for doc in holds_store.docs().values() {
             let hold_ids: std::collections::BTreeSet<String> = doc.holds.keys().cloned().collect();
-            hold_coord.restore_held_with_erasure(
+            if let Err(err) = hold_coord.restore_held_with_erasure(
                 doc.doc_key_hash.to_vec(),
                 hold_ids,
                 doc.restricted,
                 doc.erasure_id,
-            );
+            ) {
+                tracing::error!(
+                    error = %err,
+                    "INV-LOCK-1: restore_held_with_erasure beim Boot fehlgeschlagen"
+                );
+            }
             if !doc.restricted {
                 continue;
             }
@@ -759,13 +774,28 @@ impl StoreErasureKernel {
         let (gate_jobs, restricted_doc_hashes) =
             Self::build_boot_gate_jobs(&jobs, &holds_open.store, &hold_coord);
         if !gate_jobs.is_empty() || !restricted_doc_hashes.is_empty() {
-            gate.install_snapshot(|_old, ep| {
+            if let Err(err) = gate.install_snapshot(|_old, ep| {
                 GateSnapshot::from_jobs_and_restricted(
                     ep,
                     gate_jobs.clone(),
                     restricted_doc_hashes.clone(),
                 )
-            });
+            }) {
+                tracing::error!(
+                    error = %err,
+                    "INV-LOCK-1: initialer Gate-Snapshot beim Boot fehlgeschlagen — fail-closed"
+                );
+                let parts = BootParts {
+                    cfg,
+                    health,
+                    clock,
+                    gate,
+                    pending,
+                    holds: holds_open.store,
+                    hold_coord,
+                };
+                return Ok(Self::build_fail_closed_kernel(parts, false, j_open.journal));
+            }
         }
 
         let jobs_open = u32::try_from(jobs.values().filter(|j| !j.state.is_terminal()).count())
@@ -999,7 +1029,8 @@ impl StoreErasureKernel {
                         job.raw_records.push(rec.clone());
                         let jg = job.to_job_gate();
                         self.gate
-                            .install_snapshot(|s, ep| s.with_upserted_job(ep, jg.clone()));
+                            .install_snapshot(|s, ep| s.with_upserted_job(ep, jg.clone()))
+                            .map_err(|e| ErasureError::Io(e.to_string()))?;
                     }
                 }
             }
@@ -1391,7 +1422,8 @@ impl ErasureKernel for StoreErasureKernel {
                 jg.phase = GatePhase::Restricted;
                 let ep = self
                     .gate
-                    .install_snapshot(|s, new_ep| s.with_upserted_job(new_ep, jg.clone()));
+                    .install_snapshot(|s, new_ep| s.with_upserted_job(new_ep, jg.clone()))
+                    .map_err(|e| ErasureError::Io(e.to_string()))?;
                 (
                     seq_val,
                     ep,
@@ -1713,7 +1745,8 @@ impl ErasureKernel for StoreErasureKernel {
                 job_mut.raw_records.extend(records);
                 let jg = job_mut.to_job_gate();
                 self.gate
-                    .install_snapshot(|s, ep| s.with_upserted_job(ep, jg.clone()));
+                    .install_snapshot(|s, ep| s.with_upserted_job(ep, jg.clone()))
+                    .map_err(|e| ErasureError::Io(e.to_string()))?;
             }
             self.refresh_caches(&ks);
             drop(ks);
@@ -1809,7 +1842,9 @@ impl ErasureKernel for StoreErasureKernel {
             }
 
             // Gate-Eintrag entfernen und Epoche erhöhen (§4.2)
-            self.gate.install_snapshot(|s, ep| s.without_job(ep, id));
+            self.gate
+                .install_snapshot(|s, ep| s.without_job(ep, id))
+                .map_err(|e| ErasureError::Io(e.to_string()))?;
 
             // Keine Verdichtung hier: Der Plan bleibt stehen, bis der Aufrufer die Folgeschritte
             // bestätigt hat ([`Self::forget_completed`], `B-564`).
@@ -2038,7 +2073,10 @@ impl StoreErasureKernel {
     ) -> Result<(u64, u64), ErasureError> {
         let keys = Arc::new(scope.keys.clone());
         // Gate-Stand einmal für Kosten und Neuschreiben (Bündelung `D-99` Nr. 2).
-        let gate = self.gate.snapshot();
+        let gate = self
+            .gate
+            .snapshot()
+            .map_err(|e| ErasureError::Io(e.to_string()))?;
         let cost = purge_segments::erase_segments_cost(deps, &keys, &gate).await;
         if cost == 0 {
             return Ok((0, 0));

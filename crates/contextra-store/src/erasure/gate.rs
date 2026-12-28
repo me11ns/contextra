@@ -6,24 +6,10 @@
 //! `GatePhase::Erased` (Bereinigung begonnen) erlaubt das Verwerfen von Daten. Die Epoche
 //! steigt monoton; der Fail-Closed-Modus wird in diesem Modul nur gesetzt, nie aufgehoben.
 
+use crate::locking::ranked_mutex::{LockScope, RankedRwLock, RANK_ERASURE_GATE};
 use crate::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use crate::sync::RwLock;
 use contextra_ports::erasure::{DocScope, KeyPattern, KeyScope, Verdict};
 use contextra_ports::gate::{DiscardRule, GateDecision, RangeGate, ReadGate};
-
-/// Rangprüfung der Gate-Sperre; unter Loom gibt es das Sperrenregister nicht.
-macro_rules! ranked_snap {
-    ($acquire:expr) => {{
-        #[cfg(not(contextra_loom))]
-        let guard = crate::locking::lock_order::ranked(
-            crate::locking::lock_order::RANK_ERASURE_GATE,
-            || $acquire,
-        );
-        #[cfg(contextra_loom)]
-        let guard = $acquire;
-        guard
-    }};
-}
 use contextra_types::{DetMap, DocId, ErasureId, Seq, TenantId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -546,7 +532,7 @@ impl GateSnapshot {
 pub(crate) struct StoreGate {
     active: AtomicBool,
     epoch: AtomicU64,
-    snap: RwLock<Arc<GateSnapshot>>,
+    snap: RankedRwLock<Arc<GateSnapshot>, RANK_ERASURE_GATE>,
     fail_closed: AtomicBool,
     #[cfg(not(contextra_loom))]
     store_id: Arc<OnceLock<[u8; 16]>>,
@@ -566,7 +552,7 @@ impl StoreGate {
         Self {
             active: AtomicBool::new(false),
             epoch: AtomicU64::new(0),
-            snap: RwLock::new(Arc::new(init_snap)),
+            snap: RankedRwLock::new(Arc::new(init_snap)),
             fail_closed: AtomicBool::new(false),
             #[cfg(not(contextra_loom))]
             store_id,
@@ -582,34 +568,59 @@ impl StoreGate {
         }
     }
 
+    /// Aktiviert den Fail-Closed-Modus unter bereits gehaltenem [`LockScope`].
+    pub(crate) fn set_fail_closed_with<const HELD: u8>(&self, scope: &mut LockScope<HELD>) {
+        let _guard = self.snap.write(scope);
+        self.fail_closed.store(true, Ordering::Release);
+        self.epoch.fetch_add(1, Ordering::Release);
+        self.active.store(true, Ordering::Release);
+    }
+
     /// Aktiviert den Fail-Closed-Modus bei korruptem Journal (I-7, §5.4).
     ///
     /// Haelt denselben Lock wie [`Self::install_snapshot`]: Ohne ihn kann eine Installation
     /// `fail_closed` noch als `false` lesen und danach `active = false` schreiben, waehrend
     /// der Fail-Closed-Modus bereits gesetzt ist. Leser pruefen `is_active()` als Schnellpfad
     /// und wuerden dann die Gate-Filterung ueberspringen (Loom-Modell `loom_gate_fail_closed_*`).
+    /// Bei verschachteltem `LockScope` wird `fail_closed` dennoch atomar gesetzt (striktestes
+    /// Fail-Closed).
     pub(crate) fn set_fail_closed(&self) {
-        let _guard = ranked_snap!(self.snap.write());
-        self.fail_closed.store(true, Ordering::Release);
-        self.epoch.fetch_add(1, Ordering::Release);
-        self.active.store(true, Ordering::Release);
+        if let Err(err) = LockScope::with_root(|root| self.set_fail_closed_with(root)) {
+            tracing::error!(
+                error = %err,
+                "INV-LOCK-1: set_fail_closed unter aktivem LockScope — setze fail_closed atomar"
+            );
+            self.fail_closed.store(true, Ordering::Release);
+            self.epoch.fetch_add(1, Ordering::Release);
+            self.active.store(true, Ordering::Release);
+        }
     }
 
     pub(crate) fn is_fail_closed(&self) -> bool {
         self.fail_closed.load(Ordering::Acquire)
     }
 
-    pub(crate) fn snapshot(&self) -> Arc<GateSnapshot> {
-        let guard = ranked_snap!(self.snap.read());
+    /// Liest den aktuellen Snapshot unter bereits gehaltenem [`LockScope`].
+    pub(crate) fn snapshot_with<const HELD: u8>(
+        &self,
+        scope: &mut LockScope<HELD>,
+    ) -> Arc<GateSnapshot> {
+        let guard = self.snap.read(scope);
         Arc::clone(&guard)
     }
 
-    /// Atomarer Snapshot-Tausch unter Rang 960. Liefert die neue Epoche zurück.
-    pub(crate) fn install_snapshot(
+    /// Liest den aktuellen Snapshot über einen eigenen Root-[`LockScope`].
+    pub(crate) fn snapshot(&self) -> contextra_types::Result<Arc<GateSnapshot>> {
+        LockScope::with_root(|root| self.snapshot_with(root))
+    }
+
+    /// Atomarer Snapshot-Tausch unter bereits gehaltenem [`LockScope`] (`RANK_ERASURE_GATE = 54`).
+    pub(crate) fn install_snapshot_with<const HELD: u8>(
         &self,
+        scope: &mut LockScope<HELD>,
         mut build: impl FnMut(&GateSnapshot, u64) -> GateSnapshot,
     ) -> u64 {
-        let mut guard = ranked_snap!(self.snap.write());
+        let mut guard = self.snap.write(scope);
         // Epoche monoton halten: `set_fail_closed` erhoeht den Atomic-Zaehler ohne Snapshot-Tausch.
         let next_epoch = guard
             .epoch
@@ -629,6 +640,14 @@ impl StoreGate {
         self.epoch.store(next_epoch, Ordering::Release);
         self.active.store(has_jobs, Ordering::Release);
         next_epoch
+    }
+
+    /// Atomarer Snapshot-Tausch über einen eigenen Root-[`LockScope`]. Liefert die neue Epoche zurück.
+    pub(crate) fn install_snapshot(
+        &self,
+        build: impl FnMut(&GateSnapshot, u64) -> GateSnapshot,
+    ) -> contextra_types::Result<u64> {
+        LockScope::with_root(|root| self.install_snapshot_with(root, build))
     }
 }
 
@@ -651,7 +670,13 @@ impl ReadGate for StoreGate {
         if !self.is_active() {
             return GateDecision::Open;
         }
-        let snap = self.snapshot();
+        let snap = match self.snapshot() {
+            Ok(s) => s,
+            Err(err) => {
+                tracing::error!(error = %err, "ReadGate::check fail-closed");
+                return GateDecision::Restricted;
+            }
+        };
         let matches = snap.key_index.matching_jobs(&snap.jobs, raw_key);
         let mut decision = GateDecision::Open;
         for job in matches {
@@ -676,7 +701,13 @@ impl ReadGate for StoreGate {
         if !self.is_active() {
             return GateDecision::Open;
         }
-        let snap = self.snapshot();
+        let snap = match self.snapshot() {
+            Ok(s) => s,
+            Err(err) => {
+                tracing::error!(error = %err, "ReadGate::check_version fail-closed");
+                return GateDecision::Restricted;
+            }
+        };
         snap.check_version(raw_key, version_seq)
     }
 
@@ -687,7 +718,13 @@ impl ReadGate for StoreGate {
         if !self.is_active() {
             return RangeGate::EntirelyOpen;
         }
-        let snap = self.snapshot();
+        let snap = match self.snapshot() {
+            Ok(s) => s,
+            Err(err) => {
+                tracing::error!(error = %err, "ReadGate::check_prefix fail-closed");
+                return RangeGate::EntirelyBlocked;
+            }
+        };
         let owner = crate::record::owner_record_prefix(prefix);
         let mut any_overlap = !snap.restricted_doc_hashes.is_empty();
 
@@ -746,7 +783,13 @@ impl ReadGate for StoreGate {
         if !self.is_active() {
             return DiscardRule::Keep;
         }
-        let snap = self.snapshot();
+        let snap = match self.snapshot() {
+            Ok(s) => s,
+            Err(err) => {
+                tracing::error!(error = %err, "ReadGate::discard_rule fail-closed");
+                return DiscardRule::Keep;
+            }
+        };
         snap.discard_rule(raw_key, version_seq)
     }
 
@@ -757,7 +800,13 @@ impl ReadGate for StoreGate {
         if !self.is_active() {
             return GateDecision::Open;
         }
-        let snap = self.snapshot();
+        let snap = match self.snapshot() {
+            Ok(s) => s,
+            Err(err) => {
+                tracing::error!(error = %err, "ReadGate::check_doc fail-closed");
+                return GateDecision::Restricted;
+            }
+        };
         snap.docs.check_doc(tenant, collection, doc)
     }
 
@@ -765,7 +814,13 @@ impl ReadGate for StoreGate {
         if self.fail_closed.load(Ordering::Acquire) || !self.is_active() {
             return None;
         }
-        let snap = self.snapshot();
+        let snap = match self.snapshot() {
+            Ok(s) => s,
+            Err(err) => {
+                tracing::error!(error = %err, "ReadGate::gated_seq fail-closed");
+                return Some(Seq(u64::MAX));
+            }
+        };
         let matches = snap.key_index.matching_jobs(&snap.jobs, raw_key);
         matches
             .into_iter()
@@ -809,24 +864,28 @@ mod tests {
         assert_eq!(gate.check(b"t:1:doc"), GateDecision::Open);
         assert_eq!(gate.check_prefix(b"t:1:"), RangeGate::EntirelyOpen);
 
-        let e1 = gate.install_snapshot(|s, ep| {
-            s.with_upserted_job(
-                ep,
-                make_job(
-                    1,
-                    vec![(KeyPattern::Prefix(b"t:1:".to_vec()), Verdict::In)],
-                    10,
-                    GatePhase::Restricted,
-                ),
-            )
-        });
+        let e1 = gate
+            .install_snapshot(|s, ep| {
+                s.with_upserted_job(
+                    ep,
+                    make_job(
+                        1,
+                        vec![(KeyPattern::Prefix(b"t:1:".to_vec()), Verdict::In)],
+                        10,
+                        GatePhase::Restricted,
+                    ),
+                )
+            })
+            .unwrap();
         assert_eq!(e1, 1);
         assert!(gate.is_active());
         assert_eq!(gate.epoch(), 1);
         assert_eq!(gate.check(b"t:1:doc"), GateDecision::Restricted);
         assert_eq!(gate.discard_rule(b"t:1:doc", Seq(5)), DiscardRule::Keep);
 
-        let e2 = gate.install_snapshot(|s, ep| s.without_job(ep, ErasureId([1; 16])));
+        let e2 = gate
+            .install_snapshot(|s, ep| s.without_job(ep, ErasureId([1; 16])))
+            .unwrap();
         assert_eq!(e2, 2);
         assert!(!gate.is_active());
         assert_eq!(gate.check(b"t:1:doc"), GateDecision::Open);
@@ -852,7 +911,8 @@ mod tests {
                     sealed: true,
                 },
             )
-        });
+        })
+        .unwrap();
 
         assert_eq!(gate.check(b"t:2:a"), GateDecision::Open);
         assert_eq!(gate.check_version(b"t:2:a", Seq(100)), GateDecision::Erased);
@@ -879,6 +939,53 @@ mod tests {
         );
     }
 
+    /// Rot-Probe (`R-12`, `B-533`): Unter bereits aktivem `LockScope::with_root` weisen
+    /// `snapshot` und `install_snapshot` den verschachtelten Zugriff ab, `set_fail_closed`
+    /// schaltet dennoch atomar auf Fail-Closed, und alle 6 `ReadGate`-Methoden antworten
+    /// streng fail-closed (`Restricted` / `EntirelyBlocked` / `Keep` / `Some(Seq(u64::MAX))`).
+    #[test]
+    fn rot_probe_nested_lock_scope_is_strictly_fail_closed() {
+        let gate = StoreGate::new();
+        gate.install_snapshot(|s, ep| {
+            s.with_upserted_job(
+                ep,
+                make_job(
+                    42,
+                    vec![(KeyPattern::Prefix(b"t:1:".to_vec()), Verdict::In)],
+                    10,
+                    GatePhase::Erased,
+                ),
+            )
+        })
+        .unwrap();
+        assert!(gate.is_active());
+
+        LockScope::with_root(|_| {
+            assert!(gate.snapshot().is_err());
+            assert!(gate
+                .install_snapshot(|s, ep| s.without_job(ep, ErasureId([42; 16])))
+                .is_err());
+
+            assert_eq!(gate.check(b"t:1:a"), GateDecision::Restricted);
+            assert_eq!(
+                gate.check_version(b"t:1:a", Seq(1)),
+                GateDecision::Restricted
+            );
+            assert_eq!(gate.check_prefix(b"t:1:"), RangeGate::EntirelyBlocked);
+            assert_eq!(gate.discard_rule(b"t:1:a", Seq(1)), DiscardRule::Keep);
+            assert_eq!(
+                gate.check_doc(TenantId::try_new(1).unwrap(), "default", DocId(1)),
+                GateDecision::Restricted
+            );
+            assert_eq!(gate.gated_seq(b"t:1:a"), Some(Seq(u64::MAX)));
+
+            gate.set_fail_closed();
+            assert!(gate.is_fail_closed());
+            assert!(gate.is_active());
+        })
+        .unwrap();
+    }
+
     /// TST-STORE-GATE-4: > 64 Präfixlängen -> linearer Rückfall liefert identische Ergebnisse.
     #[test]
     fn test_gate_4_over_64_prefix_lengths_fallback() {
@@ -890,8 +997,9 @@ mod tests {
         }
         gate.install_snapshot(|s, ep| {
             s.with_upserted_job(ep, make_job(3, rules.clone(), 50, GatePhase::Erased))
-        });
-        assert!(gate.snapshot().key_index.fallback_linear);
+        })
+        .unwrap();
+        assert!(gate.snapshot().unwrap().key_index.fallback_linear);
         assert_eq!(gate.check(b"aaa"), GateDecision::Erased);
         assert_eq!(gate.check(b"bbb"), GateDecision::Open);
     }
@@ -915,7 +1023,8 @@ mod tests {
                     GatePhase::Erased,
                 ),
             )
-        });
+        })
+        .unwrap();
         assert_eq!(gate.check(b"t:7:k1"), GateDecision::Erased);
         assert_eq!(gate.check(b"t:70:k1"), GateDecision::Open);
     }
@@ -941,7 +1050,8 @@ mod tests {
             let gate = StoreGate::new();
             let job = make_job(1, vec![(pattern, Verdict::In)], 10, GatePhase::Erased);
             let scope = Arc::clone(&job.scope);
-            gate.install_snapshot(|s, ep| s.with_upserted_job(ep, job.clone()));
+            gate.install_snapshot(|s, ep| s.with_upserted_job(ep, job.clone()))
+                .unwrap();
 
             assert_eq!(gate.check(&v(g, 5)), GateDecision::Erased);
             assert_eq!(gate.discard_rule(&v(g, 5), Seq(9)), DiscardRule::MayDrop);
@@ -1060,7 +1170,7 @@ mod tests {
                         reinsert_after_sealed: false,
                         sealed: false,
                     })
-                });
+                }).unwrap();
                 let expected_in = scope.contains(&query);
                 let expected_dec = if expected_in { GateDecision::Erased } else { GateDecision::Open };
                 prop_assert_eq!(gate.check(&query), expected_dec);

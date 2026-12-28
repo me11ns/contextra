@@ -941,7 +941,13 @@ impl KernelStoreScanner {
 
     /// Gate-Grenze (`up_to`) des Auftrags `id`.
     fn gate_bound(&self, id: ErasureId) -> Option<u64> {
-        let snapshot = self.gate.as_ref()?.snapshot();
+        let snapshot = match self.gate.as_ref()?.snapshot() {
+            Ok(s) => s,
+            Err(err) => {
+                tracing::error!(error = %err, "INV-LOCK-1: gate_bound snapshot fail-closed");
+                return None;
+            }
+        };
         let job = snapshot.jobs.iter().find(|job| job.id == id)?;
         Some(job.up_to.0)
     }
@@ -1121,8 +1127,23 @@ impl LayerScanner for KernelStoreScanner {
 }
 
 /// Hilfsfunktion zum Bauen des `EraseFilter` aus dem aktuellen `StoreGate` und `CollapseMap`.
+///
+/// Bei verschachteltem `LockScope` wird ein leerer Filter (`DiscardRule::Keep`, keine
+/// Collapse-Grenzen) geliefert, damit nichts fälschlich verworfen wird (fail-closed).
 pub(crate) fn build_filter(gate: &StoreGate, collapse: &Arc<CollapseMap>) -> EraseFilter {
-    EraseFilter::new(gate.snapshot(), Arc::clone(collapse))
+    match gate.snapshot() {
+        Ok(snap) => EraseFilter::new(snap, Arc::clone(collapse)),
+        Err(err) => {
+            tracing::error!(
+                error = %err,
+                "INV-LOCK-1: build_filter fail-closed — behalte alle Versionen"
+            );
+            EraseFilter::new(
+                Arc::new(crate::erasure::gate::GateSnapshot::default()),
+                Arc::new(CollapseMap::new()),
+            )
+        }
+    }
 }
 
 /// Hilfsfunktion zur Prüfung auf nicht-relatives `data_dir` für Temp-Dateien.

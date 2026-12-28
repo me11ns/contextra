@@ -60,6 +60,7 @@ STRESS_FEATURES = testparse.TEST_FEATURES
 UNSAFE_ISLANDS = {"contextra-simd", "contextra-sys"}
 LOOM_CRITICAL = {"store", "engine", "testkit"}  # Workspace-Crates mit Loom-Modellen (vgl. bench_all.py)
 TSAN_CRATES = {"store", "engine", "vector"}
+MIRI_ALWAYS_CRATES = {"store"}  # `#![forbid(unsafe_code)]`, aber Miri-/ASan-Tests ueber Abhaengigkeiten (B-542)
 
 
 def _host_triple(root: Path, env: dict[str, str]) -> str:
@@ -655,21 +656,25 @@ def main() -> int:
         if "miri" in suites:
             print("=== Suite: miri ===")
             for c in sel_crates:
-                if unsafe_count(pkgs[c]["dir"]) == 0:
-                    continue
                 sc = short_crate_name(c)
-                m_env = dict(run_env)
-                m_env["CARGO_TARGET_DIR"] = str(target_dir / "miri")
-                m_env["MIRIFLAGS"] = "-Zmiri-strict-provenance -Zmiri-disable-isolation"
-                step_idx += 1
-                _record(_run_cmd_step(f"miri__{sc}", "miri", ["cargo", f"+{nightly}", "miri", "test", "-p", c, "--locked", "--lib", "--", "--test-threads=1"], root, m_env, outdir, step_idx, 1200, mem_limit_mb))
+                if sc not in MIRI_ALWAYS_CRATES and unsafe_count(pkgs[c]["dir"]) == 0:
+                    continue
+                for model, flags in (
+                    ("stacked", "-Zmiri-strict-provenance -Zmiri-disable-isolation"),
+                    ("tree", "-Zmiri-strict-provenance -Zmiri-tree-borrows -Zmiri-disable-isolation"),
+                ):
+                    m_env = dict(run_env)
+                    m_env["CARGO_TARGET_DIR"] = str(target_dir / "miri")
+                    m_env["MIRIFLAGS"] = flags
+                    step_idx += 1
+                    _record(_run_cmd_step(f"miri__{sc}__{model}", "miri", ["cargo", f"+{nightly}", "miri", "test", "-p", c, "--locked", "--lib", "--", "--test-threads=1"], root, m_env, outdir, step_idx, 1200, mem_limit_mb))
 
         if "asan" in suites:
             print("=== Suite: asan ===")
             for c in sel_crates:
-                if unsafe_count(pkgs[c]["dir"]) == 0:
-                    continue
                 sc = short_crate_name(c)
+                if sc not in MIRI_ALWAYS_CRATES and unsafe_count(pkgs[c]["dir"]) == 0:
+                    continue
                 a_env = dict(run_env)
                 a_env["RUSTFLAGS"] = (a_env.get("RUSTFLAGS", "") + " -Zsanitizer=address").strip()
                 a_env["CARGO_TARGET_DIR"] = str(target_dir / "asan")

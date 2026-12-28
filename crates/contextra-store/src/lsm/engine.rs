@@ -352,18 +352,29 @@ impl LsmStorage {
     fn manifest_frozen(&self, hash: &[u8; 32]) -> bool {
         use crate::erasure::hold_coord::DocHoldState;
         match self.erasure.hold_coord().state(hash) {
-            DocHoldState::HoldRekeying { .. } | DocHoldState::Held { .. } => true,
+            Ok(DocHoldState::HoldRekeying { .. } | DocHoldState::Held { .. }) => true,
             // Nach dem letzten Hold darf erst nach `lift_restriction` ausgeblendet werden.
-            DocHoldState::Restricted { hold_ids, .. } => {
+            Ok(DocHoldState::Restricted { hold_ids, .. }) => {
                 !hold_ids.is_empty()
-                    || self
-                        .erasure
-                        .gate_ref()
-                        .snapshot()
-                        .restricted_doc_hashes
-                        .contains(hash)
+                    || match self.erasure.gate_ref().snapshot() {
+                        Ok(snap) => snap.restricted_doc_hashes.contains(hash),
+                        Err(err) => {
+                            tracing::error!(
+                                error = %err,
+                                "INV-LOCK-1: manifest_frozen Gate-Snapshot fail-closed (true)"
+                            );
+                            true
+                        }
+                    }
             }
-            DocHoldState::Live | DocHoldState::Gated { .. } | DocHoldState::Purged => false,
+            Ok(DocHoldState::Live | DocHoldState::Gated { .. } | DocHoldState::Purged) => false,
+            Err(err) => {
+                tracing::error!(
+                    error = %err,
+                    "INV-LOCK-1: manifest_frozen hold_coord fail-closed (true)"
+                );
+                true
+            }
         }
     }
 }
@@ -615,12 +626,17 @@ impl LsmStorage {
                 if let Some(prev) = backup {
                     let ids: std::collections::BTreeSet<String> =
                         prev.holds.keys().cloned().collect();
-                    self.erasure.hold_coord().restore_held_with_erasure(
+                    if let Err(restore_err) = self.erasure.hold_coord().restore_held_with_erasure(
                         doc_key_hash.to_vec(),
                         ids,
                         prev.restricted,
                         prev.erasure_id,
-                    );
+                    ) {
+                        tracing::error!(
+                            error = %restore_err,
+                            "restore_held_with_erasure nach fehlgeschlagenem release_legal_hold gescheitert"
+                        );
+                    }
                 }
                 return Err(ContextraError::from(err));
             }
@@ -735,23 +751,31 @@ impl LsmStorage {
             .unwrap_or_else(|| crate::erasure::holds::synthetic_hold_gate_id(&doc_key_hash));
 
         let active_hold_ids = loop {
-            if matches!(
-                self.erasure.hold_coord().state(&doc_key_hash),
-                DocHoldState::HoldRekeying { .. }
-            ) {
+            let state = self
+                .erasure
+                .hold_coord()
+                .state(&doc_key_hash)
+                .map_err(|e| ContextraError::Internal(e.to_string().into()))?;
+            if matches!(state, DocHoldState::HoldRekeying { .. }) {
                 let coord = Arc::clone(self.erasure.hold_coord());
                 let key_owned = doc_key_hash.to_vec();
                 tokio::task::spawn_blocking(move || coord.wait_while_rekeying(&key_owned))
                     .await
-                    .map_err(|e| ContextraError::Internal(format!("hold wait task: {e}").into()))?;
+                    .map_err(|e| ContextraError::Internal(format!("hold wait task: {e}").into()))?
+                    .map_err(|e| ContextraError::Internal(e.to_string().into()))?;
             }
-            match self.erasure.hold_coord().mark_restricted_if_held(
-                doc_key_hash.to_vec(),
-                gate_id,
-                erasure_id,
-                self.erasure.gate_ref(),
-                scope.clone(),
-            ) {
+            let decision = self
+                .erasure
+                .hold_coord()
+                .mark_restricted_if_held(
+                    doc_key_hash.to_vec(),
+                    gate_id,
+                    erasure_id,
+                    self.erasure.gate_ref(),
+                    scope.clone(),
+                )
+                .map_err(|e| ContextraError::Internal(e.to_string().into()))?;
+            match decision {
                 EraseHoldDecision::RetryAfterHold => continue,
                 EraseHoldDecision::Restricted { hold_ids } => {
                     break hold_ids.into_iter().collect::<Vec<String>>();
@@ -764,7 +788,7 @@ impl LsmStorage {
 
         self.erasure
             .gate_ref()
-            .install_snapshot(|s, ep| s.with_restricted_doc_hash(ep, doc_key_hash));
+            .install_snapshot(|s, ep| s.with_restricted_doc_hash(ep, doc_key_hash))?;
         {
             let mut holds = self.erasure.holds_store().lock().await;
             holds
@@ -822,7 +846,7 @@ impl LsmStorage {
                 "Dokument steht unter Legal Hold".into(),
             ));
         }
-        self.open_restricted_gate(doc.erasure_id, &hash);
+        self.open_restricted_gate(doc.erasure_id, &hash)?;
         Ok(())
     }
 
@@ -842,7 +866,10 @@ impl LsmStorage {
         let _kernel = self.erasure.state_ref().lock().await;
         let mut holds = self.erasure.holds_store().lock().await;
         holds.end_restriction_and_persist(&hash).await?;
-        self.erasure.hold_coord().end_restriction(&hash);
+        self.erasure
+            .hold_coord()
+            .end_restriction(&hash)
+            .map_err(|e| ContextraError::Internal(e.to_string().into()))?;
         Ok(())
     }
 
@@ -871,12 +898,13 @@ impl LsmStorage {
         &self,
         erasure_id: Option<contextra_types::ErasureId>,
         hash: &[u8; 32],
-    ) {
+    ) -> Result<()> {
         let gate_id =
             erasure_id.unwrap_or_else(|| crate::erasure::holds::synthetic_hold_gate_id(hash));
         self.erasure
             .gate_ref()
-            .install_snapshot(|s, ep| s.without_restriction(ep, gate_id, hash));
+            .install_snapshot(|s, ep| s.without_restriction(ep, gate_id, hash))?;
+        Ok(())
     }
 
     /// Register der Sicherungs-Leases (`W-90`). Eine Sicherung hält je gelesener Datei einen
