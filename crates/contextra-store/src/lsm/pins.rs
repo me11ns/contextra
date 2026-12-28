@@ -107,15 +107,6 @@ impl DurablePins {
         })
     }
 
-    /// Lädt `PINS` und registriert jeden Pin. Muss vor dem ersten Flush laufen.
-    pub(crate) async fn load(
-        dir: PathBuf,
-        io: StoreIo,
-        registry: Arc<SnapshotRegistry>,
-    ) -> Result<Self> {
-        Self::load_sync(dir, io, registry)
-    }
-
     fn persist_sync(&self, counts: &Counts) -> Result<()> {
         self.io
             .write_atomic_blocking(&self.dir.join(FILE_NAME), &encode(counts)?)?;

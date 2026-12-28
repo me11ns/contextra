@@ -308,17 +308,6 @@ impl ManifestAccess {
         Manifest::new(self, store, deadline)
     }
 
-    /// Legt das `MANIFEST` eines neuen Stores an. Bei `sealed_since_genesis == true` werden
-    /// `INCOMPAT_DOC_DEK | INCOMPAT_SEALED_SINCE_GENESIS` gesetzt.
-    pub(crate) async fn create_with_flags(
-        self,
-        store_id: [u8; 16],
-        profile: ProfileId,
-        sealed_since_genesis: bool,
-    ) -> Result<Manifest> {
-        blocking(move || self.create_with_flags_sync(store_id, profile, sealed_since_genesis)).await
-    }
-
     /// Liest das vorhandene `MANIFEST` synchron und schreibt es neu, bevor die Recovery etwas
     /// entfernt.
     pub(crate) fn open_sync(self) -> Result<Manifest> {
@@ -502,17 +491,6 @@ pub(crate) fn inspect_store_format_sync(dir: &Path, io: &StoreIo) -> Result<Stor
         StoreOpenKind::Fresh => {}
     }
     Ok(kind)
-}
-
-/// Prüft `dir`, ohne etwas zu verändern, und lehnt ältere Bestände ab.
-///
-/// # Errors
-/// `UnsupportedStoreVersion` für ältere Formate von `MANIFEST` und WAL sowie für Daten ohne
-/// `MANIFEST`, `SegmentCorrupt` für ein `MANIFEST` mit unbekannter Kennung.
-pub(crate) async fn inspect_store_format(dir: &Path, io: &StoreIo) -> Result<StoreOpenKind> {
-    let dir = dir.to_path_buf();
-    let io = io.clone();
-    blocking(move || inspect_store_format_sync(&dir, &io)).await
 }
 
 /// Einstieg für Fuzzing: liest das `MANIFEST` in `dir`, ohne etwas zu verändern.

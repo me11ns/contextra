@@ -270,42 +270,7 @@ impl LsmStorage {
             ))
         };
         match req {
-            CommitRequest::SubmitBatch { ops } => {
-                for op in ops {
-                    let manifest = match op {
-                        StagedOp::PutManifest {
-                            tenant,
-                            col,
-                            doc_key,
-                            ..
-                        }
-                        | StagedOp::DeleteManifest {
-                            tenant,
-                            col,
-                            doc_key,
-                            ..
-                        } => Some((*tenant, *col, doc_key.clone())),
-                        StagedOp::KvPut { key, .. } | StagedOp::KvDelete { key } => {
-                            crate::record::decode_manifest_key(key)
-                        }
-                        _ => None,
-                    };
-                    let Some((tenant, col, doc)) = manifest else {
-                        continue;
-                    };
-                    self.erasure.ensure_holds_readable()?;
-                    let hash = crate::erasure::holds::document_id_32(
-                        &self.store_id(),
-                        tenant.as_u64(),
-                        col.as_u32(),
-                        doc.as_bytes(),
-                    );
-                    if self.manifest_frozen(&hash) {
-                        return held();
-                    }
-                }
-                Ok(())
-            }
+            CommitRequest::SubmitBatch { ops } => self.check_holds_submit_batch_sync(ops, held),
             CommitRequest::CompactCutover { tenant, col, .. } => {
                 let Ok(tenant) = u32::try_from(tenant.as_u64()) else {
                     return Ok(());
@@ -347,6 +312,47 @@ impl LsmStorage {
                 Ok(())
             }
         }
+    }
+
+    fn check_holds_submit_batch_sync(
+        &self,
+        ops: &[StagedOp],
+        held: impl Fn() -> Result<()>,
+    ) -> Result<()> {
+        for op in ops {
+            let manifest = match op {
+                StagedOp::PutManifest {
+                    tenant,
+                    col,
+                    doc_key,
+                    ..
+                }
+                | StagedOp::DeleteManifest {
+                    tenant,
+                    col,
+                    doc_key,
+                    ..
+                } => Some((*tenant, *col, doc_key.clone())),
+                StagedOp::KvPut { key, .. } | StagedOp::KvDelete { key } => {
+                    crate::record::decode_manifest_key(key)
+                }
+                _ => None,
+            };
+            let Some((tenant, col, doc)) = manifest else {
+                continue;
+            };
+            self.erasure.ensure_holds_readable()?;
+            let hash = crate::erasure::holds::document_id_32(
+                &self.store_id(),
+                tenant.as_u64(),
+                col.as_u32(),
+                doc.as_bytes(),
+            );
+            if self.manifest_frozen(&hash) {
+                return held();
+            }
+        }
+        Ok(())
     }
 
     fn manifest_frozen(&self, hash: &[u8; 32]) -> bool {
@@ -547,8 +553,7 @@ impl LsmStorage {
             };
             let mut holds = self.erasure.holds_store().lock().await;
             holds
-                .upsert_hold_and_persist(tenant, col, doc_key_hash, entry)
-                .await
+                .upsert_hold_and_persist_sync(tenant, col, doc_key_hash, entry)
                 .map_err(ContextraError::from)
         }
         .await;
@@ -620,7 +625,7 @@ impl LsmStorage {
                 other => ContextraError::Internal(other.to_string().into()),
             })?;
 
-        let removed = match holds.remove_hold_and_persist(&doc_key_hash, hold_id).await {
+        let removed = match holds.remove_hold_and_persist_sync(&doc_key_hash, hold_id) {
             Ok(res) => res,
             Err(err) => {
                 if let Some(prev) = backup {
@@ -792,8 +797,7 @@ impl LsmStorage {
         {
             let mut holds = self.erasure.holds_store().lock().await;
             holds
-                .mark_restricted_and_persist(&doc_key_hash, erasure_id, keys)
-                .await
+                .mark_restricted_and_persist_sync(&doc_key_hash, erasure_id, keys)
                 .map_err(ContextraError::from)?;
         }
         Ok(active_hold_ids)
@@ -865,7 +869,7 @@ impl LsmStorage {
         let hash = self.hold_hash(tenant, col, doc_key.as_ref());
         let _kernel = self.erasure.state_ref().lock().await;
         let mut holds = self.erasure.holds_store().lock().await;
-        holds.end_restriction_and_persist(&hash).await?;
+        holds.end_restriction_and_persist_sync(&hash)?;
         self.erasure
             .hold_coord()
             .end_restriction(&hash)
@@ -935,7 +939,7 @@ impl LsmStorage {
     pub async fn erasure_outstanding_files(
         &self,
     ) -> std::result::Result<usize, contextra_types::ErasureError> {
-        Ok(self.erasure.pending_ref().snapshot_entries().await?.len())
+        Ok(self.erasure.pending_ref().snapshot_entries_sync()?.len())
     }
 
     /// Beendete Löschaufträge, deren Folgeschritte noch nicht bestätigt sind.

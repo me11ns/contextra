@@ -192,6 +192,38 @@ fn collect_memtable_versions(
     key_map
 }
 
+/// Filtert, sortiert und kürzt die Versionen eines Schlüssels für den Flush-SSTable-Bau
+/// (`0-tokio`-Kern ohne I/O). Liefert die zu schreibenden Versionen sowie den
+/// dabei verworfenen Historien-Horizont (`history_floor`).
+fn filter_memtable_versions_sync(
+    key: &[u8],
+    mut versions: Vec<(Bytes, u64, u64)>,
+    filter: Option<&crate::erasure::filter::EraseFilter>,
+    floor_seq: u64,
+    staleness: &mut Staleness,
+) -> (Vec<(Bytes, u64, u64)>, u64) {
+    if let Some(filter) = filter {
+        versions.retain(|(_v, seq, _tx)| {
+            filter.decide(key, *seq & !TOMBSTONE_BIT, (*seq & TOMBSTONE_BIT) != 0)
+                == crate::erasure::filter::Decision::Keep
+        });
+        if versions.is_empty() {
+            return (versions, 0);
+        }
+    }
+    // Bei gleicher raw_seq (z. B. Put + Delete im selben Batch) zählt der spätere MemTable-Eintrag zuerst.
+    versions.reverse();
+    versions.sort_by(|a, b| (b.1 & !TOMBSTONE_BIT).cmp(&(a.1 & !TOMBSTONE_BIT)));
+    let (retained, dropped) =
+        retain_key_versions_with_horizon(versions, |(_, seq, _)| *seq, floor_seq);
+    staleness.observe(
+        key,
+        retained.len(),
+        retained.iter().any(|(_, seq, _)| seq & TOMBSTONE_BIT != 0),
+    );
+    (retained, dropped)
+}
+
 /// Schreibt die eingefrorenen MemTables unter Berücksichtigung von Lösch-Gate und
 /// Snapshot-Horizont durabel als neue SSTable und öffnet deren Reader.
 async fn build_flush_sstable(
@@ -226,30 +258,18 @@ async fn build_flush_sstable(
     };
 
     let mut staleness = Staleness::new(storage.sstables.read().await.clone());
-    for (k, mut versions) in key_map {
-        if let Some(ref filter) = filter_opt {
-            versions.retain(|(_v, seq, _tx)| {
-                filter.decide(
-                    k.as_ref(),
-                    *seq & !TOMBSTONE_BIT,
-                    (*seq & TOMBSTONE_BIT) != 0,
-                ) == crate::erasure::filter::Decision::Keep
-            });
-            if versions.is_empty() {
-                continue;
-            }
-        }
-        // Bei gleicher raw_seq (z. B. Put + Delete im selben Batch) zählt der spätere MemTable-Eintrag zuerst.
-        versions.reverse();
-        versions.sort_by(|a, b| (b.1 & !TOMBSTONE_BIT).cmp(&(a.1 & !TOMBSTONE_BIT)));
-        let (retained, dropped) =
-            retain_key_versions_with_horizon(versions, |(_, seq, _)| *seq, floor_seq);
-        history_floor = history_floor.max(dropped);
-        staleness.observe(
-            &k,
-            retained.len(),
-            retained.iter().any(|(_, seq, _)| seq & TOMBSTONE_BIT != 0),
+    for (k, versions) in key_map {
+        let (retained, dropped) = filter_memtable_versions_sync(
+            k.as_ref(),
+            versions,
+            filter_opt.as_ref(),
+            floor_seq,
+            &mut staleness,
         );
+        if retained.is_empty() {
+            continue;
+        }
+        history_floor = history_floor.max(dropped);
         for (v, seq, tx) in retained {
             builder.add(&k, &v, seq, tx).await?;
         }
@@ -376,6 +396,41 @@ struct FlushCommit {
     to_flush: Vec<Arc<MemTable>>,
 }
 
+/// Synchroner `0-tokio`-Kern der Flush-Zustandsumschaltung: entfernt geflushte
+/// MemTables, reiht die neue SSTable ein und veröffentlicht die neue `ReadView`.
+fn publish_flush_state_sync(
+    state: &mut LsmState,
+    sstables: &mut Vec<Arc<SstableReader>>,
+    read_view: &crate::lsm::ops::read::ReadViewSlot,
+    to_flush: &[Arc<MemTable>],
+    reader: &Arc<SstableReader>,
+) {
+    state
+        .immutable_memtables
+        .retain(|mt| !to_flush.iter().any(|tf| Arc::ptr_eq(mt, tf)));
+
+    sstables.push(Arc::clone(reader));
+    sstables.sort_by_key(|sst| sst.metadata().max_seq & !TOMBSTONE_BIT);
+    crate::lsm::ops::read::publish_read_view(
+        read_view,
+        &state.memtable,
+        &state.immutable_memtables,
+        sstables,
+    );
+}
+
+/// Synchroner `0-tokio`-Kern für die Budget-Freigabe nach einem durablen Flush.
+fn release_flush_budget_sync(
+    to_flush: &[Arc<MemTable>],
+    budget: &ResourceTracker,
+    budget_ledger: &crate::budget::BudgetLedger,
+) -> u64 {
+    let bytes_freed: u64 = to_flush.iter().map(|mt| mt.size() as u64).sum();
+    budget.release_memory(bytes_freed);
+    budget_ledger.release_memtable_bytes(bytes_freed);
+    bytes_freed
+}
+
 impl FlushCommit {
     async fn run(mut self) -> Result<u64> {
         self.output_guard
@@ -390,18 +445,12 @@ impl FlushCommit {
 
         let mut state = self.state.write().await;
         let mut sstables = self.sstables.write().await;
-
-        state
-            .immutable_memtables
-            .retain(|mt| !self.to_flush.iter().any(|tf| Arc::ptr_eq(mt, tf)));
-
-        sstables.push(Arc::clone(&self.reader));
-        sstables.sort_by_key(|sst| sst.metadata().max_seq & !TOMBSTONE_BIT);
-        crate::lsm::ops::read::publish_read_view(
+        publish_flush_state_sync(
+            &mut state,
+            &mut sstables,
             &self.read_view,
-            &state.memtable,
-            &state.immutable_memtables,
-            &sstables,
+            &self.to_flush,
+            &self.reader,
         );
 
         drop(sstables);
@@ -426,9 +475,8 @@ impl FlushCommit {
             tracing::error!(error = %e, "ST-14/ST-17: alte Artefakte oder WAL-Segmente nicht entfernt, nächster Flush versucht es erneut");
         }
 
-        let bytes_freed: u64 = self.to_flush.iter().map(|mt| mt.size() as u64).sum();
-        self.budget.release_memory(bytes_freed);
-        self.budget_ledger.release_memtable_bytes(bytes_freed);
+        let bytes_freed =
+            release_flush_budget_sync(&self.to_flush, &self.budget, &self.budget_ledger);
         Ok(bytes_freed)
     }
 }

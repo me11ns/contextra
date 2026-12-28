@@ -328,16 +328,6 @@ impl PendingDelete {
         .map_err(lock_error)?
     }
 
-    /// Erhöht den persistenten Zähler für entfernte Dateien mit externen Hardlinks (`B-579`,
-    /// `#A8`) und schreibt `pending-delete.list` atomar fort, bevor die Datei gelöscht wird.
-    pub(crate) async fn record_external_hardlink(&self, count: u32) -> Result<(), ErasureError> {
-        if count == 0 {
-            return Ok(());
-        }
-        let this = self.clone();
-        blocking(move || this.record_external_hardlink_blocking(count)).await
-    }
-
     /// Blockierende Variante von [`Self::record_external_hardlink`] für synchrone Aufräumpfade.
     pub(crate) fn record_external_hardlink_blocking(&self, count: u32) -> Result<(), ErasureError> {
         if count == 0 {
@@ -1036,7 +1026,7 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(pdl.hardlinked_removals(), 0);
-            pdl.record_external_hardlink(2).await.unwrap();
+            pdl.record_external_hardlink_blocking(2).unwrap();
             assert_eq!(pdl.hardlinked_removals(), 2);
 
             #[cfg(unix)]
@@ -1072,7 +1062,7 @@ mod tests {
             let pdl = PendingDelete::open(io.clone(), &erasure_dir, dir.path().to_path_buf(), 10)
                 .await
                 .unwrap();
-            pdl.record_external_hardlink(3).await.unwrap();
+            pdl.record_external_hardlink_blocking(3).unwrap();
             assert_eq!(pdl.hardlinked_removals(), 3);
             // Teilweise Bestätigung (simuliert gleichzeitigen neuen Fund zwischen Lesen und Reset).
             pdl.acknowledge_external_hardlinks(2).await.unwrap();

@@ -317,17 +317,6 @@ impl HoldStore {
         })
     }
 
-    /// Fügt einen Legal Hold ein (oder aktualisiert ihn idempotent) und persistiert atomar.
-    pub(crate) async fn upsert_hold_and_persist(
-        &mut self,
-        tenant: u32,
-        collection: u32,
-        doc_key_hash: [u8; 32],
-        entry: HoldEntry,
-    ) -> Result<LegalHoldRecord, ErasureError> {
-        self.upsert_hold_and_persist_sync(tenant, collection, doc_key_hash, entry)
-    }
-
     /// Entfernt einen Legal Hold synchron und persistiert atomar; bei Schreibfehler wird der
     /// Vorzustand vollständig wiederhergestellt.
     pub(crate) fn remove_hold_and_persist_sync(
@@ -368,16 +357,6 @@ impl HoldStore {
         }))
     }
 
-    /// Entfernt einen Legal Hold und persistiert atomar; bei Schreibfehler wird der Vorzustand
-    /// vollständig wiederhergestellt.
-    pub(crate) async fn remove_hold_and_persist(
-        &mut self,
-        doc_key_hash: &[u8; 32],
-        hold_id: &str,
-    ) -> Result<Option<HoldRemoveResult>, ErasureError> {
-        self.remove_hold_and_persist_sync(doc_key_hash, hold_id)
-    }
-
     /// Markiert ein gehaltenes Dokument synchron dauerhaft als `restricted = true` und persistiert
     /// atomar.
     pub(crate) fn mark_restricted_and_persist_sync(
@@ -403,16 +382,6 @@ impl HoldStore {
         Ok(true)
     }
 
-    /// Markiert ein gehaltenes Dokument dauerhaft als `restricted = true` und persistiert atomar.
-    pub(crate) async fn mark_restricted_and_persist(
-        &mut self,
-        doc_key_hash: &[u8; 32],
-        erasure_id: Option<ErasureId>,
-        keys: BTreeSet<Vec<u8>>,
-    ) -> Result<bool, ErasureError> {
-        self.mark_restricted_and_persist_sync(doc_key_hash, erasure_id, keys)
-    }
-
     /// Entfernt den Eintrag eines gesperrten Dokuments ohne verbleibende Holds synchron und
     /// persistiert atomar. Liefert den entfernten Eintrag.
     pub(crate) fn end_restriction_and_persist_sync(
@@ -434,15 +403,6 @@ impl HoldStore {
             return Err(err);
         }
         Ok(removed)
-    }
-
-    /// Entfernt den Eintrag eines gesperrten Dokuments ohne verbleibende Holds und persistiert
-    /// atomar. Liefert den entfernten Eintrag.
-    pub(crate) async fn end_restriction_and_persist(
-        &mut self,
-        doc_key_hash: &[u8; 32],
-    ) -> Result<Option<DocHolds>, ErasureError> {
-        self.end_restriction_and_persist_sync(doc_key_hash)
     }
 
     /// Ob in der Collection eine aufgeschobene Löschung steht.

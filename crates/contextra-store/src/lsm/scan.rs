@@ -56,6 +56,132 @@ pub(super) struct ScanPage {
     pub(super) has_more: bool,
 }
 
+/// Zieht einen konsistenten `0-tokio`-Handle-Snapshot für Bereichs- und Präfixscans.
+/// Handle-Snapshot der aktiven und eingefrorenen MemTables, überlappenden SSTables und Sichtbarkeit.
+type ScanInputs = (
+    std::sync::Arc<crate::memtable::MemTable>,
+    Vec<std::sync::Arc<crate::memtable::MemTable>>,
+    Vec<std::sync::Arc<SstableReader>>,
+    Visibility,
+);
+
+///
+/// Muss unter den kurzen Lese-Sperren `state` und `sstables` aufgerufen werden; beide
+/// Sperren werden vor jeglichem SSTable-I/O freigegeben (`N-1` / `DEC-35`).
+fn snapshot_scan_inputs_sync(
+    state: &super::guard::LsmState,
+    sstables: &[std::sync::Arc<SstableReader>],
+    visible: u64,
+    max_seq: u64,
+    start: Bound<&[u8]>,
+    end: Bound<&[u8]>,
+) -> ScanInputs {
+    let vis = Visibility {
+        snapshot_seq: (max_seq & !TOMBSTONE_BIT).min(visible),
+        last_tx: visible,
+    };
+    (
+        std::sync::Arc::clone(&state.memtable),
+        state.immutable_memtables.clone(),
+        sstables
+            .iter()
+            .filter(|sst| overlaps(sst, start, end))
+            .cloned()
+            .collect(),
+        vis,
+    )
+}
+
+/// Synchroner `0-tokio`-Schritt: liest bis zu [`KEYS_PER_BUDGET`] Versionen aus `merge`
+/// in `page`. Liefert `Ok(true)` bei Abschluss (EOF oder Limit erreicht) und `Ok(false)`,
+/// sobald kooperativ abgegeben werden soll.
+fn drain_visible_batch_sync(
+    merge: &mut MergeScan,
+    gate: &crate::erasure::gate::StoreGate,
+    gate_active: bool,
+    limit: Option<usize>,
+    probe_more: bool,
+    context: &'static str,
+    page: &mut ScanPage,
+) -> Result<bool> {
+    let mut visited = 0usize;
+    while let Some(version) = merge.next_version()? {
+        visited += 1;
+        if (version.seq & TOMBSTONE_BIT) == 0
+            && !(gate_active
+                && gate
+                    .check_version(&version.key, contextra_types::Seq(version.seq))
+                    .is_blocked())
+        {
+            if limit.is_some_and(|l| page.entries.len() >= l) {
+                page.has_more = true;
+                return Ok(true);
+            }
+            if page.entries.len() >= contextra_ports::MAX_SCAN_MERGE_ACCUMULATOR {
+                return Err(ContextraError::limit_exceeded(
+                    contextra_ports::MAX_SCAN_MERGE_ACCUMULATOR,
+                    format!(
+                        "{context}: scan result exceeds the accumulator limit — narrow the range or paginate"
+                    ),
+                ));
+            }
+            page.entries.push((version.key, version.value));
+            if !probe_more && limit.is_some_and(|l| page.entries.len() >= l) {
+                return Ok(true);
+            }
+        }
+        if visited >= KEYS_PER_BUDGET {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Synchroner `0-tokio`-Kern zum Öffnen eines [`BorrowingScan`] aus bereits gezogenen Handles.
+fn build_borrowing_scan_sync(
+    mems: Vec<std::sync::Arc<crate::memtable::MemTable>>,
+    ssts: Vec<std::sync::Arc<SstableReader>>,
+    vis: Visibility,
+    start: Bound<&[u8]>,
+    end: Bound<&[u8]>,
+    gate: std::sync::Arc<crate::erasure::gate::StoreGate>,
+) -> Result<BorrowingScan> {
+    for sst in &ssts {
+        super::ops::read::ensure_history(sst, vis.snapshot_seq)?;
+    }
+    let range = OwnedKeyRange::from_borrowed(KeyRange { start, end });
+    let merge = if is_valid_range_bounds(start, end) {
+        MergeScan::new(
+            range.borrow(),
+            vis,
+            ssts.iter().cloned(),
+            mems.iter().cloned(),
+            None,
+        )?
+    } else {
+        MergeScan::new(
+            KeyRange {
+                start: Bound::Unbounded,
+                end: Bound::Unbounded,
+            },
+            vis,
+            std::iter::empty(),
+            std::iter::empty(),
+            None,
+        )?
+    };
+    Ok(BorrowingScan {
+        merge,
+        range,
+        vis,
+        ssts,
+        mems,
+        gate,
+        current: None,
+        visited: 0,
+    })
+}
+
 /// Parameter eines sichtbarkeitsgefilterten Scans.
 pub(super) struct ScanRequest<'a> {
     pub(super) mode: ScanMode<'a>,
@@ -159,20 +285,13 @@ impl LsmStorage {
         let (active_memtable, immutable_memtables, sstables, vis) = {
             let state = self.state.read().await;
             let sstables = self.sstables.read().await;
-            let visible = self.pipeline.visible_seq_u64();
-            let vis = Visibility {
-                snapshot_seq: (request.max_seq & !TOMBSTONE_BIT).min(visible),
-                last_tx: visible,
-            };
-            (
-                std::sync::Arc::clone(&state.memtable),
-                state.immutable_memtables.clone(),
-                sstables
-                    .iter()
-                    .filter(|sst| overlaps(sst, start, end))
-                    .cloned()
-                    .collect::<Vec<_>>(),
-                vis,
+            snapshot_scan_inputs_sync(
+                &state,
+                &sstables,
+                self.pipeline.visible_seq_u64(),
+                request.max_seq,
+                start,
+                end,
             )
         };
         for sst in &sstables {
@@ -192,37 +311,16 @@ impl LsmStorage {
             page.entries.reserve(limit.min(MEMTABLE_BATCH * 4));
         }
 
-        let mut visited = 0usize;
-        while let Some(version) = merge.next_version()? {
-            visited += 1;
-            if visited % KEYS_PER_BUDGET == 0 {
-                tokio::task::consume_budget().await;
-            }
-            if (version.seq & TOMBSTONE_BIT) != 0
-                || (gate_active
-                    && gate
-                        .check_version(&version.key, contextra_types::Seq(version.seq))
-                        .is_blocked())
-            {
-                continue;
-            }
-            if limit.is_some_and(|l| page.entries.len() >= l) {
-                page.has_more = true;
-                break;
-            }
-            if page.entries.len() >= contextra_ports::MAX_SCAN_MERGE_ACCUMULATOR {
-                return Err(ContextraError::limit_exceeded(
-                    contextra_ports::MAX_SCAN_MERGE_ACCUMULATOR,
-                    format!(
-                        "{}: scan result exceeds the accumulator limit — narrow the range or paginate",
-                        request.context
-                    ),
-                ));
-            }
-            page.entries.push((version.key, version.value));
-            if !request.probe_more && limit.is_some_and(|l| page.entries.len() >= l) {
-                break;
-            }
+        while !drain_visible_batch_sync(
+            &mut merge,
+            gate,
+            gate_active,
+            limit,
+            request.probe_more,
+            request.context,
+            &mut page,
+        )? {
+            tokio::task::consume_budget().await;
         }
 
         Ok(page)
@@ -277,57 +375,27 @@ impl LsmStorage {
         end: Bound<&[u8]>,
         max_seq: u64,
     ) -> Result<BorrowingScan> {
-        let (mems, ssts, vis) = {
+        let (active_memtable, mut mems, ssts, vis) = {
             let state = self.state.read().await;
             let sstables = self.sstables.read().await;
-            let visible = self.pipeline.visible_seq_u64();
-            let vis = Visibility {
-                snapshot_seq: (max_seq & !TOMBSTONE_BIT).min(visible),
-                last_tx: visible,
-            };
-            let mut mems = state.immutable_memtables.clone();
-            mems.push(std::sync::Arc::clone(&state.memtable));
-            let ssts = sstables
-                .iter()
-                .filter(|sst| overlaps(sst, start, end))
-                .cloned()
-                .collect::<Vec<_>>();
-            (mems, ssts, vis)
+            snapshot_scan_inputs_sync(
+                &state,
+                &sstables,
+                self.pipeline.visible_seq_u64(),
+                max_seq,
+                start,
+                end,
+            )
         };
-        for sst in &ssts {
-            super::ops::read::ensure_history(sst, vis.snapshot_seq)?;
-        }
-        let range = OwnedKeyRange::from_borrowed(KeyRange { start, end });
-        let merge = if is_valid_range_bounds(start, end) {
-            MergeScan::new(
-                range.borrow(),
-                vis,
-                ssts.iter().cloned(),
-                mems.iter().cloned(),
-                None,
-            )?
-        } else {
-            MergeScan::new(
-                KeyRange {
-                    start: Bound::Unbounded,
-                    end: Bound::Unbounded,
-                },
-                vis,
-                std::iter::empty(),
-                std::iter::empty(),
-                None,
-            )?
-        };
-        Ok(BorrowingScan {
-            merge,
-            range,
-            vis,
-            ssts,
+        mems.push(active_memtable);
+        build_borrowing_scan_sync(
             mems,
-            gate: std::sync::Arc::clone(self.erasure.gate_ref()),
-            current: None,
-            visited: 0,
-        })
+            ssts,
+            vis,
+            start,
+            end,
+            std::sync::Arc::clone(self.erasure.gate_ref()),
+        )
     }
 }
 

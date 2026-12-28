@@ -68,7 +68,7 @@ fn note_cleanup_failure(counter: &mut u64, path: &std::path::Path, err: &Context
 /// Nur über `pending-delete.list` (`D-222` Nr. 4). Ein Fehler verhindert das Öffnen nicht: Er
 /// zählt in `cleanup_failed_total`, und solange ein Segment liegt, versiegelt kein Löschauftrag
 /// (`erasure::inventory`). Liefert die Zahl der entfernten Dateien.
-async fn remove_stale_wal_segments(
+fn remove_stale_wal_segments_sync(
     pending: &crate::erasure::pending::PendingDelete,
     segments: &mut Vec<(u32, std::path::PathBuf)>,
     min_replay_seg_id: u32,
@@ -79,7 +79,7 @@ async fn remove_stale_wal_segments(
         .partition(|(id, _)| *id < min_replay_seg_id);
     *segments = keep;
     let paths: Vec<_> = stale.into_iter().map(|(_, path)| path).collect();
-    match pending.remove_after_commit(&paths).await {
+    match pending.remove_after_commit_sync(&paths) {
         Ok(removed) => u64::from(removed),
         Err(err) => {
             *cleanup_failed_total = cleanup_failed_total.saturating_add(1);
@@ -156,11 +156,11 @@ fn count_quarantine_files(
     Ok(total)
 }
 
-pub(super) async fn directory_is_pristine(
+pub(super) fn directory_is_pristine_sync(
     store_io: &crate::io_seam::StoreIo,
     path: &std::path::Path,
 ) -> Result<bool> {
-    let entries = store_io.read_dir(path).await.map_err(|e| {
+    let entries = store_io.read_dir_sync(path).map_err(|e| {
         ContextraError::Storage(format!("Failed to read data dir for pristine check: {e}").into())
     })?;
 
@@ -183,13 +183,20 @@ pub(super) async fn directory_is_pristine(
     Ok(true)
 }
 
-/// `true`, wenn ein WAL-Segment verschlüsselt ist (das `MANIFEST` prüft der Aufrufer). Ohne Passphrase und ohne `keys.hdr` fiele
-/// das sonst erst auf, nachdem das Öffnen Dateien verändert hat.
-async fn holds_ciphertext(
+pub(super) async fn directory_is_pristine(
     store_io: &crate::io_seam::StoreIo,
     path: &std::path::Path,
 ) -> Result<bool> {
-    for entry_path in store_io.read_dir(path).await? {
+    directory_is_pristine_sync(store_io, path)
+}
+
+/// `true`, wenn ein WAL-Segment verschlüsselt ist (das `MANIFEST` prüft der Aufrufer). Ohne Passphrase und ohne `keys.hdr` fiele
+/// das sonst erst auf, nachdem das Öffnen Dateien verändert hat.
+fn holds_ciphertext_sync(
+    store_io: &crate::io_seam::StoreIo,
+    path: &std::path::Path,
+) -> Result<bool> {
+    for entry_path in store_io.read_dir_sync(path)? {
         let Some(name) = entry_path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
@@ -223,24 +230,20 @@ async fn holds_ciphertext(
     Ok(false)
 }
 
-/// Rein lesende Open-Prüfung (`D-92`, WPS-09): `store_format = 8` bzw. Altbestand, dazu
-/// verschlüsselter Bestand ohne `keys.hdr` und `keys.hdr` ohne Passphrase.
+/// Synchroner Kern zu [`preflight`] (`D-92`, WPS-09, `0-tokio`-Pfad).
 ///
-/// Läuft zweimal: vor der Sperre, damit eine Ablehnung nichts verändert, und unter der Sperre,
-/// weil nur dort der Befund stabil ist (SB-28). Leseordnung: erst das Verzeichnis, dann
-/// `keys.hdr`. Ein Öffner legt `keys.hdr` vor dem MANIFEST an (beides atomar); wer in dieser
-/// Ordnung liest, sieht deshalb kein MANIFEST ohne das ältere `keys.hdr` und lehnt einen
-/// gerade entstehenden verschlüsselten Store nicht fälschlich ab.
-pub(super) async fn preflight(
+/// Rein lesende Open-Prüfung: `store_format = 8` bzw. Altbestand, dazu verschlüsselter Bestand
+/// ohne `keys.hdr` und `keys.hdr` ohne Passphrase.
+pub(super) fn preflight_sync(
     config: &LsmConfig,
     store_io: &crate::io_seam::StoreIo,
 ) -> Result<StoreOpenKind> {
-    let open_kind = crate::manifest::inspect_store_format(&config.path, store_io).await?;
+    let open_kind = crate::manifest::inspect_store_format_sync(&config.path, store_io)?;
     crate::wal::mfw5::reject_other_wal_versions(store_io, &config.path)?;
     let vfs = store_io.vfs();
     let pristine = match config.encryption_passphrase {
         Some(_) => {
-            !vfs.exists(&config.path)? || directory_is_pristine(store_io, &config.path).await?
+            !vfs.exists(&config.path)? || directory_is_pristine_sync(store_io, &config.path)?
         }
         None => true,
     };
@@ -249,7 +252,7 @@ pub(super) async fn preflight(
     let ciphertext = config.encryption_passphrase.is_none()
         && vfs.exists(&config.path)?
         && (crate::manifest::v3::is_encrypted(vfs.as_ref(), &config.path)?
-            || holds_ciphertext(store_io, &config.path).await?);
+            || holds_ciphertext_sync(store_io, &config.path)?);
     let has_keys = vfs.exists(&config.path.join(contextra_crypto::keys_file::KEYS_FILE))?;
     if config.encryption_passphrase.is_none() && has_keys {
         return Err(ContextraError::InvalidInput(
@@ -262,6 +265,21 @@ pub(super) async fn preflight(
         });
     }
     Ok(open_kind)
+}
+
+/// Rein lesende Open-Prüfung (`D-92`, WPS-09): `store_format = 8` bzw. Altbestand, dazu
+/// verschlüsselter Bestand ohne `keys.hdr` und `keys.hdr` ohne Passphrase.
+///
+/// Läuft zweimal: vor der Sperre, damit eine Ablehnung nichts verändert, und unter der Sperre,
+/// weil nur dort der Befund stabil ist (SB-28). Leseordnung: erst das Verzeichnis, dann
+/// `keys.hdr`. Ein Öffner legt `keys.hdr` vor dem MANIFEST an (beides atomar); wer in dieser
+/// Ordnung liest, sieht deshalb kein MANIFEST ohne das ältere `keys.hdr` und lehnt einen
+/// gerade entstehenden verschlüsselten Store nicht fälschlich ab.
+pub(super) async fn preflight(
+    config: &LsmConfig,
+    store_io: &crate::io_seam::StoreIo,
+) -> Result<StoreOpenKind> {
+    preflight_sync(config, store_io)
 }
 
 fn contains_legacy_tx_intent_key(sst: &SstableReader) -> Result<bool> {
@@ -339,14 +357,8 @@ fn validate_open_and_fs(config: &LsmConfig) -> Result<()> {
     Ok(())
 }
 
-/// Legt fehlende Datenverzeichnisse dauerhaft an, erwirbt die Verzeichnissperre und
-/// wiederholt die rein lesende Vorprüfung unter der Sperre (`SB-28`).
-async fn lock_dir(
-    config: &LsmConfig,
-    store_io: &crate::io_seam::StoreIo,
-    vfs: &dyn Vfs,
-    clock: &dyn contextra_ports::Clock,
-) -> Result<(super::lifetime::StoreLifetime, StoreOpenKind)> {
+/// Legt fehlende Datenverzeichnisse dauerhaft an (`B-55c`).
+fn ensure_data_dir_durable_sync(config: &LsmConfig, vfs: &dyn Vfs) -> Result<()> {
     // B-55c: Vor `create_dir_all` fehlende Zwischenverzeichnisse merken, danach bis zum
     // Elternverzeichnis syncen (relative Pfade: `Some("")` -> `"."`).
     let mut dirs_to_sync = Vec::new();
@@ -374,6 +386,41 @@ async fn lock_dir(
             vfs.sync_dir(&p)?;
         }
     }
+    Ok(())
+}
+
+/// Synchroner Kern zu [`lock_dir`] (`0-tokio`-Pfad für M-4c).
+// Übergangspfad D-194: wird in M-4c vom synchronen `open_full_sync` aufgerufen.
+#[allow(dead_code)]
+fn lock_dir_sync(
+    config: &LsmConfig,
+    store_io: &crate::io_seam::StoreIo,
+    vfs: &dyn Vfs,
+    clock: &dyn contextra_ports::Clock,
+) -> Result<(super::lifetime::StoreLifetime, StoreOpenKind)> {
+    ensure_data_dir_durable_sync(config, vfs)?;
+    let dir_lock = crate::lifetime::acquire_dir_lock_sync(
+        &config.path,
+        config.durability_mode,
+        config.dir_lock_wait,
+        clock,
+    )?;
+    let lifetime = super::lifetime::StoreLifetime::new(dir_lock);
+    // SB-28: Zwischen Vorprüfung und Sperre kann ein anderer Öffner den Store angelegt
+    // (`Fresh` → bestehend) oder verschlüsselt haben. Nur dieser Befund gilt.
+    let open_kind = preflight_sync(config, store_io)?;
+    Ok((lifetime, open_kind))
+}
+
+/// Legt fehlende Datenverzeichnisse dauerhaft an, erwirbt die Verzeichnissperre und
+/// wiederholt die rein lesende Vorprüfung unter der Sperre (`SB-28`).
+async fn lock_dir(
+    config: &LsmConfig,
+    store_io: &crate::io_seam::StoreIo,
+    vfs: &dyn Vfs,
+    clock: &dyn contextra_ports::Clock,
+) -> Result<(super::lifetime::StoreLifetime, StoreOpenKind)> {
+    ensure_data_dir_durable_sync(config, vfs)?;
 
     let dir_lock = super::lifetime::acquire_dir_lock(
         &config.path,
@@ -385,7 +432,7 @@ async fn lock_dir(
     let lifetime = super::lifetime::StoreLifetime::new(dir_lock);
     // SB-28: Zwischen Vorprüfung und Sperre kann ein anderer Öffner den Store angelegt
     // (`Fresh` → bestehend) oder verschlüsselt haben. Nur dieser Befund gilt.
-    let open_kind = preflight(config, store_io).await?;
+    let open_kind = preflight_sync(config, store_io)?;
     Ok((lifetime, open_kind))
 }
 
@@ -434,11 +481,9 @@ async fn load_manifest(
             };
             let profile = config.profile.map_or(ProfileId::STANDARD, ProfileId::from);
             let sealed_since_genesis = keys.as_ref().is_some_and(|k| k.registry.is_some());
-            access
-                .create_with_flags(store_id, profile, sealed_since_genesis)
-                .await?
+            access.create_with_flags_sync(store_id, profile, sealed_since_genesis)?
         }
-        StoreOpenKind::Existing => access.open().await?,
+        StoreOpenKind::Existing => access.open_sync()?,
     };
     // `D-215`: Erst das `MANIFEST` mit der Epoche, dann die alten Schlüsselplätze nullen.
     let key_registry = keys.and_then(|k| k.registry);
@@ -469,13 +514,13 @@ struct StartupCleanup {
 
 /// Räumt nicht veröffentlichte Merge-Reste in `staging/` beim Öffnen ab (eigene Regel
 /// außerhalb von `is_derived_file`).
-async fn clear_staging_dir(
+fn clear_staging_dir_sync(
     store_io: &crate::io_seam::StoreIo,
     pending: &crate::erasure::pending::PendingDelete,
     data_dir: &std::path::Path,
 ) -> Result<()> {
     let staging_dir = data_dir.join("staging");
-    match store_io.read_dir(&staging_dir).await {
+    match store_io.read_dir_sync(&staging_dir) {
         Ok(entries) => {
             let mut staged_deleted = 0u64;
             for path in entries {
@@ -483,12 +528,12 @@ async fn clear_staging_dir(
                     continue;
                 };
                 let staged_path = staging_dir.join(name);
-                record_hardlink_if_any(store_io, pending, &staged_path).await?;
-                store_io.remove_file(&staged_path).await?;
+                record_hardlink_if_any_sync(store_io, pending, &staged_path)?;
+                store_io.remove_file_blocking(&staged_path)?;
                 staged_deleted = staged_deleted.saturating_add(1);
             }
             if staged_deleted > 0 {
-                store_io.sync_dir(&staging_dir).await?;
+                store_io.sync_dir_blocking(&staging_dir)?;
             }
         }
         Err(ContextraError::NotFound(_)) => {}
@@ -500,7 +545,7 @@ async fn clear_staging_dir(
 
 /// Verschiebt eine nicht manifestierte SSTable nach `quarantine/` und synchronisiert beide
 /// Verzeichnisse.
-async fn quarantine_unmanifested_sst(
+fn quarantine_unmanifested_sst_sync(
     store_io: &crate::io_seam::StoreIo,
     data_dir: &std::path::Path,
     path: &std::path::Path,
@@ -508,33 +553,28 @@ async fn quarantine_unmanifested_sst(
     clock: &dyn contextra_ports::Clock,
 ) -> Result<()> {
     let quarantine_dir = data_dir.join("quarantine");
-    store_io
-        .create_dir_all(&quarantine_dir)
-        .await
-        .map_err(|e| {
-            ContextraError::Storage(
-                format!("Failed to create orphan quarantine directory: {e}").into(),
-            )
-        })?;
+    store_io.create_dir_all_sync(&quarantine_dir).map_err(|e| {
+        ContextraError::Storage(format!("Failed to create orphan quarantine directory: {e}").into())
+    })?;
     let quarantine_path = quarantine_dir.join(format!(
         "{}.{}.{}",
         file_name,
         clock.now_unix_nanos(),
         next_temp_file_counter()
     ));
-    store_io.rename(path, &quarantine_path).await.map_err(|e| {
+    store_io.rename_sync(path, &quarantine_path).map_err(|e| {
         ContextraError::Storage(
             format!("Failed to quarantine unmanifested SSTable {path:?}: {e}").into(),
         )
     })?;
-    store_io.sync_dir(&quarantine_dir).await?;
-    store_io.sync_dir(data_dir).await?;
+    store_io.sync_dir_blocking(&quarantine_dir)?;
+    store_io.sync_dir_blocking(data_dir)?;
     Ok(())
 }
 
 /// `B-597` (`D-222` Nr. 3): Die Positivliste des Siegels lässt Temp-Reste in `erasure/`
 /// und `keys/` zu; vor dem ersten Schreiber müssen die eines Absturzes weg.
-async fn cleanup_subdir_tmps(
+fn cleanup_subdir_tmps_sync(
     store_io: &crate::io_seam::StoreIo,
     data_dir: &std::path::Path,
     unremoved: &mut Vec<std::path::PathBuf>,
@@ -543,7 +583,7 @@ async fn cleanup_subdir_tmps(
 ) -> Result<()> {
     for sub in ["erasure", "keys"] {
         let dir = data_dir.join(sub);
-        let entries = match store_io.read_dir(&dir).await {
+        let entries = match store_io.read_dir_sync(&dir) {
             Ok(entries) => entries,
             Err(ContextraError::NotFound(_)) => continue,
             Err(ContextraError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -554,7 +594,7 @@ async fn cleanup_subdir_tmps(
             if path.extension().is_none_or(|ext| ext != "tmp") {
                 continue;
             }
-            match store_io.remove_file(&path).await {
+            match store_io.remove_file_blocking(&path) {
                 Ok(()) => removed = true,
                 Err(e) => {
                     note_cleanup_failure(cleanup_failed_total, &path, &e);
@@ -563,7 +603,7 @@ async fn cleanup_subdir_tmps(
             }
         }
         if removed {
-            if let Err(e) = store_io.sync_dir(&dir).await {
+            if let Err(e) = store_io.sync_dir_blocking(&dir) {
                 *cleanup_sync_dir_failed = cleanup_sync_dir_failed.saturating_add(1);
                 tracing::warn!(dir = ?dir, error = %e, "B-597: sync_dir nach Temp-Aufräumen fehlgeschlagen");
             }
@@ -574,7 +614,7 @@ async fn cleanup_subdir_tmps(
 
 /// Räumt nicht veröffentlichte Reste (`staging/`, `.tmp`, verwaiste SSTables sowie Temp-Reste
 /// in `erasure/` und `keys/`) vor dem Start der Schreiber auf (`B-41a`, `B-555`, `B-597`).
-async fn cleanup_startup_dir(
+fn cleanup_startup_dir_sync(
     config: &LsmConfig,
     store_io: &crate::io_seam::StoreIo,
     pending: &crate::erasure::pending::PendingDelete,
@@ -582,7 +622,7 @@ async fn cleanup_startup_dir(
     recovery_policy: super::config::RecoveryPolicy,
     clock: &dyn contextra_ports::Clock,
 ) -> Result<StartupCleanup> {
-    clear_staging_dir(store_io, pending, &config.path).await?;
+    clear_staging_dir_sync(store_io, pending, &config.path)?;
 
     let mut sst_files = Vec::new();
     let mut reported_orphans = Vec::new();
@@ -593,8 +633,7 @@ async fn cleanup_startup_dir(
     // für Löschaufträge als ausstehend.
     let mut unremoved = Vec::new();
     let dir_entries = store_io
-        .read_dir(&config.path)
-        .await
+        .read_dir_sync(&config.path)
         .map_err(|e| ContextraError::Storage(format!("Failed to read data dir: {e}").into()))?;
 
     for path in dir_entries {
@@ -603,8 +642,8 @@ async fn cleanup_startup_dir(
             || path.extension().is_some_and(|ext| ext == "tmp")
             || crate::io_seam::is_legacy_temp_name(file_name)
         {
-            record_hardlink_if_any(store_io, pending, &path).await?;
-            match store_io.remove_file(&path).await {
+            record_hardlink_if_any_sync(store_io, pending, &path)?;
+            match store_io.remove_file_blocking(&path) {
                 Ok(()) => cleanup_removed_any = true,
                 Err(e) => {
                     note_cleanup_failure(&mut cleanup_failed_total, &path, &e);
@@ -617,8 +656,8 @@ async fn cleanup_startup_dir(
             } else if crate::manifest::v3::parse_sst_file_name(file_name).is_some() {
                 // Rest einer nicht veröffentlichten Änderung. Das `MANIFEST` ist seit
                 // `resume` dauerhaft, die Datei kann also nicht mehr dazugehören.
-                record_hardlink_if_any(store_io, pending, &path).await?;
-                match store_io.remove_file(&path).await {
+                record_hardlink_if_any_sync(store_io, pending, &path)?;
+                match store_io.remove_file_blocking(&path) {
                     Ok(()) => cleanup_removed_any = true,
                     Err(e) => {
                         note_cleanup_failure(&mut cleanup_failed_total, &path, &e);
@@ -633,36 +672,33 @@ async fn cleanup_startup_dir(
                         ));
                     }
                     super::config::RecoveryPolicy::Quarantine => {
-                        quarantine_unmanifested_sst(
+                        quarantine_unmanifested_sst_sync(
                             store_io,
                             &config.path,
                             &path,
                             file_name,
                             clock,
-                        )
-                        .await?;
+                        )?;
                         reported_orphans.push(path.clone());
                     }
                 }
             }
         }
     }
-    cleanup_subdir_tmps(
+    cleanup_subdir_tmps_sync(
         store_io,
         &config.path,
         &mut unremoved,
         &mut cleanup_failed_total,
         &mut cleanup_sync_dir_failed,
-    )
-    .await?;
+    )?;
     if !unremoved.is_empty() {
         pending
-            .remove_after_commit(&unremoved)
-            .await
+            .remove_after_commit_sync(&unremoved)
             .map_err(|e| ContextraError::Storage(format!("pending-delete: {e}").into()))?;
     }
     if cleanup_removed_any {
-        if let Err(e) = store_io.sync_dir(&config.path).await {
+        if let Err(e) = store_io.sync_dir_blocking(&config.path) {
             cleanup_sync_dir_failed = cleanup_sync_dir_failed.saturating_add(1);
             tracing::warn!(dir = ?config.path, error = %e, "B-55c: sync_dir nach Startup-Cleanup fehlgeschlagen");
         }
@@ -677,7 +713,7 @@ async fn cleanup_startup_dir(
 
 /// Öffnet alle manifestierten SSTables mit gemeinsamem Block-Cache (25 % von `max_ram_mb`,
 /// `SB-19`), lehnt Alt-Transaktionsschlüssel ab und sortiert aufsteigend nach `max_seq`.
-async fn open_sstables(
+fn open_sstables_sync(
     config: &LsmConfig,
     vfs: &Arc<dyn Vfs>,
     key_manager: Option<&Arc<contextra_crypto::KeyManager>>,
@@ -695,13 +731,12 @@ async fn open_sstables(
     let mut max_sst_seq = 0u64;
 
     for path in sst_files {
-        let reader = SstableReader::open_with_vfs(
+        let reader = SstableReader::open_with_vfs_sync(
             &path,
             Arc::clone(&block_cache),
             key_manager.cloned(),
             Arc::clone(vfs),
-        )
-        .await?;
+        )?;
 
         if contains_legacy_tx_intent_key(&reader)? {
             return Err(ContextraError::UnsupportedStoreVersion {
@@ -731,7 +766,7 @@ struct OrphanStageCtx<'a> {
 
 /// Trägt Stage-SSTs ohne dauerhaften `CompactCutover` erst aus dem `MANIFEST` und dann von
 /// der Platte aus (`WPS-10`).
-async fn remove_orphan_stages(
+fn remove_orphan_stages_sync(
     ctx: OrphanStageCtx<'_>,
     sstables_vec: Vec<Arc<SstableReader>>,
     open_report: &mut OpenReport,
@@ -747,26 +782,25 @@ async fn remove_orphan_stages(
         .try_fold(ManifestEdit::default(), |edit, sst| {
             edit.remove_file(sst.file_path())
         })?;
-    ctx.manifest.publish(removals).await?;
+    ctx.manifest.publish_sync(removals)?;
     let mut removed_stage = false;
     for sst in orphan_stages {
         let path = sst.file_path().to_path_buf();
         ctx.block_cache.try_evict_file(sst.file_id())?;
         drop(sst);
-        record_hardlink_if_any(ctx.store_io, ctx.pending, &path).await?;
-        match ctx.store_io.remove_file(&path).await {
+        record_hardlink_if_any_sync(ctx.store_io, ctx.pending, &path)?;
+        match ctx.store_io.remove_file_blocking(&path) {
             Ok(()) => removed_stage = true,
             Err(e) => {
                 note_cleanup_failure(&mut open_report.cleanup_failed_total, &path, &e);
                 ctx.pending
-                    .remove_after_commit(&[path])
-                    .await
+                    .remove_after_commit_sync(&[path])
                     .map_err(|e| ContextraError::Storage(format!("pending-delete: {e}").into()))?;
             }
         }
     }
     if removed_stage {
-        if let Err(e) = ctx.store_io.sync_dir(ctx.data_dir).await {
+        if let Err(e) = ctx.store_io.sync_dir_blocking(ctx.data_dir) {
             open_report.sync_dir_failed_total = open_report.sync_dir_failed_total.saturating_add(1);
             tracing::warn!(dir = ?ctx.data_dir, error = %e, "B-55c: sync_dir nach orphan_stages-Cleanup fehlgeschlagen");
         }
@@ -941,7 +975,7 @@ fn apply_replay_batch_to_memtable(
 }
 
 /// T-APPLY-1 (`D-90`): Inkrementeller SSTable-Flush bei Budgetüberschreitung während WAL-Replay.
-async fn flush_replay_memtable(
+fn flush_replay_memtable_sync(
     ctx: &WalReplayCtx<'_>,
     seg_id: u32,
     reader_offset: u64,
@@ -955,39 +989,39 @@ async fn flush_replay_memtable(
         seg_id,
         offset: reader_offset,
     });
-    let sst_path = ctx.manifest.allocate_sst().await?;
+    let sst_path = ctx.manifest.allocate_sst_sync()?;
     let mut staleness = crate::compaction::deadline::Staleness::new(sstables_vec.clone());
-    let mut builder =
-        SstableBuilder::create_with_vfs(&sst_path, ctx.key_manager.cloned(), Arc::clone(ctx.vfs))
-            .await?
-            .with_max_seq_override(batch_seq.as_u64());
+    let mut builder = SstableBuilder::create_with_vfs_sync(
+        &sst_path,
+        ctx.key_manager.cloned(),
+        Arc::clone(ctx.vfs),
+    )?
+    .with_max_seq_override(batch_seq.as_u64());
     let mut previous: Option<Bytes> = None;
     for (k, v, seq, tx) in replay_memtable.iter() {
         let versions = if previous.as_ref() == Some(&k) { 2 } else { 1 };
         staleness.observe(&k, versions, seq & TOMBSTONE_BIT != 0);
         previous = Some(k.clone());
-        builder.add(&k, &v, seq, tx).await?;
+        builder.add_sync(&k, &v, seq, tx)?;
     }
     let (_metadata, witness) = builder.finish_durable().inspect_err(|err| {
         if crate::io_seam::is_replaced_sync_open(err) {
             ctx.store_io.write_stats().record_replaced_sync_open();
         }
     })?;
-    let reader = SstableReader::open_with_vfs(
+    let reader = SstableReader::open_with_vfs_sync(
         &sst_path,
         Arc::clone(ctx.block_cache),
         ctx.key_manager.cloned(),
         Arc::clone(ctx.vfs),
-    )
-    .await?;
+    )?;
     let stamp = staleness.stamp(
         replay_memtable.born_ms(),
         ctx.manifest.deadline_clock().now_unix_ms(),
     );
     reader.set_oldest_tombstone_ms(stamp);
     ctx.manifest
-        .publish(ManifestEdit::default().add_sst(witness, stamp))
-        .await?;
+        .publish_sync(ManifestEdit::default().add_sst(witness, stamp))?;
     sstables_vec.push(Arc::new(reader));
     *replay_memtable = MemTable::new();
     Ok(())
@@ -1083,15 +1117,14 @@ async fn replay_single_segment(
             apply_replay_batch_to_memtable(ctx.gate, st.replay_memtable, batch, gate_active);
 
             if st.replay_memtable.size() as u64 >= ctx.replay_flush_threshold {
-                flush_replay_memtable(
+                flush_replay_memtable_sync(
                     ctx,
                     seg_id,
                     reader.offset(),
                     batch.commit_seq,
                     st.sstables_vec,
                     st.replay_memtable,
-                )
-                .await?;
+                )?;
             }
         }
     }
@@ -1333,7 +1366,7 @@ async fn open_erasure_and_manifest(
 
 /// S-01 / WPS-05: Konservative Open-Inventur unbekannter abgeleiteter Dateien ohne
 /// Manifest-Verweis; vorgemerkte Dateien in `pending-delete.list` bleiben geschützt.
-async fn inventory_orphan_derived(
+fn inventory_orphan_derived_sync(
     open_kind: StoreOpenKind,
     store_io: &crate::io_seam::StoreIo,
     data_dir: &std::path::Path,
@@ -1348,11 +1381,10 @@ async fn inventory_orphan_derived(
     // Abbau sie für entfernt, obwohl ihr Inhalt noch da ist.
     keep.extend(
         pending
-            .snapshot_entries()
-            .await
+            .snapshot_entries_sync()
             .map_err(ContextraError::from)?,
     );
-    handle_orphan_derived_inventory(store_io, data_dir, &keep, pending).await
+    handle_orphan_derived_inventory_sync(store_io, data_dir, &keep, pending)
 }
 
 /// WPS-03 (§3.4) + `F-01`: Sichten zuerst aus den Segmenten des letzten `FusedFlush` setzen.
@@ -1390,7 +1422,7 @@ async fn restore_initial_segments(
         let mut cleaned = st.latest_artifacts().clone();
         cleaned.segments = healthy;
         let edit = ManifestEdit::default().artifacts(st.artifacts_seq(), &cleaned)?;
-        manifest.publish(edit).await?;
+        manifest.publish_sync(edit)?;
     }
     open_report.derived_segments_degraded_total = restore.derived_broken;
     open_report.quarantine_files = open_report
@@ -1421,7 +1453,7 @@ struct PreparedReplay {
 /// Bereitet Inventur, Startup-Cleanup, SSTable-Öffnung, Replay-Budget, Katalogzeilen und
 /// bereinigte WAL-Segmentliste vor dem eigentlichen Replay vor.
 #[allow(clippy::too_many_arguments)]
-async fn prepare_replay_state(
+fn prepare_replay_state_sync(
     config: &LsmConfig,
     store_io: &crate::io_seam::StoreIo,
     vfs: &Arc<dyn Vfs>,
@@ -1437,14 +1469,13 @@ async fn prepare_replay_state(
     let manifest_applied_seq = manifest_state.applied_seq();
     let latest_artifacts = manifest_state.latest_artifacts();
 
-    let (orphan_derived_quarantined, orphan_derived_deleted) = inventory_orphan_derived(
+    let (orphan_derived_quarantined, orphan_derived_deleted) = inventory_orphan_derived_sync(
         open_kind,
         store_io,
         &config.path,
         latest_artifacts,
         erasure.pending_ref(),
-    )
-    .await?;
+    )?;
 
     let listed_ssts = manifest_state.sst_names();
     let StartupCleanup {
@@ -1452,19 +1483,18 @@ async fn prepare_replay_state(
         reported_orphans,
         mut cleanup_failed_total,
         cleanup_sync_dir_failed,
-    } = cleanup_startup_dir(
+    } = cleanup_startup_dir_sync(
         config,
         store_io,
         erasure.pending_ref(),
         &listed_ssts,
         recovery_policy,
         clock,
-    )
-    .await?;
+    )?;
     erasure_boot_report.orphans = reported_orphans;
 
     let (block_cache, sstables_vec, max_sst_seq) =
-        open_sstables(config, vfs, key_manager, sst_files).await?;
+        open_sstables_sync(config, vfs, key_manager, sst_files)?;
 
     let max_ram_bytes = config
         .max_ram_mb
@@ -1490,13 +1520,12 @@ async fn prepare_replay_state(
     // und Unlink; der Replay überspringt sie ohnehin, also gleich entfernen.
     let pending = erasure.pending_ref();
     let sync_failures_before = pending.sync_failures();
-    let stale_wal_deleted = remove_stale_wal_segments(
+    let stale_wal_deleted = remove_stale_wal_segments_sync(
         pending,
         &mut wal_segments,
         min_replay_seg_id,
         &mut cleanup_failed_total,
-    )
-    .await;
+    );
     let sync_dir_failed_total = cleanup_sync_dir_failed
         .saturating_add(pending.sync_failures().saturating_sub(sync_failures_before));
     let quarantine_files = count_quarantine_files(store_io, &config.path)?;
@@ -1572,7 +1601,7 @@ async fn finalize_after_replay(
     }
     open_report.visible_seq = ctx.highest_seq;
 
-    let sstables_vec = remove_orphan_stages(
+    let sstables_vec = remove_orphan_stages_sync(
         OrphanStageCtx {
             data_dir: &ctx.config.path,
             store_io: ctx.store_io,
@@ -1583,8 +1612,7 @@ async fn finalize_after_replay(
         },
         sstables_vec,
         open_report,
-    )
-    .await?;
+    )?;
 
     // `D-229` §3 (AP3-7): Nach vollständigem WAL-Replay und Stage-Bereinigung, vor dem Start
     // des Schreibers, unreferenzierte Dokument-DEKs fail-safe einsammeln.
@@ -1635,14 +1663,11 @@ async fn finalize_after_replay(
         sstables_vec,
     ));
 
-    let pins = Arc::new(
-        super::pins::DurablePins::load(
-            ctx.config.path.clone(),
-            ctx.store_io.clone(),
-            Arc::clone(ctx.snapshot_registry),
-        )
-        .await?,
-    );
+    let pins = Arc::new(super::pins::DurablePins::load_sync(
+        ctx.config.path.clone(),
+        ctx.store_io.clone(),
+        Arc::clone(ctx.snapshot_registry),
+    )?);
 
     Ok((sstables, pins))
 }
@@ -1866,7 +1891,7 @@ impl LsmStorage {
         // D-92: Ablehnung vor jeder Mutation (Verzeichnis, Sperrdateien, `keys.hdr`, MANIFEST),
         // damit ein abgelehntes Verzeichnis bitgleich bleibt. Der Befund ist nur ein Schutz;
         // maßgeblich ist die Wiederholung unter der Sperre (SB-28).
-        preflight(&config, &store_io).await?;
+        preflight_sync(&config, &store_io)?;
 
         let (lifetime, open_kind) =
             lock_dir(&config, &store_io, vfs.as_ref(), env.clock.as_ref()).await?;
@@ -1910,7 +1935,7 @@ impl LsmStorage {
 
         let manifest_state = manifest.state();
         let latest_artifacts = manifest_state.latest_artifacts().clone();
-        let mut prepared = prepare_replay_state(
+        let mut prepared = prepare_replay_state_sync(
             &config,
             &store_io,
             &vfs,
@@ -1921,8 +1946,7 @@ impl LsmStorage {
             open_kind,
             recovery_policy,
             clock_arc.as_ref(),
-        )
-        .await?;
+        )?;
         let segment_counter = Arc::new(AtomicU64::new(0));
         let snapshot_registry = Arc::new(SnapshotRegistry::with_clock(Arc::clone(&clock_arc)));
 
@@ -2563,16 +2587,15 @@ const ORPHAN_RETENTION_OPENS: u64 = 2;
 
 /// `B-579` (`#A8`): Prüft vor dem Entfernen einer verwaisten/überholten Datei auf externe
 /// Hardlinks (`link_count > 1`) und persistiert den Fund in `pending-delete.list`.
-async fn record_hardlink_if_any(
+fn record_hardlink_if_any_sync(
     io: &crate::io_seam::StoreIo,
     pending: &crate::erasure::pending::PendingDelete,
     path: &std::path::Path,
 ) -> Result<()> {
-    match io.link_count(path).await {
+    match io.link_count_sync(path) {
         Ok(Some(links)) if links > 1 => {
             pending
-                .record_external_hardlink(1)
-                .await
+                .record_external_hardlink_blocking(1)
                 .map_err(ContextraError::from)?;
         }
         Ok(_) => {}
@@ -2587,7 +2610,7 @@ async fn record_hardlink_if_any(
 ///
 /// Unbekannte Dateien werden nach `<data_dir>/orphan/g{gen:020}-{name}` verschoben statt
 /// sofort gelöscht, und erst nach `ORPHAN_RETENTION_OPENS` weiteren sauberen Öffnungen entfernt.
-async fn handle_orphan_derived_inventory(
+fn handle_orphan_derived_inventory_sync(
     io: &crate::io_seam::StoreIo,
     data_dir: &std::path::Path,
     keep: &std::collections::BTreeSet<String>,
@@ -2595,7 +2618,7 @@ async fn handle_orphan_derived_inventory(
 ) -> Result<(u64, u64)> {
     let orphan_dir = data_dir.join("orphan");
     let gen_path = orphan_dir.join(ORPHAN_OPEN_GEN_FILE);
-    let prev_gen: u64 = match io.read(&gen_path).await {
+    let prev_gen: u64 = match io.read_sync(&gen_path) {
         Ok(bytes) => match std::str::from_utf8(&bytes) {
             Ok(s) => match s.trim().parse::<u64>() {
                 Ok(n) => n,
@@ -2616,7 +2639,7 @@ async fn handle_orphan_derived_inventory(
     let current_gen = prev_gen.saturating_add(1);
 
     let mut unknown = Vec::new();
-    for path in io.read_dir(data_dir).await? {
+    for path in io.read_dir_sync(data_dir)? {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
@@ -2625,28 +2648,27 @@ async fn handle_orphan_derived_inventory(
         }
     }
 
-    let orphan_exists = io.exists(&orphan_dir).await?;
+    let orphan_exists = io.exists_sync(&orphan_dir)?;
     if unknown.is_empty() && !orphan_exists {
         return Ok((0, 0));
     }
 
     if !orphan_exists {
-        io.create_dir_all(&orphan_dir).await?;
+        io.create_dir_all_sync(&orphan_dir)?;
     }
 
     let mut quarantined = 0u64;
     for name in &unknown {
         let src = data_dir.join(name);
         let dst = orphan_dir.join(format!("g{current_gen:020}-{name}"));
-        io.rename(&src, &dst).await?;
+        io.rename_sync(&src, &dst)?;
         quarantined = quarantined.saturating_add(1);
     }
 
-    io.write_atomic(&gen_path, current_gen.to_string().into_bytes())
-        .await?;
+    io.write_atomic_blocking(&gen_path, current_gen.to_string().as_bytes())?;
 
     let mut deleted = 0u64;
-    for entry in io.read_dir(&orphan_dir).await? {
+    for entry in io.read_dir_sync(&orphan_dir)? {
         let Some(name) = entry.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
@@ -2657,8 +2679,8 @@ async fn handle_orphan_derived_inventory(
             if let Ok(born) = digits.parse::<u64>() {
                 if current_gen.saturating_sub(born) >= ORPHAN_RETENTION_OPENS {
                     let orphan_path = orphan_dir.join(name);
-                    record_hardlink_if_any(io, pending, &orphan_path).await?;
-                    io.remove_file(&orphan_path).await?;
+                    record_hardlink_if_any_sync(io, pending, &orphan_path)?;
+                    io.remove_file_blocking(&orphan_path)?;
                     deleted = deleted.saturating_add(1);
                 }
             }
@@ -2666,10 +2688,10 @@ async fn handle_orphan_derived_inventory(
     }
 
     if quarantined > 0 || deleted > 0 {
-        io.sync_dir(&orphan_dir).await?;
+        io.sync_dir_blocking(&orphan_dir)?;
     }
     if quarantined > 0 {
-        io.sync_dir(data_dir).await?;
+        io.sync_dir_blocking(data_dir)?;
     }
     Ok((quarantined, deleted))
 }
