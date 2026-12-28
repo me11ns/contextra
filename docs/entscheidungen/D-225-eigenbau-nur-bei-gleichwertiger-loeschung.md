@@ -67,4 +67,13 @@ Protokoll: [`evidence/2026-12-24-loeschkanarie`](../../evidence/2026-12-24-loesc
 
 Der eigene Store ist darin nicht nachweislich besser: Nach den meisten Abbrüchen bleibt der Beleg `Unscanned` (`B-762`), und eine Einzellöschung schreibt ein Vielfaches. Für den verschlüsselten eigenen Store belegt die Bytesuche nur, dass kein Klartext entsteht. Ein neuer Versuch ist nötig, wenn diese Grenzen geschlossen werden sollen oder sich Löschweg oder Format ändern.
 
+## Ergebnis der Prüfung von MCP und Ingest (2026-12-28, `f045851f5`)
+
+Statisch am Code und an Primärquellen geprüft, nicht gebaut. **Beide bleiben Eigenbau**, vereinfacht wird ohne neue Abhängigkeit.
+
+- **MCP gegen `rmcp` 3.17.0:** geschätzt 0 bis 150 Produktivzeilen Ersparnis. Dagegen stehen drei Nachteile für die Löschkette: `trace!`/`debug!` schreiben Nachrichteninhalte ins Log; nach dem Verbindungsende wartet die Bibliothek 5 s und nicht auf laufende Handler, ein `erase` kann also abreißen; Anfragen laufen als eigene Tasks, `insert` und `erase` können sich überholen. Dazu drei Hauptversionen in einem Jahr.
+- **Ingest:** Dokumentschlüssel hängen nicht am Parser, der Text schon. Ein Parserwechsel ohne neue `CHUNKER_VERSION` lässt alten Text stehen, mit neuer Version werden alle Dateien neu geschrieben und die alten Fassungen warten auf die Bereinigung. Die geprüften Alternativen verlieren Schutzprüfungen (`pdf-extract`: `panic!`, keine Speichergrenze), verlangen ein neueres Rust als 1.89 oder sind ungeprüft jung. Einziger ernsthafter Kandidat ist `pulldown-cmark` für Markdown (rund 550 Zeilen), frühestens zusammen mit einem ohnehin fälligen Sprung der `CHUNKER_VERSION` und einem Korpusvergleich.
+
+Neu bewertet wird nur, wenn sich diese Gründe ändern.
+
 `SPEC` bleibt unverändert: Keine Festlegung widerspricht ihr. Offene Arbeit steht in der `BACKLOG.md` des jeweiligen Crates.
