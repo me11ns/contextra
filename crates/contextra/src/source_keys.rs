@@ -6,10 +6,32 @@ use std::collections::{BTreeMap, BTreeSet};
 use contextra_engine::{CollectionHandle, ErasureEvidence, Principal};
 use contextra_types::{ContextraError, DocKey};
 
+/// Schema der Quellen-URI für Dokumente, deren Schlüssel der Aufrufer selbst wählt (MCP).
+const MCP_SCHEME: &str = "mcp://";
+
+/// Quellen-URI eines MCP-Dokuments mit der Id `id`; der Dokumentschlüssel ist `id` selbst.
+/// Einzige Stelle dieser Zuordnung: Löschen, Prüfen und Legal Hold lösen sie zurück auf.
+#[must_use]
+pub fn mcp_source_uri(id: &str) -> String {
+    format!("{MCP_SCHEME}{id}")
+}
+
+/// Der Schlüssel hinter einer [`mcp_source_uri`], sofern er nicht nachweislich zu einer
+/// anderen Quelle gehört. Ohne bekannte Quelle (nach dem Purge, oder ausgeblendet und neu
+/// gestartet) gilt die Zuordnung des Schemas (`B-776`).
+async fn mcp_key(col: &CollectionHandle, source: &str) -> Result<Option<DocKey>, ContextraError> {
+    let Some(id) = source.strip_prefix(MCP_SCHEME).filter(|id| !id.is_empty()) else {
+        return Ok(None);
+    };
+    let key = DocKey::try_new(id.as_bytes().to_vec())?;
+    let stored = col.stored_source_uri(&key).await?;
+    Ok(stored.is_none_or(|uri| uri == source).then_some(key))
+}
+
 /// Schlüssel, die sich aus `source` ergeben: aus Pfad und Quelle abgeleitet sowie beide selbst
-/// als gewählter Schlüssel (`upsert` mit eigenem `DocKey`, `B-763`, `B-1011`). Der aus dem Pfad
-/// abgeleitete steht vorn. Löschen und Prüfen verwenden dieselbe Liste.
-fn key_candidates(
+/// als gewählter Schlüssel (`upsert` mit eigenem `DocKey`, `B-763`, `B-1011`), dazu der
+/// Schlüssel hinter einer [`mcp_source_uri`]. Der aus dem Pfad abgeleitete steht vorn. Löschen und Prüfen verwenden dieselbe Liste.
+async fn key_candidates(
     col: &CollectionHandle,
     source: &str,
     path: &str,
@@ -24,6 +46,11 @@ fn key_candidates(
             keys.push(key);
         }
     }
+    if let Some(key) = mcp_key(col, source).await? {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
     Ok(keys)
 }
 
@@ -34,7 +61,10 @@ pub(crate) async fn candidates(
     source: &str,
 ) -> Result<Vec<DocKey>, ContextraError> {
     let path = absolute_path(source).await?;
-    let mut keys: BTreeSet<DocKey> = key_candidates(col, source, &path)?.into_iter().collect();
+    let mut keys: BTreeSet<DocKey> = key_candidates(col, source, &path)
+        .await?
+        .into_iter()
+        .collect();
     let principal = Principal::for_tenant(col.tenant());
     keys.extend(
         col.sources(&principal)?
@@ -78,7 +108,7 @@ pub(crate) async fn resolve(
     hidden: bool,
 ) -> Result<Vec<DocKey>, ContextraError> {
     let path = absolute_path(source).await?;
-    let candidates = key_candidates(col, source, &path)?;
+    let candidates = key_candidates(col, source, &path).await?;
     let (mut keys, mut stored, mut receipted) = (Vec::new(), Vec::new(), Vec::new());
     // Die Löschauskunft des Kerns statt `get`: Sie sieht auch Dokumente mit ACL-Label und
     // ganz als verdächtig markierte (`B-773`).

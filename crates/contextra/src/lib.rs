@@ -80,6 +80,7 @@ pub use health::text_index_incomplete;
 pub use ingest::{chunk_text, FileWarning, IngestReport, SkippedFile, CHUNKER_VERSION};
 pub use provider::ProviderStatus;
 pub use purge_schedule::{PurgeDeadline, PurgeSchedule};
+pub use source_keys::mcp_source_uri;
 pub use wal::{wal_inspect, wal_repair, WalSegment};
 
 /// Ergebnis von [`Contextra::doctor`].

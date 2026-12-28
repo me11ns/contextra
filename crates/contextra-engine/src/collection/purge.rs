@@ -967,6 +967,22 @@ impl CollectionHandle {
             .cloned()
     }
 
+    /// Quellen-URI zu `doc_key` ohne ACL- und Sichtbarkeitsfilter: aus dem gespeicherten
+    /// Manifest, nach `delete` aus dem, was diese Instanz sich gemerkt hat. `None` heißt
+    /// unbekannt, nicht „ohne Quelle“: Weder Datensätze noch Löschbeleg tragen die URI.
+    ///
+    /// # Fehler
+    /// Store-Fehler beim Lesen; `Closed` nach dem Schließen.
+    pub async fn stored_source_uri(&self, doc_key: &DocKey) -> Result<Option<String>> {
+        self.ensure_open()?;
+        Ok(
+            match self.read_existing_manifest_under_pin(doc_key).await? {
+                Some(manifest) => Some(manifest.source.uri),
+                None => self.retired_uri(doc_key),
+            },
+        )
+    }
+
     fn check_batch(&self, doc_keys: &[DocKey]) -> Result<()> {
         self.ensure_open()?;
         if doc_keys.len() > MAX_ERASE_BATCH_DOCS {

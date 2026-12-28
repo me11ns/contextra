@@ -179,7 +179,7 @@ pub(crate) fn chunked_write(
         doc_key: key,
         chunks,
         source: ManifestSource {
-            uri: format!("mcp://{id}"),
+            uri: contextra::mcp_source_uri(id),
             mime: "text/plain".to_string(),
             pages,
         },
