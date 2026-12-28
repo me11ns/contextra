@@ -140,5 +140,14 @@ class GermanQuadBinaryTest(unittest.TestCase):
         self.assertIn("eval-de", calls[0])
 
 
+class PanikFlaecheTest(unittest.TestCase):
+    def test_produktionscode_nach_einem_testblock_zaehlt(self):
+        with tempfile.TemporaryDirectory() as td:
+            (Path(td) / "src").mkdir()
+            (Path(td) / "src" / "lib.rs").write_text(
+                "#[cfg(test)]\nmod t { fn a() { None::<u8>.unwrap(); } }\nfn b() { None::<u8>.unwrap(); }\n")
+            self.assertEqual(verify.panic_surface(Path(td))["unwrap"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

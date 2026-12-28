@@ -88,6 +88,9 @@ from bench_lib.stats import (comparability_conflict, only_one_side, parse_custom
 from bench_lib import (  # noqa: E402
     E2E_BIN_CMD,
     E2E_CRATE,
+    mask_rust_noise,
+    panic_surface,
+    unsafe_count,
     TelemetryWindow,
     detect_recommended_profile,
     e2e_bin_path,
@@ -1093,26 +1096,6 @@ def src_files(pkgdir: Path) -> list:
     return sorted(d.rglob("*.rs")) if d.is_dir() else []
 
 
-_RUST_NOISE = re.compile(
-    r'//[^\n]*|/\*.*?\*/|r(#*)".*?"\1|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\\n])\'',
-    re.S,
-)
-
-
-def mask_rust_noise(code: str) -> str:
-    """Ersetzt Kommentare, String- und Zeichenliterale durch Leerzeichen (Zeilenzahl bleibt erhalten)."""
-    return _RUST_NOISE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), code)
-
-
-def unsafe_count(pkgdir: Path) -> int:
-    """Zaehlt `unsafe`-Keywords im Produktionscode (ohne Kommentare, Strings, Testdateien und cfg(test))."""
-    n = 0
-    for _, txt in testparse.production_sources(pkgdir):
-        clean = mask_rust_noise(txt)
-        n += len(re.findall(r"\bunsafe\b", clean))
-    return n
-
-
 def audit_unsafe_crate(pkgdir: Path, crate_name: str) -> dict:
     """Prueft Produktions- und Test-unsafe, `// SAFETY:`-Nachweise und `#![forbid(unsafe_code)]`."""
     forbid_pat = re.compile(r"#!\[(?:deny|forbid)\(unsafe_code\)\]")
@@ -1159,17 +1142,6 @@ def audit_unsafe_crate(pkgdir: Path, crate_name: str) -> dict:
 def uses_fs(pkgdir: Path) -> bool:
     pat = re.compile(r"std::fs|tempfile|OpenOptions|File::(?:open|create)|temp_dir\(")
     return any(pat.search(read(f)) for f in src_files(pkgdir))
-
-
-def panic_surface(pkgdir: Path) -> dict:
-    """unwrap/expect/panic!/unreachable!/todo! im Produktionscode (ohne Testdateien, cfg(test)-Items, Kommentare)."""
-    pats = dict(unwrap=r"\.unwrap\(\)", expect=r"\.expect\(", panic=r"\bpanic!\(", unreachable=r"\bunreachable!\(",
-                todo=r"\b(?:todo|unimplemented)!\(")
-    out = {k: 0 for k in pats}
-    for _, txt in testparse.production_sources(pkgdir):
-        for k, p in pats.items():
-            out[k] += len(re.findall(p, txt))
-    return out
 
 
 # ---------------------------------------------------------------------------------------------

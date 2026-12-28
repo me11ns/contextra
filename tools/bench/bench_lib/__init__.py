@@ -57,6 +57,7 @@ from .workspace import (
     e2e_bin_path,
     ensure_local_toolchain,
     load_workspace_metadata,
+    mask_rust_noise,
     panic_surface,
     parse_bench_entries,
     required_features,
@@ -68,6 +69,7 @@ from .workspace import (
 )
 
 __all__ = [
+    "mask_rust_noise",
     "E2E_BIN_CMD",
     "E2E_CRATE",
     "e2e_bin_path",

@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
+from . import testparse
 from .hardware import read_text
 
 
@@ -177,31 +178,29 @@ def src_files(pkgdir: Path) -> list[Path]:
     return sorted(d.rglob("*.rs")) if d.is_dir() else []
 
 
+_RUST_NOISE = re.compile(
+    r'//[^\n]*|/\*.*?\*/|r(#*)".*?"\1|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\\n])\'',
+    re.S,
+)
+
+def mask_rust_noise(code: str) -> str:
+    """Ersetzt Kommentare, String- und Zeichenliterale durch Leerzeichen (Zeilenzahl bleibt erhalten)."""
+    return _RUST_NOISE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), code)
+
 def unsafe_count(pkgdir: Path) -> int:
+    """Zaehlt `unsafe`-Keywords im Produktionscode (ohne Kommentare, Strings, Testdateien und cfg(test))."""
     n = 0
-    for f in src_files(pkgdir):
-        for line in read_text(f).splitlines():
-            s = line.strip()
-            if s.startswith("//"):
-                continue
-            n += len(re.findall(r"\bunsafe\b", s))
+    for _, txt in testparse.production_sources(pkgdir):
+        clean = mask_rust_noise(txt)
+        n += len(re.findall(r"\bunsafe\b", clean))
     return n
 
-
-def panic_surface(pkgdir: Path) -> dict[str, int]:
-    pats = {
-        "unwrap": r"\.unwrap\(\)",
-        "expect": r"\.expect\(",
-        "panic": r"\bpanic!\(",
-        "unreachable": r"\bunreachable!\(",
-        "todo": r"\b(?:todo|unimplemented)!\(",
-    }
+def panic_surface(pkgdir: Path) -> dict:
+    """unwrap/expect/panic!/unreachable!/todo! im Produktionscode (ohne Testdateien, cfg(test)-Items, Kommentare)."""
+    pats = dict(unwrap=r"\.unwrap\(\)", expect=r"\.expect\(", panic=r"\bpanic!\(", unreachable=r"\bunreachable!\(",
+                todo=r"\b(?:todo|unimplemented)!\(")
     out = {k: 0 for k in pats}
-    for f in src_files(pkgdir):
-        txt = read_text(f)
-        cut = txt.find("#[cfg(test)]")
-        if cut >= 0:
-            txt = txt[:cut]
+    for _, txt in testparse.production_sources(pkgdir):
         for k, p in pats.items():
             out[k] += len(re.findall(p, txt))
     return out
