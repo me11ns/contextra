@@ -18,7 +18,7 @@ use contextra_ports::Clock;
 use contextra_types::{CommitSeq, ContextraError, PoisonCauseKind, ProfileId, Result};
 
 use crate::io_seam::StoreIo;
-use crate::locking::lock_order::{OrderedMutex, RANK_MANIFEST_MUTEX};
+use crate::locking::lock_order::{ranked, RANK_MANIFEST_MUTEX};
 
 pub use artifacts::{FusedFlushArtifacts, SegmentRef};
 pub(crate) use v3::{ManifestEdit, WalPosition};
@@ -231,7 +231,7 @@ struct Inner {
     io: StoreIo,
     dir: PathBuf,
     deadline_clock: Arc<DeadlineClock>,
-    store: Arc<OrderedMutex<v3::ManifestStore>>,
+    store: Arc<parking_lot::Mutex<v3::ManifestStore>>,
     state: parking_lot::RwLock<ManifestState>,
     poison: OnceLock<PoisonCauseKind>,
     confirmed_wal: Arc<ConfirmedWal>,
@@ -275,8 +275,37 @@ impl ManifestAccess {
 
     /// Legt das `MANIFEST` eines neuen Stores ohne Dokument-DEK-Flags an (Test-Kompatibilität).
     #[cfg(test)]
+    pub(crate) fn create_sync(self, store_id: [u8; 16], profile: ProfileId) -> Result<Manifest> {
+        self.create_with_flags_sync(store_id, profile, false)
+    }
+
+    /// Legt das `MANIFEST` eines neuen Stores ohne Dokument-DEK-Flags an (Test-Kompatibilität).
+    #[cfg(test)]
     pub(crate) async fn create(self, store_id: [u8; 16], profile: ProfileId) -> Result<Manifest> {
-        self.create_with_flags(store_id, profile, false).await
+        blocking(move || self.create_sync(store_id, profile)).await
+    }
+
+    /// Synchrone Anlage des `MANIFEST` für einen neuen Store. Bei `sealed_since_genesis == true`
+    /// werden `INCOMPAT_DOC_DEK | INCOMPAT_SEALED_SINCE_GENESIS` gesetzt.
+    pub(crate) fn create_with_flags_sync(
+        self,
+        store_id: [u8; 16],
+        profile: ProfileId,
+        sealed_since_genesis: bool,
+    ) -> Result<Manifest> {
+        let deadline = DeadlineClock::resume(Arc::clone(&self.clock), 0);
+        let now = deadline.now_unix_ms();
+        let (io, mac_key) = (self.io.clone(), self.mac_key.clone());
+        let store = v3::ManifestStore::create_with_flags(
+            io,
+            &self.dir,
+            store_id,
+            profile,
+            mac_key,
+            now,
+            sealed_since_genesis,
+        )?;
+        Manifest::new(self, store, deadline)
     }
 
     /// Legt das `MANIFEST` eines neuen Stores an. Bei `sealed_since_genesis == true` werden
@@ -287,46 +316,34 @@ impl ManifestAccess {
         profile: ProfileId,
         sealed_since_genesis: bool,
     ) -> Result<Manifest> {
-        blocking(move || {
-            let deadline = DeadlineClock::resume(Arc::clone(&self.clock), 0);
-            let now = deadline.now_unix_ms();
-            let (io, mac_key) = (self.io.clone(), self.mac_key.clone());
-            let store = v3::ManifestStore::create_with_flags(
-                io,
-                &self.dir,
-                store_id,
-                profile,
-                mac_key,
-                now,
-                sealed_since_genesis,
-            )?;
-            Manifest::new(self, store, deadline)
-        })
-        .await
+        blocking(move || self.create_with_flags_sync(store_id, profile, sealed_since_genesis)).await
+    }
+
+    /// Liest das vorhandene `MANIFEST` synchron und schreibt es neu, bevor die Recovery etwas
+    /// entfernt.
+    pub(crate) fn open_sync(self) -> Result<Manifest> {
+        let vfs = self.io.vfs();
+        let loaded = v3::load(vfs.as_ref(), &self.dir, self.mac_key.as_ref())?
+            .ok_or_else(|| ContextraError::Internal("MANIFEST verschwunden".into()))?;
+        // Vor dem Neuschreiben prüfen, dass auch die Erweiterungen lesbar und alle SSTables
+        // da sind.
+        ManifestState::new(loaded.clone())?;
+        loaded.verify_ssts(vfs.as_ref(), &self.dir)?;
+        let highest = vfs
+            .list_dir(&self.dir)?
+            .iter()
+            .filter_map(|name| v3::parse_sst_file_name(name))
+            .max();
+        let deadline = DeadlineClock::resume(Arc::clone(&self.clock), loaded.clock_hwm_unix_ms);
+        let now = deadline.now_unix_ms();
+        let (io, mac_key) = (self.io.clone(), self.mac_key.clone());
+        let store = v3::ManifestStore::resume(io, &self.dir, loaded, mac_key, highest, now)?;
+        Manifest::new(self, store, deadline)
     }
 
     /// Liest das vorhandene `MANIFEST` und schreibt es neu, bevor die Recovery etwas entfernt.
     pub(crate) async fn open(self) -> Result<Manifest> {
-        blocking(move || {
-            let vfs = self.io.vfs();
-            let loaded = v3::load(vfs.as_ref(), &self.dir, self.mac_key.as_ref())?
-                .ok_or_else(|| ContextraError::Internal("MANIFEST verschwunden".into()))?;
-            // Vor dem Neuschreiben prüfen, dass auch die Erweiterungen lesbar und alle SSTables
-            // da sind.
-            ManifestState::new(loaded.clone())?;
-            loaded.verify_ssts(vfs.as_ref(), &self.dir)?;
-            let highest = vfs
-                .list_dir(&self.dir)?
-                .iter()
-                .filter_map(|name| v3::parse_sst_file_name(name))
-                .max();
-            let deadline = DeadlineClock::resume(Arc::clone(&self.clock), loaded.clock_hwm_unix_ms);
-            let now = deadline.now_unix_ms();
-            let (io, mac_key) = (self.io.clone(), self.mac_key.clone());
-            let store = v3::ManifestStore::resume(io, &self.dir, loaded, mac_key, highest, now)?;
-            Manifest::new(self, store, deadline)
-        })
-        .await
+        blocking(move || self.open_sync()).await
     }
 }
 
@@ -352,7 +369,7 @@ impl Manifest {
                 io: access.io,
                 dir: access.dir,
                 deadline_clock: Arc::new(deadline_clock),
-                store: Arc::new(OrderedMutex::new(RANK_MANIFEST_MUTEX, store)),
+                store: Arc::new(parking_lot::Mutex::new(store)),
                 state: parking_lot::RwLock::new(state),
                 poison: OnceLock::new(),
                 confirmed_wal: Arc::default(),
@@ -380,10 +397,42 @@ impl Manifest {
         Arc::clone(&self.inner.confirmed_wal)
     }
 
+    /// Vergibt synchron eine Kennung für eine neue SSTable und liefert deren Pfad.
+    pub(crate) fn allocate_sst_sync(&self) -> Result<PathBuf> {
+        let id = ranked(RANK_MANIFEST_MUTEX, || self.inner.store.lock()).allocate_sst_id()?;
+        Ok(self.inner.dir.join(v3::sst_file_name(id)))
+    }
+
     /// Vergibt eine Kennung für eine neue SSTable und liefert deren Pfad.
     pub(crate) async fn allocate_sst(&self) -> Result<PathBuf> {
-        let id = self.inner.store.lock().await.allocate_sst_id()?;
-        Ok(self.inner.dir.join(v3::sst_file_name(id)))
+        self.allocate_sst_sync()
+    }
+
+    /// Veröffentlicht `edit` synchron als neue Generation (ohne `spawn_blocking`).
+    /// `Ok` heißt dauerhaft.
+    ///
+    /// # Errors
+    /// Ohne [`Self::poison_cause`] gilt der bisherige Stand weiter. Sonst ist offen, welche der
+    /// beiden Fassungen auf der Platte steht; dann keine Datei entfernen.
+    pub(crate) fn publish_sync(&self, edit: ManifestEdit) -> Result<()> {
+        let mut store = ranked(RANK_MANIFEST_MUTEX, || self.inner.store.lock());
+        let now_unix_ms = self.inner.deadline_clock.now_unix_ms();
+        let edit = edit.confirmed_wal(self.inner.confirmed_wal.get());
+        let published = store.publish(edit, now_unix_ms);
+        if let Some(cause) = store.poison_cause() {
+            self.inner.poison.get_or_init(|| cause);
+        }
+        published?;
+        let state = ManifestState::new(store.current().clone())?;
+        #[cfg(all(not(contextra_loom), any(test, feature = "test-hooks")))]
+        let checked = state.clone();
+        *self.inner.state.write() = state;
+        drop(store);
+        #[cfg(all(not(contextra_loom), any(test, feature = "test-hooks")))]
+        if let Some(ledger) = self.inner.io.file_ledger() {
+            ledger.record_and_verify_manifest(self.inner.io.vfs().as_ref(), &checked)?;
+        }
+        Ok(())
     }
 
     /// Veröffentlicht `edit` als neue Generation. `Ok` heißt dauerhaft.
@@ -392,29 +441,10 @@ impl Manifest {
     /// Ohne [`Self::poison_cause`] gilt der bisherige Stand weiter. Sonst ist offen, welche der
     /// beiden Fassungen auf der Platte steht; dann keine Datei entfernen.
     pub(crate) async fn publish(&self, edit: ManifestEdit) -> Result<()> {
-        // Der Task besitzt die Sperre und führt den Stand im Speicher selbst nach. So bleibt
-        // beides beieinander, wenn der Aufrufer verworfen wird.
-        let mut store = self.inner.store.lock_owned().await;
-        let inner = Arc::clone(&self.inner);
-        let task = tokio::task::spawn_blocking(move || {
-            let now_unix_ms = inner.deadline_clock.now_unix_ms();
-            let edit = edit.confirmed_wal(inner.confirmed_wal.get());
-            let published = store.publish(edit, now_unix_ms);
-            if let Some(cause) = store.poison_cause() {
-                inner.poison.get_or_init(|| cause);
-            }
-            published?;
-            let state = ManifestState::new(store.current().clone())?;
-            #[cfg(all(not(contextra_loom), any(test, feature = "test-hooks")))]
-            let checked = state.clone();
-            *inner.state.write() = state;
-            drop(store);
-            #[cfg(all(not(contextra_loom), any(test, feature = "test-hooks")))]
-            if let Some(ledger) = inner.io.file_ledger() {
-                ledger.record_and_verify_manifest(inner.io.vfs().as_ref(), &checked)?;
-            }
-            Ok(())
-        });
+        // Der Task besitzt einen `Manifest`-Klon und führt Sperre sowie Speicherstand selbst
+        // nach. So bleibt beides beieinander, wenn der Aufrufer verworfen wird.
+        let manifest = self.clone();
+        let task = tokio::task::spawn_blocking(move || manifest.publish_sync(edit));
         match task.await {
             Ok(published) => published,
             Err(error) => {
@@ -438,18 +468,19 @@ pub(crate) enum StoreOpenKind {
     Existing,
 }
 
-/// Prüft `dir`, ohne etwas zu verändern, und lehnt ältere Bestände ab.
+/// Prüft `dir` synchron, ohne etwas zu verändern, und lehnt ältere Bestände ab.
 ///
 /// # Errors
 /// `UnsupportedStoreVersion` für ältere Formate von `MANIFEST` und WAL sowie für Daten ohne
 /// `MANIFEST`, `SegmentCorrupt` für ein `MANIFEST` mit unbekannter Kennung.
-pub(crate) async fn inspect_store_format(dir: &Path, io: &StoreIo) -> Result<StoreOpenKind> {
-    if !io.exists(dir).await? {
+pub(crate) fn inspect_store_format_sync(dir: &Path, io: &StoreIo) -> Result<StoreOpenKind> {
+    let vfs = io.vfs();
+    if !vfs.exists(dir)? {
         return Ok(StoreOpenKind::Fresh);
     }
     let mut kind = StoreOpenKind::Fresh;
     let mut has_data = false;
-    for path in io.read_dir(dir).await? {
+    for path in vfs.read_dir(dir)? {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
@@ -462,7 +493,7 @@ pub(crate) async fn inspect_store_format(dir: &Path, io: &StoreIo) -> Result<Sto
             || ((name.starts_with("wal_") || name.starts_with("wal-")) && name.ends_with(".log"));
     }
     match kind {
-        StoreOpenKind::Existing => v3::check_format(io.vfs().as_ref(), dir)?,
+        StoreOpenKind::Existing => v3::check_format(vfs.as_ref(), dir)?,
         StoreOpenKind::Fresh if has_data => {
             return Err(ContextraError::UnsupportedStoreVersion {
                 found: "Datendateien ohne MANIFEST".into(),
@@ -471,6 +502,17 @@ pub(crate) async fn inspect_store_format(dir: &Path, io: &StoreIo) -> Result<Sto
         StoreOpenKind::Fresh => {}
     }
     Ok(kind)
+}
+
+/// Prüft `dir`, ohne etwas zu verändern, und lehnt ältere Bestände ab.
+///
+/// # Errors
+/// `UnsupportedStoreVersion` für ältere Formate von `MANIFEST` und WAL sowie für Daten ohne
+/// `MANIFEST`, `SegmentCorrupt` für ein `MANIFEST` mit unbekannter Kennung.
+pub(crate) async fn inspect_store_format(dir: &Path, io: &StoreIo) -> Result<StoreOpenKind> {
+    let dir = dir.to_path_buf();
+    let io = io.clone();
+    blocking(move || inspect_store_format_sync(&dir, &io)).await
 }
 
 /// Einstieg für Fuzzing: liest das `MANIFEST` in `dir`, ohne etwas zu verändern.

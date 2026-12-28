@@ -284,24 +284,25 @@ pub struct SstableBuilder {
 }
 
 impl SstableBuilder {
-    /// Creates a new SstableBuilder that writes to the given file path.
-    pub async fn create(path: impl AsRef<Path>) -> Result<Self> {
-        Self::create_with_key_manager(path, None).await
+    /// Erzeugt synchron einen neuen SstableBuilder für den gegebenen Dateipfad (`B-541`).
+    pub(crate) fn create_sync(path: impl AsRef<Path>) -> Result<Self> {
+        Self::create_with_key_manager_sync(path, None)
     }
 
-    pub async fn create_with_key_manager(
+    /// Erzeugt synchron einen neuen SstableBuilder mit optionalem Schlüsselmanager (`B-541`).
+    pub(crate) fn create_with_key_manager_sync(
         path: impl AsRef<Path>,
         key_manager: Option<Arc<KeyManager>>,
     ) -> Result<Self> {
-        Self::create_with_vfs(
+        Self::create_with_vfs_sync(
             path,
             key_manager,
             Arc::clone(crate::io_seam::StoreEnv::system().io.vfs()),
         )
-        .await
     }
 
-    pub async fn create_with_vfs(
+    /// Erzeugt synchron einen neuen SstableBuilder über ein explizites [`Vfs`] (`B-541`).
+    pub(crate) fn create_with_vfs_sync(
         path: impl AsRef<Path>,
         key_manager: Option<Arc<KeyManager>>,
         vfs: Arc<dyn Vfs>,
@@ -349,6 +350,29 @@ impl SstableBuilder {
         })
     }
 
+    /// Creates a new SstableBuilder that writes to the given file path.
+    #[allow(clippy::unused_async)] // D-194 Schritt 1: dünner Delegat bis Aufrufer auf create_sync umgestellt sind
+    pub async fn create(path: impl AsRef<Path>) -> Result<Self> {
+        Self::create_sync(path)
+    }
+
+    #[allow(clippy::unused_async)] // D-194 Schritt 1: dünner Delegat bis Aufrufer auf create_with_key_manager_sync umgestellt sind
+    pub async fn create_with_key_manager(
+        path: impl AsRef<Path>,
+        key_manager: Option<Arc<KeyManager>>,
+    ) -> Result<Self> {
+        Self::create_with_key_manager_sync(path, key_manager)
+    }
+
+    #[allow(clippy::unused_async)] // D-194 Schritt 1: dünner Delegat bis Aufrufer auf create_with_vfs_sync umgestellt sind
+    pub async fn create_with_vfs(
+        path: impl AsRef<Path>,
+        key_manager: Option<Arc<KeyManager>>,
+        vfs: Arc<dyn Vfs>,
+    ) -> Result<Self> {
+        Self::create_with_vfs_sync(path, key_manager, vfs)
+    }
+
     /// Überschreibt `max_seq` im Trailer (Positionstreue bei Erase-Compaction, §7.3.4).
     pub fn with_max_seq_override(mut self, max_seq: u64) -> Self {
         self.max_seq_override = Some(max_seq & !TOMBSTONE_BIT);
@@ -387,8 +411,14 @@ impl SstableBuilder {
         self.block_builder = BlockBuilder::new_with_version(self.block_size, version);
     }
 
-    /// Adds a key-value pair to the SSTable being built.
-    pub async fn add(&mut self, key: &[u8], value: &[u8], seq_no: u64, tx_id: u64) -> Result<()> {
+    /// Fügt synchron ein Schlüssel-Wert-Paar in die aufzubauende SSTable ein (`B-541`).
+    pub(crate) fn add_sync(
+        &mut self,
+        key: &[u8],
+        value: &[u8],
+        seq_no: u64,
+        tx_id: u64,
+    ) -> Result<()> {
         if self.writer.is_none() {
             return Err(broken());
         }
@@ -466,6 +496,12 @@ impl SstableBuilder {
         Ok(())
     }
 
+    /// Adds a key-value pair to the SSTable being built.
+    #[allow(clippy::unused_async)] // D-194 Schritt 1: dünner Delegat bis Aufrufer auf add_sync umgestellt sind
+    pub async fn add(&mut self, key: &[u8], value: &[u8], seq_no: u64, tx_id: u64) -> Result<()> {
+        self.add_sync(key, value, seq_no, tx_id)
+    }
+
     fn flush_block(&mut self) -> Result<()> {
         if self.block_builder.is_empty() {
             return Ok(());
@@ -504,10 +540,16 @@ impl SstableBuilder {
         self.write(&out)
     }
 
-    /// Finalizes the SSTable and returns metadata.
-    pub async fn finish(self) -> Result<SstableMetadata> {
+    /// Schließt die SSTable synchron ab und liefert die Metadaten (`B-541`).
+    pub(crate) fn finish_sync(self) -> Result<SstableMetadata> {
         // Ohne `MANIFEST` v3 belegt der Eintrag im alten Manifest die Datei.
         self.finish_durable().map(|(metadata, _witness)| metadata)
+    }
+
+    /// Finalizes the SSTable and returns metadata.
+    #[allow(clippy::unused_async)] // D-194 Schritt 1: dünner Delegat bis Aufrufer auf finish_sync umgestellt sind
+    pub async fn finish(self) -> Result<SstableMetadata> {
+        self.finish_sync()
     }
 
     /// Schließt die Datei ab: `fsync`, `rename`, `sync_dir`. Der Beleg trägt den Digest der

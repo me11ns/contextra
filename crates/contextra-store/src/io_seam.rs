@@ -669,6 +669,20 @@ impl StoreIo {
         &self.vfs
     }
 
+    /// Führt eine synchrone `StoreIo`-Operation auf Tokios Blocking-Pool aus.
+    ///
+    /// Übergangshülle (`D-194` Schritt 1): wird mit Entfernung der `async`-API abgebaut.
+    async fn blocking<T, F>(&self, op: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Self) -> Result<T> + Send + 'static,
+    {
+        let this = self.clone();
+        tokio::task::spawn_blocking(move || op(&this))
+            .await
+            .map_err(|e| ContextraError::Storage(format!("Join error: {e}").into()))?
+    }
+
     /// Opens a file using positional VfsFile options.
     pub fn open(&self, path: &Path, opts: &VfsOpenOptions) -> Result<Box<dyn VfsFile>> {
         self.vfs.open(path, opts)
@@ -676,64 +690,57 @@ impl StoreIo {
 
     /// Opens a file on the blocking pool through the configured VFS.
     pub async fn open_async(&self, path: &Path, opts: VfsOpenOptions) -> Result<Box<dyn VfsFile>> {
-        let vfs = Arc::clone(&self.vfs);
-        let path = path.to_path_buf();
-        tokio::task::spawn_blocking(move || vfs.open(&path, &opts))
-            .await
-            .map_err(|error| {
-                ContextraError::Storage(format!("VFS open task failed: {error}").into())
-            })?
+        let p = path.to_path_buf();
+        self.blocking(move |io| io.open(&p, &opts)).await
     }
 
     /// Reads an entire file to a vector of bytes.
     pub async fn read(&self, path: &Path) -> Result<Vec<u8>> {
-        let vfs = Arc::clone(&self.vfs);
         let p = path.to_path_buf();
-        tokio::task::spawn_blocking(move || vfs.read(&p))
-            .await
-            .map_err(|e| ContextraError::Storage(format!("Join error: {}", e).into()))?
+        self.blocking(move |io| io.read_sync(&p)).await
+    }
+
+    /// Wie [`Self::read`] auf dem aufrufenden Thread.
+    pub(crate) fn read_sync(&self, path: &Path) -> Result<Vec<u8>> {
+        self.vfs.read(path)
     }
 
     /// Reads data positionally from `offset` into `buf`.
     pub async fn read_at(&self, path: &Path, offset: u64, len: usize) -> Result<Vec<u8>> {
-        let vfs = Arc::clone(&self.vfs);
         let p = path.to_path_buf();
-        tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
-            let mut buf = vec![0u8; len];
-            let file = vfs.open(&p, &VfsOpenOptions::read_only())?;
-            let mut read_bytes = 0;
-            while read_bytes < len {
-                let n = file
-                    .read_at(
-                        buf.get_mut(read_bytes..).ok_or_else(|| {
-                            std::io::Error::new(
-                                std::io::ErrorKind::InvalidInput,
-                                "buffer underflow",
-                            )
-                        })?,
-                        offset + read_bytes as u64,
-                    )
-                    .map_err(ContextraError::Io)?;
-                if n == 0 {
-                    return Err(ContextraError::Storage(
-                        "Unexpected EOF reading block".into(),
-                    ));
-                }
-                read_bytes += n;
+        self.blocking(move |io| io.read_at_sync(&p, offset, len))
+            .await
+    }
+
+    /// Wie [`Self::read_at`] auf dem aufrufenden Thread.
+    pub(crate) fn read_at_sync(&self, path: &Path, offset: u64, len: usize) -> Result<Vec<u8>> {
+        let mut buf = vec![0u8; len];
+        let file = self.vfs.open(path, &VfsOpenOptions::read_only())?;
+        let mut read_bytes = 0;
+        while read_bytes < len {
+            let n = file
+                .read_at(
+                    buf.get_mut(read_bytes..).ok_or_else(|| {
+                        std::io::Error::new(std::io::ErrorKind::InvalidInput, "buffer underflow")
+                    })?,
+                    offset + read_bytes as u64,
+                )
+                .map_err(ContextraError::Io)?;
+            if n == 0 {
+                return Err(ContextraError::Storage(
+                    "Unexpected EOF reading block".into(),
+                ));
             }
-            Ok(buf)
-        })
-        .await
-        .map_err(|e| ContextraError::Storage(format!("Join error: {}", e).into()))?
+            read_bytes += n;
+        }
+        Ok(buf)
     }
 
     /// Atomically writes data to `path` with crash-consistency.
     pub async fn write_atomic(&self, path: &Path, data: Vec<u8>) -> Result<()> {
-        let this = self.clone();
         let p = path.to_path_buf();
-        tokio::task::spawn_blocking(move || this.write_atomic_blocking(&p, &data))
+        self.blocking(move |io| io.write_atomic_blocking(&p, &data))
             .await
-            .map_err(|e| ContextraError::Storage(format!("Join error: {}", e).into()))?
     }
 
     /// Wie [`Self::write_atomic`] auf dem aufrufenden Thread.
@@ -774,19 +781,19 @@ impl StoreIo {
     /// Auf dem echten Dateisystem wird zusätzlich verifiziert, dass keine Schreibbits mehr
     /// gesetzt sind (`real_fs::set_readonly_verified`).
     pub async fn set_readonly(&self, path: &Path) -> Result<()> {
-        if self.real_fs {
-            let p = path.to_path_buf();
-            tokio::task::spawn_blocking(move || real_fs::set_readonly_verified(&p))
-                .await
-                .map_err(|error| {
-                    ContextraError::Storage(format!("Join error: {error}").into())
-                })??;
-        }
-        let vfs = Arc::clone(&self.vfs);
         let p = path.to_path_buf();
-        tokio::task::spawn_blocking(move || vfs.set_readonly(&p))
-            .await
-            .map_err(|e| ContextraError::Storage(format!("Join error: {}", e).into()))?
+        self.blocking(move |io| io.set_readonly_sync(&p)).await
+    }
+
+    /// Wie [`Self::set_readonly`] auf dem aufrufenden Thread.
+    ///
+    /// Auf dem echten Dateisystem wird zusätzlich verifiziert, dass keine Schreibbits mehr
+    /// gesetzt sind (`real_fs::set_readonly_verified`).
+    pub(crate) fn set_readonly_sync(&self, path: &Path) -> Result<()> {
+        if self.real_fs {
+            real_fs::set_readonly_verified(path)?;
+        }
+        self.vfs.set_readonly(path)
     }
 
     /// Copies `from` to `to` durably and streaming (`S-06`, `R-4`).
@@ -796,12 +803,14 @@ impl StoreIo {
     /// `sync_all` → `rename` → `sync_dir(parent)`. Bei jedem Fehler vor dem `rename` wird die
     /// Temp-Datei entfernt; das Ziel bleibt dann unverändert. Speicherbedarf O(64 KiB) statt O(Datei).
     pub async fn copy_durable(&self, from: &Path, to: &Path) -> Result<u64> {
-        let vfs = Arc::clone(&self.vfs);
         let (from, to) = (from.to_path_buf(), to.to_path_buf());
-        let res =
-            tokio::task::spawn_blocking(move || copy_durable_blocking(vfs.as_ref(), &from, &to))
-                .await
-                .map_err(|e| ContextraError::Storage(format!("Join error: {}", e).into()))?;
+        self.blocking(move |io| io.copy_durable_sync(&from, &to))
+            .await
+    }
+
+    /// Wie [`Self::copy_durable`] auf dem aufrufenden Thread.
+    pub(crate) fn copy_durable_sync(&self, from: &Path, to: &Path) -> Result<u64> {
+        let res = copy_durable_blocking(self.vfs.as_ref(), from, to);
         if let Err(ref err) = res {
             if is_replaced_sync_open(err) {
                 self.write_stats.record_replaced_sync_open();
@@ -812,22 +821,21 @@ impl StoreIo {
 
     /// Creates directories along `path`.
     pub async fn create_dir_all(&self, path: &Path) -> Result<()> {
-        let vfs = Arc::clone(&self.vfs);
         let p = path.to_path_buf();
-        tokio::task::spawn_blocking(move || vfs.create_dir_all(&p))
-            .await
-            .map_err(|e| ContextraError::Storage(format!("Join error: {}", e).into()))?
+        self.blocking(move |io| io.create_dir_all_sync(&p)).await
+    }
+
+    /// Wie [`Self::create_dir_all`] auf dem aufrufenden Thread.
+    pub(crate) fn create_dir_all_sync(&self, path: &Path) -> Result<()> {
+        self.vfs.create_dir_all(path)
     }
 
     /// Removes a file at `path`.
     pub async fn remove_file(&self, path: &Path) -> Result<()> {
         // Vor dem Blocking-Thread: Die Testprüfung bricht so die aufrufende Task ab.
         self.check_remove(path)?;
-        let vfs = Arc::clone(&self.vfs);
         let p = path.to_path_buf();
-        tokio::task::spawn_blocking(move || vfs.remove_file(&p))
-            .await
-            .map_err(|e| ContextraError::Storage(format!("Join error: {}", e).into()))?
+        self.blocking(move |io| io.vfs.remove_file(&p)).await
     }
 
     /// Wie [`Self::remove_file`] auf dem aufrufenden Thread.
@@ -852,57 +860,63 @@ impl StoreIo {
 
     /// Atomically renames a file.
     pub async fn rename(&self, from: &Path, to: &Path) -> Result<()> {
-        let vfs = Arc::clone(&self.vfs);
-        let f = from.to_path_buf();
-        let t = to.to_path_buf();
-        tokio::task::spawn_blocking(move || vfs.rename(&f, &t))
-            .await
-            .map_err(|e| ContextraError::Storage(format!("Join error: {}", e).into()))?
+        let (f, t) = (from.to_path_buf(), to.to_path_buf());
+        self.blocking(move |io| io.rename_sync(&f, &t)).await
+    }
+
+    /// Wie [`Self::rename`] auf dem aufrufenden Thread.
+    pub(crate) fn rename_sync(&self, from: &Path, to: &Path) -> Result<()> {
+        self.vfs.rename(from, to)
     }
 
     /// Checks if a file exists.
     pub async fn exists(&self, path: &Path) -> Result<bool> {
-        let vfs = Arc::clone(&self.vfs);
         let p = path.to_path_buf();
-        tokio::task::spawn_blocking(move || vfs.exists(&p))
-            .await
-            .map_err(|e| ContextraError::Storage(format!("Join error: {}", e).into()))?
+        self.blocking(move |io| io.exists_sync(&p)).await
+    }
+
+    /// Wie [`Self::exists`] auf dem aufrufenden Thread.
+    pub(crate) fn exists_sync(&self, path: &Path) -> Result<bool> {
+        self.vfs.exists(path)
     }
 
     /// Anzahl der Namen der Datei (`Vfs::link_count`); `None` heißt nicht feststellbar.
     pub async fn link_count(&self, path: &Path) -> Result<Option<u64>> {
-        let vfs = Arc::clone(&self.vfs);
         let p = path.to_path_buf();
-        tokio::task::spawn_blocking(move || vfs.link_count(&p))
-            .await
-            .map_err(|e| ContextraError::Storage(format!("Join error: {}", e).into()))?
+        self.blocking(move |io| io.link_count_sync(&p)).await
+    }
+
+    /// Wie [`Self::link_count`] auf dem aufrufenden Thread.
+    pub(crate) fn link_count_sync(&self, path: &Path) -> Result<Option<u64>> {
+        self.vfs.link_count(path)
     }
 
     /// Returns the length in bytes of the file at `path`.
     pub async fn len(&self, path: &Path) -> Result<u64> {
-        let vfs = Arc::clone(&self.vfs);
         let p = path.to_path_buf();
-        tokio::task::spawn_blocking(move || vfs.len(&p))
-            .await
-            .map_err(|e| ContextraError::Storage(format!("Join error: {}", e).into()))?
+        self.blocking(move |io| io.len_sync(&p)).await
+    }
+
+    /// Wie [`Self::len`] auf dem aufrufenden Thread.
+    pub(crate) fn len_sync(&self, path: &Path) -> Result<u64> {
+        self.vfs.len(path)
     }
 
     /// Reads directory entries as PathBufs.
     pub async fn read_dir(&self, path: &Path) -> Result<Vec<PathBuf>> {
-        let vfs = Arc::clone(&self.vfs);
         let p = path.to_path_buf();
-        tokio::task::spawn_blocking(move || vfs.read_dir(&p))
-            .await
-            .map_err(|e| ContextraError::Storage(format!("Join error: {}", e).into()))?
+        self.blocking(move |io| io.read_dir_sync(&p)).await
+    }
+
+    /// Wie [`Self::read_dir`] auf dem aufrufenden Thread.
+    pub(crate) fn read_dir_sync(&self, path: &Path) -> Result<Vec<PathBuf>> {
+        self.vfs.read_dir(path)
     }
 
     /// Syncs directory metadata.
     pub async fn sync_dir(&self, path: &Path) -> Result<()> {
-        let this = self.clone();
         let p = path.to_path_buf();
-        tokio::task::spawn_blocking(move || this.sync_dir_blocking(&p))
-            .await
-            .map_err(|e| ContextraError::Storage(format!("Join error: {}", e).into()))?
+        self.blocking(move |io| io.sync_dir_blocking(&p)).await
     }
 
     /// Wie [`Self::sync_dir`] auf dem aufrufenden Thread.

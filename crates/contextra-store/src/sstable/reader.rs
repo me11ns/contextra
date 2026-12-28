@@ -425,32 +425,32 @@ impl SstableReader {
         self.file_id
     }
 
-    /// Opens an existing SSTable file for reading.
-    pub async fn open(path: impl AsRef<Path>, block_cache: Arc<BlockCache>) -> Result<Self> {
-        Self::open_with_vfs(
+    /// Öffnet eine bestehende SSTable synchron zum Lesen (`B-541`).
+    pub(crate) fn open_sync(path: impl AsRef<Path>, block_cache: Arc<BlockCache>) -> Result<Self> {
+        Self::open_with_vfs_sync(
             path,
             block_cache,
             None,
             Arc::clone(crate::io_seam::StoreEnv::system().io.vfs()),
         )
-        .await
     }
 
-    pub async fn open_with_key_manager(
+    /// Öffnet eine bestehende SSTable synchron mit optionalem Schlüsselmanager (`B-541`).
+    pub(crate) fn open_with_key_manager_sync(
         path: impl AsRef<Path>,
         block_cache: Arc<BlockCache>,
         key_manager: Option<Arc<KeyManager>>,
     ) -> Result<Self> {
-        Self::open_with_vfs(
+        Self::open_with_vfs_sync(
             path,
             block_cache,
             key_manager,
             Arc::clone(crate::io_seam::StoreEnv::system().io.vfs()),
         )
-        .await
     }
 
-    pub async fn open_with_vfs(
+    /// Öffnet eine bestehende SSTable synchron über ein explizites [`Vfs`] (`B-541`).
+    pub(crate) fn open_with_vfs_sync(
         path: impl AsRef<Path>,
         block_cache: Arc<BlockCache>,
         key_manager: Option<Arc<KeyManager>>,
@@ -515,6 +515,31 @@ impl SstableReader {
             oldest_tombstone_ms: AtomicU64::new(0),
             first_data_key: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Opens an existing SSTable file for reading.
+    #[allow(clippy::unused_async)] // D-194 Schritt 1: dünner Delegat bis Aufrufer auf open_sync umgestellt sind
+    pub async fn open(path: impl AsRef<Path>, block_cache: Arc<BlockCache>) -> Result<Self> {
+        Self::open_sync(path, block_cache)
+    }
+
+    #[allow(clippy::unused_async)] // D-194 Schritt 1: dünner Delegat bis Aufrufer auf open_with_key_manager_sync umgestellt sind
+    pub async fn open_with_key_manager(
+        path: impl AsRef<Path>,
+        block_cache: Arc<BlockCache>,
+        key_manager: Option<Arc<KeyManager>>,
+    ) -> Result<Self> {
+        Self::open_with_key_manager_sync(path, block_cache, key_manager)
+    }
+
+    #[allow(clippy::unused_async)] // D-194 Schritt 1: dünner Delegat bis Aufrufer auf open_with_vfs_sync umgestellt sind
+    pub async fn open_with_vfs(
+        path: impl AsRef<Path>,
+        block_cache: Arc<BlockCache>,
+        key_manager: Option<Arc<KeyManager>>,
+        vfs: Arc<dyn Vfs>,
+    ) -> Result<Self> {
+        Self::open_with_vfs_sync(path, block_cache, key_manager, vfs)
     }
 
     /// Bytes eines Blocks, wie sie auf der Platte stehen.
@@ -890,20 +915,24 @@ impl SstableReader {
         Ok(None)
     }
 
-    /// Retrieves a value from the SSTable by key (nur für Tests/Inspektion; Produktionspfade
-    /// rufen `get_at` mit explizitem `CommitSeq`-Snapshot).
-    pub async fn get(&self, key: &[u8]) -> Result<Option<(Bytes, u64, u64)>> {
-        self.get_at(
+    /// Synchroner Punktzugriff ohne expliziten Snapshot (`B-541`).
+    pub(crate) fn get_sync(&self, key: &[u8]) -> Result<Option<(Bytes, u64, u64)>> {
+        self.get_at_sync(
             key,
             !contextra_types::TOMBSTONE_BIT,
             contextra_types::TxId::INTERNAL_BASE.saturating_sub(1),
         )
-        .await
     }
 
-    /// Metrics result for point lookup instrumentation.
-    #[allow(clippy::unused_async)]
-    pub async fn lookup_metrics(&self, key: &[u8]) -> (bool, bool, bool, bool) {
+    /// Retrieves a value from the SSTable by key (nur für Tests/Inspektion; Produktionspfade
+    /// rufen `get_at` mit explizitem `CommitSeq`-Snapshot).
+    #[allow(clippy::unused_async)] // D-194 Schritt 1: dünner Delegat bis Aufrufer auf get_sync umgestellt sind
+    pub async fn get(&self, key: &[u8]) -> Result<Option<(Bytes, u64, u64)>> {
+        self.get_sync(key)
+    }
+
+    /// Synchrone Metriken für Punktzugriffs-Instrumentierung (`B-541`).
+    pub(crate) fn lookup_metrics_sync(&self, key: &[u8]) -> (bool, bool, bool, bool) {
         let whole_bloom_passed = match &self.bloom_filter {
             Some(bloom) => bloom.may_contain(key),
             None => true,
@@ -959,6 +988,12 @@ impl SstableReader {
         }
     }
 
+    /// Metrics result for point lookup instrumentation.
+    #[allow(clippy::unused_async)] // D-194 Schritt 1: dünner Delegat bis Aufrufer auf lookup_metrics_sync umgestellt sind
+    pub async fn lookup_metrics(&self, key: &[u8]) -> (bool, bool, bool, bool) {
+        self.lookup_metrics_sync(key)
+    }
+
     pub fn metadata(&self) -> &SstableMetadata {
         &self.metadata
     }
@@ -982,16 +1017,26 @@ impl SstableReader {
         self.history_floor.fetch_max(floor, Ordering::AcqRel);
     }
 
-    #[allow(clippy::unused_async)]
-    pub async fn stream(self: &Arc<Self>) -> Result<SstableStream> {
+    /// Erzeugt synchron einen Streaming-Iterator über die gesamte SSTable (`B-541`).
+    pub(crate) fn stream_sync(self: &Arc<Self>) -> Result<SstableStream> {
         Ok(SstableStream {
             cursor: SstableCursor::new(Arc::clone(self), std::ops::Bound::Unbounded),
-            since_budget: 0,
         })
     }
 
+    #[allow(clippy::unused_async)] // D-194 Schritt 1: dünner Delegat bis Aufrufer auf stream_sync umgestellt sind
+    pub async fn stream(self: &Arc<Self>) -> Result<SstableStream> {
+        self.stream_sync()
+    }
+
     /// Iterates over all entries in sorted key order (allocates memory for all entries).
+    #[allow(clippy::unused_async)] // D-194 Schritt 1: dünner Delegat bis Aufrufer auf iter_sync umgestellt sind
     pub async fn iter(&self) -> Result<Vec<(Bytes, Bytes, u64)>> {
+        self.iter_sync()
+    }
+
+    /// Synchroner Volldurchlauf über alle Einträge in sortierter Schlüsselreihenfolge (`B-541`).
+    pub(crate) fn iter_sync(&self) -> Result<Vec<(Bytes, Bytes, u64)>> {
         let mut results = Vec::new();
         if self.index.is_empty() {
             return Ok(results);
@@ -1014,8 +1059,6 @@ impl SstableReader {
                 self.index_offset
             };
 
-            // Kein Thread-Hop mehr, der implizit Fairness lieferte.
-            tokio::task::consume_budget().await;
             let block_data = self.get_block_sync(offset, next_offset)?;
 
             let (num_offsets, offsets_start, _) =

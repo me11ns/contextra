@@ -37,8 +37,8 @@ pub struct BatchReader {
 }
 
 impl LsmStorage {
-    /// Öffnet einen [`BatchReader`] auf dem Stand `max_seq`, höchstens dem sichtbaren.
-    pub async fn open_batch_reader(&self, max_seq: u64) -> BatchReader {
+    /// Öffnet einen [`BatchReader`] synchron auf dem Stand `max_seq`, höchstens dem sichtbaren.
+    pub fn open_batch_reader_sync(&self, max_seq: u64) -> BatchReader {
         let view = Arc::clone(&self.read_view.read());
         let visible = self.pipeline.visible_seq_u64();
         BatchReader {
@@ -52,6 +52,11 @@ impl LsmStorage {
             seq: (max_seq & !TOMBSTONE_BIT).min(visible),
             last_tx: visible,
         }
+    }
+
+    /// Öffnet einen [`BatchReader`] auf dem Stand `max_seq`, höchstens dem sichtbaren.
+    pub async fn open_batch_reader(&self, max_seq: u64) -> BatchReader {
+        self.open_batch_reader_sync(max_seq)
     }
 }
 

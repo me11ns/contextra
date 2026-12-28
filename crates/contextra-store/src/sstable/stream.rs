@@ -9,21 +9,13 @@ use bytes::Bytes;
 use contextra_types::Result;
 use std::sync::Arc;
 
-/// So viele Einträge, dann kooperativ abgeben.
-const ENTRIES_PER_BUDGET: u32 = 128;
-
 pub struct SstableStream {
     pub(super) cursor: SstableCursor<Arc<SstableReader>>,
-    pub(super) since_budget: u32,
 }
 
 impl SstableStream {
-    pub async fn next(&mut self) -> Result<Option<(Bytes, Bytes, u64, u64)>> {
-        self.since_budget += 1;
-        if self.since_budget >= ENTRIES_PER_BUDGET {
-            self.since_budget = 0;
-            tokio::task::consume_budget().await;
-        }
+    /// Synchroner Vorlauf zum nächsten Eintrag ohne Tokio-Runtime (`B-541`).
+    pub(crate) fn next_sync(&mut self) -> Result<Option<(Bytes, Bytes, u64, u64)>> {
         // Der Schlüssel wird kopiert: Verbraucher behalten ihn über den Block hinaus.
         // `decode_entry` hat beide Bereiche gegen die Blocklänge geprüft.
         self.cursor.next_with(|block, entry| {
@@ -34,8 +26,19 @@ impl SstableStream {
         })
     }
 
+    /// Synchroner Vorlauf für Compaction (`B-541`).
+    pub(crate) fn next_entry_sync(&mut self) -> Result<Option<(Bytes, Bytes, u64, u64)>> {
+        self.next_sync()
+    }
+
+    #[allow(clippy::unused_async)] // D-194 Schritt 1: dünner Delegat bis Aufrufer auf next_sync umgestellt sind
+    pub async fn next(&mut self) -> Result<Option<(Bytes, Bytes, u64, u64)>> {
+        self.next_sync()
+    }
+
     /// Optimized for compaction: avoids copying if possible.
+    #[allow(clippy::unused_async)] // D-194 Schritt 1: dünner Delegat bis Aufrufer auf next_entry_sync umgestellt sind
     pub async fn next_entry(&mut self) -> Result<Option<(Bytes, Bytes, u64, u64)>> {
-        self.next().await
+        self.next_entry_sync()
     }
 }

@@ -8,27 +8,25 @@ use bytes::Bytes;
 use contextra_types::Result;
 use std::ops::Bound;
 
-/// So viele Einträge, dann kooperativ abgeben (kein Thread-Hop liefert mehr Fairness).
-const ENTRIES_PER_BUDGET: usize = 128;
-
 impl SstableReader {
-    /// Scans the SSTable for keys starting with the given prefix.
-    pub async fn scan_prefix(&self, prefix: &[u8]) -> Result<Vec<(Bytes, Bytes, u64, u64)>> {
+    /// Durchsucht die SSTable synchron nach Schlüsseln mit dem gegebenen Präfix (`B-541`).
+    pub(crate) fn scan_prefix_sync(&self, prefix: &[u8]) -> Result<Vec<(Bytes, Bytes, u64, u64)>> {
         let mut cursor = SstableCursor::new(self, Bound::Included(prefix));
         let mut results = Vec::with_capacity(16);
-        let mut visited = 0usize;
         while let Some(entry) = cursor.next_raw()? {
             if entry.0.starts_with(prefix) {
                 results.push(entry);
             } else if entry.0.as_ref() > prefix {
-                break; // Passed prefix lexicographically
-            }
-            visited += 1;
-            if visited % ENTRIES_PER_BUDGET == 0 {
-                tokio::task::consume_budget().await;
+                break; // Präfix lexikographisch überschritten
             }
         }
         Ok(results)
+    }
+
+    /// Scans the SSTable for keys starting with the given prefix.
+    #[allow(clippy::unused_async)] // D-194 Schritt 1: dünner Delegat bis Aufrufer auf scan_prefix_sync umgestellt sind
+    pub async fn scan_prefix(&self, prefix: &[u8]) -> Result<Vec<(Bytes, Bytes, u64, u64)>> {
+        self.scan_prefix_sync(prefix)
     }
 
     /// Kleinster Schlüssel hinter den Katalogzeilen; `None`, wenn die Tabelle nur Zeilen trägt.
@@ -74,15 +72,14 @@ impl SstableReader {
         }
     }
 
-    /// Scans all entries within a key range using block-index seek and upper-bound pruning (`WP-R1`).
-    pub async fn scan_range(
+    /// Durchsucht alle Einträge im Schlüsselbereich synchron mittels Block-Index-Seek (`B-541`).
+    pub(crate) fn scan_range_sync(
         &self,
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
     ) -> Result<Vec<(Bytes, Bytes, u64, u64)>> {
         let mut cursor = SstableCursor::new(self, start);
         let mut results = Vec::with_capacity(16);
-        let mut visited = 0usize;
         while let Some(entry) = cursor.next_raw()? {
             let key = entry.0.as_ref();
             let after_start = match start {
@@ -101,11 +98,17 @@ impl SstableReader {
             if after_start {
                 results.push(entry);
             }
-            visited += 1;
-            if visited % ENTRIES_PER_BUDGET == 0 {
-                tokio::task::consume_budget().await;
-            }
         }
         Ok(results)
+    }
+
+    /// Scans all entries within a key range using block-index seek and upper-bound pruning (`WP-R1`).
+    #[allow(clippy::unused_async)] // D-194 Schritt 1: dünner Delegat bis Aufrufer auf scan_range_sync umgestellt sind
+    pub async fn scan_range(
+        &self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> Result<Vec<(Bytes, Bytes, u64, u64)>> {
+        self.scan_range_sync(start, end)
     }
 }
