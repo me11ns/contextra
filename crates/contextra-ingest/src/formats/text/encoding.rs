@@ -119,7 +119,7 @@ fn decode_raw_bytes(input: &[u8]) -> (String, bool, bool) {
 }
 
 // `chunks_exact` liefert nur volle Gruppen; ein unvollständiger Rest zählt als Verlust.
-fn decode_utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> (String, bool) {
+pub(crate) fn decode_utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> (String, bool) {
     let units = bytes.chunks_exact(2).filter_map(|c| match c {
         &[a, b] => Some(unit([a, b])),
         _ => None,

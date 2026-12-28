@@ -1,7 +1,7 @@
 //! `contextra-ingest`: aus Dateibytes deterministisch Chunks (Ring 2, `D-139`).
 //!
 //! Format erkennen (`detect`), Text und Struktur extrahieren (`formats`: Text, PDF,
-//! DOCX, E-Mail), kanonisieren (`canonical`) und in Abschnitte schneiden (`sections`).
+//! DOCX, E-Mail), bereinigen (`canonical`) und in Abschnitte schneiden (`sections`).
 //! Das Crate besitzt den einzigen Chunker des Workspace.
 //!
 //! # Invarianten

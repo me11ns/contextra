@@ -59,7 +59,7 @@ pub fn sections(ir: &DocumentIr) -> Vec<Section> {
             BlockKind::Raw { text } if ir.format == FormatId::Markdown => builder.markdown(text),
             BlockKind::Heading { level, text } => builder.heading(*level, text),
             BlockKind::Boundary(Boundary::Page { number }) => {
-                builder.flush();
+                builder.emit();
                 builder.page = Some(*number);
             }
             BlockKind::Paragraph { text }
@@ -78,7 +78,7 @@ pub fn sections(ir: &DocumentIr) -> Vec<Section> {
                 builder.document_boundary();
                 builder.paragraph(&render_message(header));
             }
-            BlockKind::Boundary(_) => builder.flush(),
+            BlockKind::Boundary(_) => builder.emit(),
         }
     }
     builder.finish()
@@ -99,14 +99,14 @@ struct Builder {
 
 impl Builder {
     fn markdown(&mut self, text: &str) {
-        for block in parse_markdown_blocks(text, 0) {
+        for block in parse_markdown_blocks(text) {
             match block.kind {
                 ParsedBlockKind::Heading { level, text } => self.heading(level, &text),
                 ParsedBlockKind::YamlFrontMatter | ParsedBlockKind::ThematicBreak => {}
-                ParsedBlockKind::FencedCode { .. }
-                | ParsedBlockKind::IndentedCode { .. }
-                | ParsedBlockKind::Table { .. } => self.verbatim(&block.text),
-                _ => self.paragraph(&block.text),
+                ParsedBlockKind::FencedCode
+                | ParsedBlockKind::IndentedCode
+                | ParsedBlockKind::Table => self.verbatim(block.text),
+                _ => self.paragraph(block.text),
             }
         }
     }
@@ -118,7 +118,7 @@ impl Builder {
             self.paragraph(&line);
             return;
         }
-        self.flush();
+        self.emit();
         self.stack.retain(|(l, _)| *l < level);
         self.stack
             .push((level, title.chars().take(MAX_HEADING_CHARS).collect()));
@@ -131,9 +131,13 @@ impl Builder {
         if clean.is_empty() {
             return;
         }
-        let mut unit = std::mem::take(&mut self.headings);
-        unit.push(clean.to_string());
-        self.prose(&unit.join("\n\n"));
+        if self.headings.is_empty() {
+            self.prose(clean);
+        } else {
+            let mut unit = std::mem::take(&mut self.headings);
+            unit.push(clean.to_string());
+            self.prose(&unit.join("\n\n"));
+        }
     }
 
     /// Fließtext: passt er nicht in einen Abschnitt, wird er an Satzgrenzen geteilt.
@@ -143,8 +147,8 @@ impl Builder {
             return;
         }
         let mut sep = "\n\n";
-        for sentence in split_sentences(unit, 0) {
-            for piece in hard_split(&sentence.text) {
+        for sentence in split_sentences(unit) {
+            for piece in hard_split(sentence) {
                 self.push(piece, sep);
                 sep = "";
             }
@@ -245,11 +249,6 @@ impl Builder {
             text,
             page: self.page,
         });
-    }
-
-    /// Schließt den laufenden Abschnitt an einer harten Grenze.
-    fn flush(&mut self) {
-        self.emit();
     }
 
     fn finish(mut self) -> Vec<Section> {

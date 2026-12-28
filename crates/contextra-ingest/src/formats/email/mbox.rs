@@ -51,7 +51,7 @@ pub fn extract_mbox(input: &[u8], ctx: &ExtractContext<'_>) -> Result<DocumentIr
         let msg_number = u32::try_from(idx).unwrap_or(u32::MAX).saturating_add(1);
 
         // ">From "-Escaping zurückübersetzen
-        let unescaped_msg = unescape_mbox_from(&raw_msg);
+        let unescaped_msg = unescape_mbox_from(raw_msg);
 
         match extract_eml(&unescaped_msg, ctx, Some(msg_number)) {
             Ok(mut msg_ir) => {
@@ -65,18 +65,7 @@ pub fn extract_mbox(input: &[u8], ctx: &ExtractContext<'_>) -> Result<DocumentIr
                 doc.blocks.append(&mut msg_ir.blocks);
                 doc.warnings.append(&mut msg_ir.warnings);
             }
-            Err(IngestError::LimitExceeded {
-                kind,
-                limit,
-                observed,
-            }) => {
-                // Hard fail bei Limit-Überschreitungen
-                return Err(IngestError::LimitExceeded {
-                    kind,
-                    limit,
-                    observed,
-                });
-            }
+            Err(e @ IngestError::LimitExceeded { .. }) => return Err(e),
             Err(err) => {
                 corrupt_count = corrupt_count.saturating_add(1);
                 doc.warnings.push(ExtractWarning {
@@ -98,79 +87,36 @@ pub fn extract_mbox(input: &[u8], ctx: &ExtractContext<'_>) -> Result<DocumentIr
     Ok(doc)
 }
 
-fn split_mbox_messages(input: &[u8]) -> Vec<Vec<u8>> {
+fn split_mbox_messages(input: &[u8]) -> Vec<&[u8]> {
     let mut messages = Vec::new();
-    let mut current = Vec::new();
-
-    let mut is_start_of_line = true;
+    let (mut start, mut offset) = (0usize, 0usize);
     let mut blank_line_preceding = true;
-    let mut current_line_has_non_cr = false;
 
-    let len = input.len();
-    let mut i = 0;
-
-    while i < len {
-        if is_start_of_line
-            && blank_line_preceding
-            && starts_with_from(input, i)
-            && !current.is_empty()
-        {
-            messages.push(current);
-            current = Vec::new();
+    for line in input.split_inclusive(|&b| b == b'\n') {
+        if blank_line_preceding && line.starts_with(b"From ") && offset > start {
+            messages.extend(input.get(start..offset));
+            start = offset;
         }
-
-        if let Some(&b) = input.get(i) {
-            current.push(b);
-            if b == b'\n' {
-                blank_line_preceding = !current_line_has_non_cr;
-                current_line_has_non_cr = false;
-                is_start_of_line = true;
-            } else {
-                if b != b'\r' {
-                    current_line_has_non_cr = true;
-                }
-                is_start_of_line = false;
-            }
-        }
-        i = i.saturating_add(1);
+        blank_line_preceding = line
+            .strip_suffix(b"\n")
+            .is_some_and(|content| content.iter().all(|&b| b == b'\r'));
+        offset = offset.saturating_add(line.len());
     }
 
-    if !current.is_empty() {
-        messages.push(current);
-    }
-
+    messages.extend(input.get(start..).filter(|rest| !rest.is_empty()));
     messages
 }
 
-fn starts_with_from(input: &[u8], pos: usize) -> bool {
-    input.get(pos..pos.saturating_add(5)) == Some(b"From ")
-}
-
+/// Macht `>From ` am Zeilenanfang wieder zu `From `; führende `\r` zählen nicht.
 fn unescape_mbox_from(msg: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(msg.len());
-    let mut is_start_of_line = true;
-    let len = msg.len();
-    let mut i = 0;
-
-    while i < len {
-        if is_start_of_line && msg.get(i..i.saturating_add(6)) == Some(b">From ") {
-            out.extend_from_slice(b"From ");
-            i = i.saturating_add(6);
-            is_start_of_line = false;
-            continue;
-        }
-
-        if let Some(&b) = msg.get(i) {
-            out.push(b);
-            if b == b'\n' {
-                is_start_of_line = true;
-            } else if b != b'\r' {
-                is_start_of_line = false;
-            }
-        }
-        i = i.saturating_add(1);
+    for line in msg.split_inclusive(|&b| b == b'\n') {
+        let returns = line.iter().take_while(|&&b| b == b'\r').count();
+        let (head, rest) = line.split_at(returns);
+        out.extend_from_slice(head);
+        let escaped = rest.starts_with(b">From ");
+        out.extend_from_slice(rest.get(usize::from(escaped)..).unwrap_or(rest));
     }
-
     out
 }
 

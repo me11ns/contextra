@@ -16,6 +16,8 @@
 
 use crate::error::IngestError;
 use crate::format::FormatId;
+use crate::formats::text::encoding::decode_utf16;
+use std::borrow::Cow;
 
 /// Maximale Anzahl an Bytes, die zur Formaterkennung analysiert werden (64 KiB).
 pub const MAX_DETECT_BYTES: usize = 64 * 1024;
@@ -391,45 +393,29 @@ fn contains_slice(haystack: &[u8], needle: &[u8]) -> bool {
 /// Heuristiken für Text-basierte Formate (inklusive BOM- und UTF-16 Dekodierung).
 fn detect_text_heuristics(data: &[u8]) -> Option<ContentMatch> {
     // 1. UTF-16 LE/BE BOM Dekodierung
-    let (text_str, has_bom) = if data.starts_with(&[0xff, 0xfe]) {
-        // UTF-16 LE BOM
-        let decoded = decode_utf16_le(data.get(2..)?);
+    let utf16: Option<fn([u8; 2]) -> u16> = match data {
+        [0xff, 0xfe, ..] => Some(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => Some(u16::from_be_bytes),
+        _ => None,
+    };
+    let (text_str, has_bom): (Cow<'_, str>, bool) = if let Some(unit) = utf16 {
+        let (decoded, _lossy) = decode_utf16(data.get(2..)?, unit);
         if decoded.is_empty() {
             return None;
         }
-        (decoded, true)
-    } else if data.starts_with(&[0xfe, 0xff]) {
-        // UTF-16 BE BOM
-        let decoded = decode_utf16_be(data.get(2..)?);
-        if decoded.is_empty() {
-            return None;
-        }
-        (decoded, true)
+        (decoded.into(), true)
     } else {
-        // UTF-8
-        let text_data = if data.starts_with(&[0xef, 0xbb, 0xbf]) {
-            match data.get(3..) {
-                Some(s) => s,
-                None => data,
-            }
-        } else {
-            data
-        };
-
+        let bom = data.starts_with(&[0xef, 0xbb, 0xbf]);
+        let text_data = data.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(data);
         match std::str::from_utf8(text_data) {
-            Ok(s) => (s.to_string(), data.starts_with(&[0xef, 0xbb, 0xbf])),
+            Ok(s) => (s.into(), bom),
+            // Der Ausschnitt kann mitten in einem Zeichen enden.
             Err(e) => {
-                let valid_len = e.valid_up_to();
-                if valid_len < 16 {
+                let valid = text_data.get(..e.valid_up_to()).filter(|v| v.len() >= 16)?;
+                let Ok(valid) = std::str::from_utf8(valid) else {
                     return None;
-                }
-                match text_data.get(..valid_len) {
-                    Some(valid_slice) => match std::str::from_utf8(valid_slice) {
-                        Ok(s) => (s.to_string(), false),
-                        Err(_) => return None,
-                    },
-                    None => return None,
-                }
+                };
+                (valid.into(), false)
             }
         }
     };
@@ -445,22 +431,25 @@ fn detect_text_heuristics(data: &[u8]) -> Option<ContentMatch> {
     }
 
     // HTML / XHTML
-    let trimmed_lower = trimmed.to_lowercase();
-    if trimmed_lower.starts_with("<!doctype html")
-        || trimmed_lower.starts_with("<html")
-        || trimmed_lower.starts_with("<head")
-        || trimmed_lower.starts_with("<body")
-    {
-        if trimmed_lower.contains("xmlns=\"http://www.w3.org/1999/xhtml\"") {
+    // Erst nach dem `<` wird klein geschrieben: sonst wäre das eine Kopie je Dokument.
+    if trimmed.starts_with('<') {
+        let trimmed_lower = trimmed.to_lowercase();
+        if trimmed_lower.starts_with("<!doctype html")
+            || trimmed_lower.starts_with("<html")
+            || trimmed_lower.starts_with("<head")
+            || trimmed_lower.starts_with("<body")
+        {
+            if trimmed_lower.contains("xmlns=\"http://www.w3.org/1999/xhtml\"") {
+                return Some(ContentMatch {
+                    format: FormatId::Xhtml,
+                    reason: "XHTML namespace structure",
+                });
+            }
             return Some(ContentMatch {
-                format: FormatId::Xhtml,
-                reason: "XHTML namespace structure",
+                format: FormatId::Html,
+                reason: "HTML element structure",
             });
         }
-        return Some(ContentMatch {
-            format: FormatId::Html,
-            reason: "HTML element structure",
-        });
     }
 
     // XML
@@ -525,42 +514,6 @@ fn detect_text_heuristics(data: &[u8]) -> Option<ContentMatch> {
     }
 
     None
-}
-
-fn decode_utf16_le(bytes: &[u8]) -> String {
-    let u16s: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|c| {
-            let b0 = match c.first() {
-                Some(&b) => b,
-                None => 0,
-            };
-            let b1 = match c.get(1) {
-                Some(&b) => b,
-                None => 0,
-            };
-            u16::from_le_bytes([b0, b1])
-        })
-        .collect();
-    String::from_utf16_lossy(&u16s)
-}
-
-fn decode_utf16_be(bytes: &[u8]) -> String {
-    let u16s: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|c| {
-            let b0 = match c.first() {
-                Some(&b) => b,
-                None => 0,
-            };
-            let b1 = match c.get(1) {
-                Some(&b) => b,
-                None => 0,
-            };
-            u16::from_be_bytes([b0, b1])
-        })
-        .collect();
-    String::from_utf16_lossy(&u16s)
 }
 
 fn is_markdown(text: &str) -> bool {

@@ -7,6 +7,9 @@
     clippy::panic
 )]
 
+mod canonical_support;
+
+use canonical_support::canonical;
 use contextra_ingest::error::IngestError;
 use contextra_ingest::extractor::{ExtractContext, ResourceBudget};
 use contextra_ingest::format::FormatId;
@@ -62,7 +65,7 @@ mod rtf {
     fn info_felder_sind_kein_text() {
         let source = r"{\rtf1{\info{\title Titel}{\author Erika Muster}{\operator Max}{\company Firma}}Inhalt\par}";
         let ir = extract(FormatId::Rtf, source);
-        assert_eq!(ir.canonical().text, "Inhalt");
+        assert_eq!(canonical(&ir).text, "Inhalt");
         assert!(ir.meta.authors.is_empty());
 
         let mut policy = ExtractPolicy::default();
@@ -242,5 +245,5 @@ fn verlorene_codeeinheiten_werden_gemeldet() {
 
     let marked = [0xEF, 0xBB, 0xBF, b'a', 0xE4];
     let ir = extract_with(FormatId::Txt, &marked, &ExtractPolicy::default()).unwrap();
-    assert_eq!(ir.canonical().text, "aä");
+    assert_eq!(canonical(&ir).text, "aä");
 }

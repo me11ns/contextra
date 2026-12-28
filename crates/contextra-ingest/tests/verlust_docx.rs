@@ -7,6 +7,9 @@
     clippy::panic
 )]
 
+mod canonical_support;
+
+use canonical_support::canonical;
 use contextra_ingest::error::IngestError;
 use contextra_ingest::extractor::{ExtractContext, ResourceBudget};
 use contextra_ingest::format::FormatId;
@@ -30,10 +33,7 @@ fn extract_with(bytes: &[u8], policy: &ExtractPolicy) -> Result<DocumentIr, Inge
 }
 
 fn text(bytes: &[u8]) -> String {
-    extract_with(bytes, &ExtractPolicy::default())
-        .unwrap()
-        .canonical()
-        .text
+    canonical(&extract_with(bytes, &ExtractPolicy::default()).unwrap()).text
 }
 
 fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
@@ -223,7 +223,7 @@ fn notizen_folgen_der_richtlinie() {
         let name = format!("word/{kind}.xml");
         let zip = docx_mit_teil(kind, &format!("{kind}.xml"), &name, Some(&content));
         let ir = extract_with(&zip, &ExtractPolicy::default()).unwrap();
-        let text = ir.canonical().text;
+        let text = canonical(&ir).text;
         assert!(text.contains("Sichtbares"), "{text}");
         assert!(
             !text.contains("Geloeschtes") && !text.contains("Verstecktes"),
@@ -243,7 +243,7 @@ fn notizen_folgen_der_richtlinie() {
         "word/header1.xml",
         Some(&part("hdr", &body)),
     );
-    let text = extract_with(&zip, &policy).unwrap().canonical().text;
+    let text = canonical(&extract_with(&zip, &policy).unwrap()).text;
     assert!(text.contains("[header] Sichtbares"), "{text}");
     assert!(
         !text.contains("Geloeschtes") && !text.contains("Verstecktes"),

@@ -145,8 +145,7 @@ fn push_addr(out: &mut Vec<String>, addr: &Addr<'_>) {
 
 fn sanitize_header_str(input: &str) -> String {
     let (clean, _) = sanitize_text(input);
-    let single_line = clean.replace(['\n', '\t'], " ");
-    single_line.split_whitespace().collect::<Vec<_>>().join(" ")
+    clean.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn extract_body(msg: &Message<'_>, doc: &mut DocumentIr, locator: &Locator) {
@@ -222,7 +221,7 @@ fn extract_part_text(part: &MessagePart<'_>, doc: &mut DocumentIr, is_html: &mut
 }
 
 /// Liefert die Zeilen bis zum Signaturtrenner und die Zahl der verworfenen Zeilen.
-fn process_body_lines(text: &str) -> (Vec<String>, usize) {
+fn process_body_lines(text: &str) -> (Vec<&str>, usize) {
     let mut lines = Vec::new();
     let mut rest = text.lines();
     for line in rest.by_ref() {
@@ -231,13 +230,15 @@ fn process_body_lines(text: &str) -> (Vec<String>, usize) {
         if trimmed == "-- " || trimmed == "--" {
             break;
         }
-        lines.push(line.to_string());
+        lines.push(line);
     }
     let dropped = rest.filter(|line| !line.trim().is_empty()).count();
     (lines, dropped)
 }
 
-fn build_body_blocks(lines: Vec<String>, doc: &mut DocumentIr, locator: &Locator) {
+fn build_body_blocks(lines: Vec<&str>, doc: &mut DocumentIr, locator: &Locator) {
+    let paragraph = |text| BlockKind::Paragraph { text };
+    let quote = |text| BlockKind::Quote { text };
     let mut current_quote = Vec::new();
     let mut current_para = Vec::new();
 
@@ -245,18 +246,17 @@ fn build_body_blocks(lines: Vec<String>, doc: &mut DocumentIr, locator: &Locator
         let trimmed_start = line.trim_start();
         if trimmed_start.starts_with('>') {
             if !current_para.is_empty() {
-                flush_paragraph(&mut current_para, doc, locator);
+                flush_block(&mut current_para, paragraph, doc, locator);
             }
             // Leading '>' entfernen
-            let quote_line = strip_quote_prefix(trimmed_start);
-            current_quote.push(quote_line);
+            current_quote.push(strip_quote_prefix(trimmed_start));
         } else {
             if !current_quote.is_empty() {
-                flush_quote(&mut current_quote, doc, locator);
+                flush_block(&mut current_quote, quote, doc, locator);
             }
             if line.trim().is_empty() {
                 if !current_para.is_empty() {
-                    flush_paragraph(&mut current_para, doc, locator);
+                    flush_block(&mut current_para, paragraph, doc, locator);
                 }
             } else {
                 current_para.push(line);
@@ -265,49 +265,31 @@ fn build_body_blocks(lines: Vec<String>, doc: &mut DocumentIr, locator: &Locator
     }
 
     if !current_quote.is_empty() {
-        flush_quote(&mut current_quote, doc, locator);
+        flush_block(&mut current_quote, quote, doc, locator);
     }
     if !current_para.is_empty() {
-        flush_paragraph(&mut current_para, doc, locator);
+        flush_block(&mut current_para, paragraph, doc, locator);
     }
 }
 
-fn strip_quote_prefix(line: &str) -> String {
+fn strip_quote_prefix(line: &str) -> &str {
     let s = line.strip_prefix('>').unwrap_or(line);
-    if let Some(rest) = s.strip_prefix(' ') {
-        rest.to_string()
-    } else {
-        s.to_string()
-    }
+    s.strip_prefix(' ').unwrap_or(s)
 }
 
-fn flush_paragraph(para: &mut Vec<String>, doc: &mut DocumentIr, locator: &Locator) {
-    let text = para.join("\n");
-    para.clear();
+/// Schließt die gesammelten Zeilen als einen Block ab.
+fn flush_block(
+    lines: &mut Vec<&str>,
+    kind: fn(String) -> BlockKind,
+    doc: &mut DocumentIr,
+    locator: &Locator,
+) {
+    let text = lines.join("\n");
+    lines.clear();
     let (clean_text, _) = sanitize_text(&text);
     let trimmed = clean_text.trim();
     if !trimmed.is_empty() {
-        doc.push(
-            BlockKind::Paragraph {
-                text: trimmed.to_string(),
-            },
-            locator.clone(),
-        );
-    }
-}
-
-fn flush_quote(quote: &mut Vec<String>, doc: &mut DocumentIr, locator: &Locator) {
-    let text = quote.join("\n");
-    quote.clear();
-    let (clean_text, _) = sanitize_text(&text);
-    let trimmed = clean_text.trim();
-    if !trimmed.is_empty() {
-        doc.push(
-            BlockKind::Quote {
-                text: trimmed.to_string(),
-            },
-            locator.clone(),
-        );
+        doc.push(kind(trimmed.to_string()), locator.clone());
     }
 }
 
@@ -346,18 +328,7 @@ fn extract_attachments(
             Ok(nested_ir) => {
                 doc.append_nested(&filename, mime.as_deref(), nested_ir);
             }
-            Err(IngestError::LimitExceeded {
-                kind,
-                limit,
-                observed,
-            }) => {
-                // Limit-Überschreitung (z.B. NestingDepth) MUSS hart scheitern
-                return Err(IngestError::LimitExceeded {
-                    kind,
-                    limit,
-                    observed,
-                });
-            }
+            Err(e @ IngestError::LimitExceeded { .. }) => return Err(e),
             Err(err) => {
                 // Sonstige Fehler => AttachmentSkipped Warnung, Nachricht bleibt intakt
                 doc.warnings.push(ExtractWarning {

@@ -1,16 +1,29 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
-pub(super) struct ChatRequest {
-    pub(super) model: String,
-    pub(super) messages: Vec<ChatMessage>,
+pub(super) struct ChatRequest<'a> {
+    pub(super) model: &'a str,
+    pub(super) messages: [ChatMessage<'a>; 1],
     pub(super) stream: bool,
 }
 
-#[derive(Serialize, Clone, Debug)]
-pub(super) struct ChatMessage {
-    pub(super) role: String,
-    pub(super) content: String,
+#[derive(Serialize)]
+pub(super) struct ChatMessage<'a> {
+    pub(super) role: &'static str,
+    pub(super) content: &'a str,
+}
+
+impl<'a> ChatRequest<'a> {
+    pub(super) fn user(model: &'a str, content: &'a str, stream: bool) -> Self {
+        Self {
+            model,
+            messages: [ChatMessage {
+                role: "user",
+                content,
+            }],
+            stream,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -54,7 +67,7 @@ pub(super) struct EmbedResponse {
 #[derive(Serialize)]
 pub(super) struct BatchEmbedRequest<'a> {
     pub(super) model: &'a str,
-    pub(super) input: Vec<&'a str>,
+    pub(super) input: &'a [&'a str],
 }
 
 /// Batch-Embedding Response.

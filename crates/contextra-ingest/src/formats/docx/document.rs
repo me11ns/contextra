@@ -322,48 +322,29 @@ fn emit_paragraph(para: &ParaState, styles: &StyleMap, numbering: &NumMap, ir: &
         return;
     }
 
-    // 1. Heading check
     let heading_level = para.outline_lvl.map(|l| l.saturating_add(1)).or_else(|| {
         para.style_id
             .as_deref()
             .and_then(|sid| styles.heading_level(sid))
     });
+    let text = trimmed.to_string();
 
-    if let Some(level) = heading_level {
-        ir.push(
-            BlockKind::Heading {
-                level: level.clamp(1, 6),
-                text: trimmed.to_string(),
-            },
-            Locator::default(),
-        );
-        return;
-    }
-
-    // 2. List check
-    if let Some(nid) = para.num_id.as_deref() {
-        if nid != "0" {
-            let depth = para.ilvl.unwrap_or(0);
-            let ordered = numbering.is_ordered(nid, depth);
-            ir.push(
-                BlockKind::ListItem {
-                    depth,
-                    ordered,
-                    text: trimmed.to_string(),
-                },
-                Locator::default(),
-            );
-            return;
+    let kind = if let Some(level) = heading_level {
+        BlockKind::Heading {
+            level: level.clamp(1, 6),
+            text,
         }
-    }
-
-    // 3. Regular Paragraph
-    ir.push(
-        BlockKind::Paragraph {
-            text: trimmed.to_string(),
-        },
-        Locator::default(),
-    );
+    } else if let Some(nid) = para.num_id.as_deref().filter(|&nid| nid != "0") {
+        let depth = para.ilvl.unwrap_or(0);
+        BlockKind::ListItem {
+            depth,
+            ordered: numbering.is_ordered(nid, depth),
+            text,
+        }
+    } else {
+        BlockKind::Paragraph { text }
+    };
+    ir.push(kind, Locator::default());
 }
 
 /// Baut die Zellmatrix. `gridSpan` und `vMerge` kommen aus der Datei: Matrixgröße und
@@ -436,48 +417,31 @@ fn emit_table(
                     .saturating_mul(as_u64(cell_text.len())),
             )?;
 
-            match cell.v_merge {
+            let text = match cell.v_merge {
                 Some(VMerge::Restart) => {
                     if let Some(v) = active_vmerge.get_mut(c_idx) {
-                        *v = cell_text.clone();
+                        v.clone_from(&cell_text);
                     }
-                    for offset in 0..span {
-                        if let Some(row) = matrix.get_mut(r_idx) {
-                            if let Some(col) = row.get_mut(c_idx + offset) {
-                                *col = cell_text.clone();
-                            }
-                        }
-                    }
+                    cell_text
                 }
-                Some(VMerge::Continue) => {
+                Some(VMerge::Continue) if cell_text.is_empty() => {
                     let inherited = active_vmerge.get(c_idx).cloned().unwrap_or_default();
-                    let text_to_use = if !cell_text.is_empty() {
-                        cell_text
-                    } else {
-                        ctx.budget.charge_text(
-                            as_u64(span.min(max_cols)).saturating_mul(as_u64(inherited.len())),
-                        )?;
-                        inherited
-                    };
-                    for offset in 0..span {
-                        if let Some(row) = matrix.get_mut(r_idx) {
-                            if let Some(col) = row.get_mut(c_idx + offset) {
-                                *col = text_to_use.clone();
-                            }
-                        }
-                    }
+                    ctx.budget.charge_text(
+                        as_u64(span.min(max_cols)).saturating_mul(as_u64(inherited.len())),
+                    )?;
+                    inherited
                 }
+                Some(VMerge::Continue) => cell_text,
                 None => {
                     if let Some(v) = active_vmerge.get_mut(c_idx) {
                         v.clear();
                     }
-                    for offset in 0..span {
-                        if let Some(row) = matrix.get_mut(r_idx) {
-                            if let Some(col) = row.get_mut(c_idx + offset) {
-                                *col = cell_text.clone();
-                            }
-                        }
-                    }
+                    cell_text
+                }
+            };
+            if let Some(row) = matrix.get_mut(r_idx) {
+                for col in row.iter_mut().skip(c_idx).take(span) {
+                    col.clone_from(&text);
                 }
             }
 

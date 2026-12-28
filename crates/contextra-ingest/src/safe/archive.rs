@@ -108,18 +108,8 @@ impl<'a> SafeArchive<'a> {
         // Max initial capacity auf 64 KiB deckeln, Rest wächst dynamisch mit Leseoperationen
         let initial_cap = (usize::try_from(uncompressed_size).unwrap_or(0)).min(64 * 1024);
         let mut content = Vec::with_capacity(initial_cap);
-        let mut chunk = [0u8; 8192];
-        loop {
-            let n = std::io::Read::read(&mut file, &mut chunk)
-                .map_err(|e| read_error(&e, uncompressed_size))?;
-            if n == 0 {
-                break;
-            }
-            content.extend_from_slice(chunk.get(..n).ok_or_else(|| IngestError::Corrupt {
-                format: None,
-                detail: "Puffergrenzenfehler beim Lesen".into(),
-            })?);
-        }
+        std::io::Read::read_to_end(&mut file, &mut content)
+            .map_err(|e| read_error(&e, uncompressed_size))?;
 
         Ok(content)
     }

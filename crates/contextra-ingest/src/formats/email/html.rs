@@ -69,15 +69,9 @@ pub fn strip_html(html: &str) -> String {
                 None => out.push('&'),
             }
             pos = next_pos;
-        } else if let Some(&b) = bytes.get(pos) {
-            // UTF-8 sequence boundary safety
-            let ch_len = utf8_char_len(b);
-            if let Some(slice) = html.get(pos..pos.saturating_add(ch_len)) {
-                out.push_str(slice);
-                pos = pos.saturating_add(ch_len);
-            } else {
-                pos = pos.saturating_add(1);
-            }
+        } else if let Some(ch) = html.get(pos..).and_then(|rest| rest.chars().next()) {
+            out.push(ch);
+            pos = pos.saturating_add(ch.len_utf8());
         } else {
             break;
         }
@@ -86,22 +80,22 @@ pub fn strip_html(html: &str) -> String {
     out
 }
 
+fn starts_with_name(bytes: &[u8], at: usize, name: &[u8]) -> bool {
+    bytes
+        .get(at..at.saturating_add(name.len()))
+        .is_some_and(|found| found.eq_ignore_ascii_case(name))
+}
+
 fn match_tag_start(bytes: &[u8], pos: usize, name: &[u8]) -> bool {
     // Expect `<` at pos, then optional whitespace/slash, then `name`
     let mut idx = pos.saturating_add(1);
     while bytes.get(idx) == Some(&b' ') || bytes.get(idx) == Some(&b'\t') {
         idx = idx.saturating_add(1);
     }
-    for &b in name {
-        if let Some(&c) = bytes.get(idx) {
-            if c.to_ascii_lowercase() != b {
-                return false;
-            }
-        } else {
-            return false;
-        }
-        idx = idx.saturating_add(1);
+    if !starts_with_name(bytes, idx, name) {
+        return false;
     }
+    idx = idx.saturating_add(name.len());
     matches!(
         bytes.get(idx),
         Some(b' ' | b'\t' | b'\n' | b'\r' | b'>' | b'/') | None
@@ -123,12 +117,9 @@ fn match_block_tag(bytes: &[u8], pos: usize) -> bool {
         b"tr",
         b"blockquote",
     ];
-    for &tag in BLOCK_TAGS {
-        if match_tag_start(bytes, pos, tag) {
-            return true;
-        }
-    }
-    false
+    BLOCK_TAGS
+        .iter()
+        .any(|&tag| match_tag_start(bytes, pos, tag))
 }
 
 fn skip_tag(bytes: &[u8], start: usize) -> usize {
@@ -152,20 +143,7 @@ fn skip_until_end_tag(bytes: &[u8], start: usize, tag: &[u8]) -> usize {
                 while bytes.get(idx) == Some(&b' ') || bytes.get(idx) == Some(&b'\t') {
                     idx = idx.saturating_add(1);
                 }
-                let mut matches = true;
-                for &b in tag {
-                    if let Some(&c) = bytes.get(idx) {
-                        if c.to_ascii_lowercase() != b {
-                            matches = false;
-                            break;
-                        }
-                    } else {
-                        matches = false;
-                        break;
-                    }
-                    idx = idx.saturating_add(1);
-                }
-                if matches {
+                if starts_with_name(bytes, idx, tag) {
                     return skip_tag(bytes, pos);
                 }
             }
@@ -266,20 +244,6 @@ fn decode_entity(html: &str, pos: usize) -> (Option<char>, usize) {
     match decoded {
         Some(c) => (Some(c), end.saturating_add(1)),
         None => literal,
-    }
-}
-
-fn utf8_char_len(b: u8) -> usize {
-    if b & 0b1000_0000 == 0 {
-        1
-    } else if b & 0b1110_0000 == 0b1100_0000 {
-        2
-    } else if b & 0b1111_0000 == 0b1110_0000 {
-        3
-    } else if b & 0b1111_1000 == 0b1111_0000 {
-        4
-    } else {
-        1
     }
 }
 

@@ -113,10 +113,7 @@ async fn alle_endpunkte(client: &OllamaClient) -> Vec<(&'static str, OllamaError
         ("availability", c.check_availability().await.unwrap_err()),
         ("list_models", c.list_models().await.unwrap_err()),
         ("ensure", c.ensure_model_available("m").await.unwrap_err()),
-        (
-            "validate",
-            c.validate_model_available("m").await.unwrap_err(),
-        ),
+        ("validate", c.ensure_model_available("m").await.unwrap_err()),
         ("show_model", c.show_model("m").await.unwrap_err()),
         ("embed", c.embed("m", "GEHEIM").await.unwrap_err()),
         ("batch", c.embed_batch("m", &["GEHEIM"]).await.unwrap_err()),

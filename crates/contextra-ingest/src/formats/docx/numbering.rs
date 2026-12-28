@@ -16,7 +16,7 @@
 
 use crate::error::IngestError;
 use crate::extractor::ResourceBudget;
-use crate::safe::xml::SafeXmlReader;
+use crate::safe::xml::{raw_attribute, raw_number, SafeXmlReader};
 use quick_xml::events::Event;
 use std::collections::BTreeMap;
 
@@ -51,55 +51,27 @@ impl NumMap {
                     let local_name = e.local_name();
                     match local_name.as_ref() {
                         b"abstractNum" => {
-                            for attr in e.attributes().flatten() {
-                                if attr.key.local_name().as_ref() == b"abstractNumId" {
-                                    if let Ok(v) = String::from_utf8(attr.value.to_vec()) {
-                                        current_abstract_id = Some(v);
-                                    }
-                                }
-                            }
+                            current_abstract_id =
+                                raw_attribute(e, b"abstractNumId").or(current_abstract_id);
                         }
                         b"lvl" => {
-                            for attr in e.attributes().flatten() {
-                                if attr.key.local_name().as_ref() == b"ilvl" {
-                                    if let Ok(v) = String::from_utf8(attr.value.to_vec()) {
-                                        if let Ok(lvl) = v.parse::<u8>() {
-                                            current_ilvl = Some(lvl);
-                                        }
-                                    }
-                                }
-                            }
+                            current_ilvl = raw_number(e, b"ilvl").or(current_ilvl);
                         }
                         b"numFmt" => {
-                            if let (Some(ref abs_id), Some(ilvl)) =
-                                (&current_abstract_id, current_ilvl)
+                            if let (Some(abs_id), Some(ilvl)) = (&current_abstract_id, current_ilvl)
                             {
-                                for attr in e.attributes().flatten() {
-                                    if attr.key.local_name().as_ref() == b"val" {
-                                        if let Ok(v) = String::from_utf8(attr.value.to_vec()) {
-                                            fmt_map.insert((abs_id.clone(), ilvl), v);
-                                        }
-                                    }
+                                if let Some(format) = raw_attribute(e, b"val") {
+                                    fmt_map.insert((abs_id.clone(), ilvl), format);
                                 }
                             }
                         }
                         b"num" => {
-                            for attr in e.attributes().flatten() {
-                                if attr.key.local_name().as_ref() == b"numId" {
-                                    if let Ok(v) = String::from_utf8(attr.value.to_vec()) {
-                                        current_num_id = Some(v);
-                                    }
-                                }
-                            }
+                            current_num_id = raw_attribute(e, b"numId").or(current_num_id);
                         }
                         b"abstractNumId" => {
                             if let Some(ref num_id) = current_num_id {
-                                for attr in e.attributes().flatten() {
-                                    if attr.key.local_name().as_ref() == b"val" {
-                                        if let Ok(v) = String::from_utf8(attr.value.to_vec()) {
-                                            num_to_abstract.insert(num_id.clone(), v);
-                                        }
-                                    }
+                                if let Some(abs_id) = raw_attribute(e, b"val") {
+                                    num_to_abstract.insert(num_id.clone(), abs_id);
                                 }
                             }
                         }

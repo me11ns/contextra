@@ -62,77 +62,37 @@ impl ResourceBudget {
 
     /// Verbucht entkomprimierte Bytes.
     pub fn charge_decompressed(&self, n: u64) -> Result<(), IngestError> {
-        let prev = self.decompressed_bytes.fetch_add(n, Ordering::Relaxed);
-        let current = prev.saturating_add(n);
-        if current > self.limits.max_decompressed_bytes {
-            Err(IngestError::LimitExceeded {
-                kind: LimitKind::DecompressedBytes,
-                limit: self.limits.max_decompressed_bytes,
-                observed: current,
-            })
-        } else {
-            Ok(())
-        }
+        let limit = self.limits.max_decompressed_bytes;
+        charge(
+            &self.decompressed_bytes,
+            n,
+            limit,
+            LimitKind::DecompressedBytes,
+        )
     }
 
     /// Verbucht XML-Events.
     pub fn charge_xml_events(&self, n: u64) -> Result<(), IngestError> {
-        let prev = self.xml_events.fetch_add(n, Ordering::Relaxed);
-        let current = prev.saturating_add(n);
-        if current > self.limits.max_xml_events {
-            Err(IngestError::LimitExceeded {
-                kind: LimitKind::XmlEvents,
-                limit: self.limits.max_xml_events,
-                observed: current,
-            })
-        } else {
-            Ok(())
-        }
+        let limit = self.limits.max_xml_events;
+        charge(&self.xml_events, n, limit, LimitKind::XmlEvents)
     }
 
     /// Verbucht Text-Bytes.
     pub fn charge_text(&self, n: u64) -> Result<(), IngestError> {
-        let prev = self.text_bytes.fetch_add(n, Ordering::Relaxed);
-        let current = prev.saturating_add(n);
-        if current > self.limits.max_text_bytes {
-            Err(IngestError::LimitExceeded {
-                kind: LimitKind::TextBytes,
-                limit: self.limits.max_text_bytes,
-                observed: current,
-            })
-        } else {
-            Ok(())
-        }
+        let limit = self.limits.max_text_bytes;
+        charge(&self.text_bytes, n, limit, LimitKind::TextBytes)
     }
 
     /// Verbucht Tabellenzellen.
     pub fn charge_cells(&self, n: u64) -> Result<(), IngestError> {
-        let prev = self.cells.fetch_add(n, Ordering::Relaxed);
-        let current = prev.saturating_add(n);
-        if current > self.limits.max_table_cells {
-            Err(IngestError::LimitExceeded {
-                kind: LimitKind::TableCells,
-                limit: self.limits.max_table_cells,
-                observed: current,
-            })
-        } else {
-            Ok(())
-        }
+        let limit = self.limits.max_table_cells;
+        charge(&self.cells, n, limit, LimitKind::TableCells)
     }
 
     /// Verbucht Seiten.
     pub fn charge_pages(&self, n: u64) -> Result<(), IngestError> {
-        let prev = self.pages.fetch_add(n, Ordering::Relaxed);
-        let current = prev.saturating_add(n);
-        if current > u64::from(self.limits.max_pages) {
-            Err(IngestError::LimitExceeded {
-                kind: LimitKind::Pages,
-                limit: u64::from(self.limits.max_pages),
-                observed: current,
-            })
-        } else {
-            Ok(())
-        }
+        let limit = u64::from(self.limits.max_pages);
+        charge(&self.pages, n, limit, LimitKind::Pages)
     }
 
     /// Tritt in eine tiefere Dokument-Verschachtelung ein (RAII NestGuard).
@@ -149,6 +109,18 @@ impl ResourceBudget {
             Ok(NestGuard { budget: self })
         }
     }
+}
+
+fn charge(counter: &AtomicU64, n: u64, limit: u64, kind: LimitKind) -> Result<(), IngestError> {
+    let observed = counter.fetch_add(n, Ordering::Relaxed).saturating_add(n);
+    if observed > limit {
+        return Err(IngestError::LimitExceeded {
+            kind,
+            limit,
+            observed,
+        });
+    }
+    Ok(())
 }
 
 /// RAII-Guard für die Verschachtelungstiefe.

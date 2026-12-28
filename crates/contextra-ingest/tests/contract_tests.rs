@@ -16,6 +16,9 @@
     clippy::panic
 )]
 
+mod canonical_support;
+
+use canonical_support::canonical;
 use contextra_ingest::canonical::sanitize_text;
 use contextra_ingest::error::IngestError;
 use contextra_ingest::extractor::{DocumentExtractor, ExtractContext};
@@ -198,7 +201,7 @@ fn test_contract_2_canonical_golden_and_slicing() {
         Locator::default(),
     );
 
-    let canon = ir.canonical();
+    let canon = canonical(&ir);
     assert_eq!(canon.block_spans.len(), 11);
 
     for (idx, span) in canon.block_spans.iter().enumerate() {
@@ -234,7 +237,7 @@ fn test_contract_4_extraktion_und_abschnitte_deterministisch() {
     let second = extract_with_registry(&reg, FormatId::Txt, b"Line 1\nLine 2\nLine 3")
         .expect("extract should succeed");
 
-    assert_eq!(first.canonical_hash(), second.canonical_hash());
+    assert_eq!(canonical(&first).text, canonical(&second).text);
     assert!(!sections(&first).is_empty());
     assert_eq!(sections(&first), sections(&second));
 }
@@ -291,4 +294,24 @@ fn test_contract_8_stubs_return_unsupported_and_fuzz_support_panics_free() {
 
     // Fuzz support muss für beliebige Bytes panikfrei sein
     contextra_ingest::fuzz_support::run(FormatId::Txt, b"random noise 12345");
+}
+
+#[test]
+fn test_canonical_block_spans_invariant() {
+    let mut ir = DocumentIr::new(FormatId::Markdown);
+    let (title, body) = ("Title".to_string(), "Body paragraph".to_string());
+    ir.push(
+        BlockKind::Heading {
+            level: 1,
+            text: title,
+        },
+        Locator::default(),
+    );
+    ir.push(BlockKind::Paragraph { text: body }, Locator::default());
+
+    let canon = canonical(&ir);
+    assert_eq!(canon.block_spans.len(), 2);
+    assert_eq!(&canon.text[canon.block_spans[0].clone()], "# Title");
+    assert_eq!(&canon.text[canon.block_spans[1].clone()], "Body paragraph");
+    assert_eq!(canon.text, "# Title\n\nBody paragraph");
 }

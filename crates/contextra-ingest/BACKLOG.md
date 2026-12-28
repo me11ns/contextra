@@ -29,6 +29,9 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 | `B-628` | P3 | Messung: Bench-Ziele für RST, RTF, DOCX und PDF in `benches/bm_ingest.rs` aus `wt/prod-ingest` (`469a2a368`) übernommen (E-Mail fehlt weiter; Cargo-Lauf ausstehend). | — | — | Statisch geprüft |
 | `B-629` | P3 | Ausgeblendetes und Nebentexte, die die Richtlinie nicht erfasst: `vanish` aus einer DOCX-Formatvorlage (`formats/docx/styles`), RTF-Gruppen `\\header`/`\\footer` (landen trotz `include_headers_footers = false` im Fließtext). | — | — | Statisch geprüft |
 | `B-630` | P3 | `formats/email/eml::process_body_lines`: Nach dem ersten `--` entfällt alles, auch zitierter Verlauf unter der Signatur (wird als Warnung gemeldet). Ob das so bleiben soll, ist offen. | Entscheidung | — | Statisch geprüft |
+| `B-631` | P2 | Fehler: Inhalt schlägt Endung. Eine `.yaml`-, `.toml`- oder `.csv`-Datei mit `# `-Zeile wird als Markdown erkannt und indiziert statt abgewiesen (`detect/mod.rs`, `is_markdown`). Behebung erst zusammen mit dem nächsten Sprung der `CHUNKER_VERSION`, sonst würden vorhandene Dokumente beim nächsten Einlesen ausgeblendet; dann je Format ein Test „wird abgewiesen und nicht als Text indiziert“. | Nächster Sprung `CHUNKER_VERSION` | — | Statisch geprüft |
+| `B-632` | P3 | Umbauten ohne Verhaltensänderung: `parse_document_xml`, `docx::extract`, `parse_rst`, `inspect_zip_container` sind weiter lang; `join_end_of_line_hyphens` baut je Seite ein `Vec<char>`. | — | — | Statisch geprüft |
+| `B-633` | P3 | OPT-Ingest (Chunker, Parser, `canonical` in `tests/canonical_support`, `blake3` entfernt) ist nicht übersetzt oder getestet: `test`, beide `clippy`-Läufe und die Fuzz-Ziele stehen aus. | Prüf-Token | — | Ungeprüft |
 
 ## Wissen für Änderungen
 
@@ -45,3 +48,5 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 - PDF-Textverlust ist ein Fehler (`Corrupt`), keine Warnung: `page_content` und `complete_text` prüfen vor `extract_text`, was `lopdf` 0.48 still auslässt (`/Contents`, Syntaxfehler, Text ohne Font). Bei einem Versionswechsel gegen `document.rs:page_content` und `parser_aux.rs` gegenlesen.
 - `shares_an_object` weist jede Überlappung von Objektstrom-Einträgen ab (`object_end` zählt nur Klammern, Zeichenketten, Kommentare); erst danach darf `lopdf::ObjectStream` die Objekte zum Vergleich anlegen.
 - Punkt 2 des Auftrags (still verschluckte Fehler in DOCX, Markdown, Archiv; toter Code) ist nicht geprüft.
+- Formate ohne Extraktor laufen schon durch eine gemeinsame Abweisung (`registry::extract`); Meldung und `format` nennen das Format. Zweige je Format gibt es nur in `detect` und `FormatId`, ein Zusammenlegen dort änderte die Meldung.
+- `DocumentIr::canonical` gibt es nur noch als Testhilfe (`tests/canonical_support`); das Produkt schneidet `sections`.

@@ -22,11 +22,6 @@ pub struct ModelInfo {
 
 #[cfg(feature = "client")]
 impl OllamaClient {
-    /// Validates that the model exists in Ollama via GET /api/tags before invoking embeddings/chat.
-    pub async fn validate_model_available(&self, model: &str) -> Result<()> {
-        self.ensure_model_available(model).await
-    }
-
     /// Retrieves model info via POST /api/show
     pub async fn show_model(&self, model: &str) -> Result<ModelInfo> {
         crate::client::validate_model_name(model)?;
@@ -121,7 +116,7 @@ mod tests {
     #[cfg(feature = "client")]
     #[tokio::test]
     #[cfg(feature = "client")]
-    async fn test_validate_model_available() {
+    async fn test_ensure_model_available() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // unwrap
         let addr = listener.local_addr().unwrap(); // unwrap
         let server_url = format!("http://{}", addr);
@@ -148,12 +143,12 @@ mod tests {
 
         let client = OllamaClient::new(server_url);
         assert!(client
-            .validate_model_available("nomic-embed-text")
+            .ensure_model_available("nomic-embed-text")
             .await
             .is_ok());
 
         let err = client
-            .validate_model_available("missing-model")
+            .ensure_model_available("missing-model")
             .await
             .unwrap_err();
         match err {

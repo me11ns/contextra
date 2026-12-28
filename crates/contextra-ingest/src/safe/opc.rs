@@ -97,11 +97,6 @@ impl<'a> OpcPackage<'a> {
 
         Ok(rels)
     }
-
-    /// Resolves target path for a relationship relative to a base part directory.
-    pub fn resolve_target(base_part_path: &str, target: &str) -> String {
-        resolve_opc_target(base_part_path, target)
-    }
 }
 
 /// Löst ein relatives OPC-Target bezüglich eines Basispfads deterministisch auf.

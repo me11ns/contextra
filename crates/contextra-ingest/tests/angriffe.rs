@@ -9,6 +9,9 @@
     clippy::disallowed_methods
 )]
 
+mod canonical_support;
+
+use canonical_support::canonical;
 use contextra_ingest::error::{IngestError, LimitKind};
 use contextra_ingest::format::FormatId;
 use contextra_ingest::ir::{DocumentIr, WarningCode};
@@ -42,7 +45,7 @@ fn extract(format: FormatId, bytes: &[u8]) -> Result<DocumentIr, IngestError> {
 }
 
 fn text_of(ir: &DocumentIr) -> String {
-    ir.canonical().text
+    canonical(&ir).text
 }
 
 fn has_warning(ir: &DocumentIr, code: WarningCode) -> bool {

@@ -17,6 +17,9 @@
     clippy::panic
 )]
 
+mod canonical_support;
+
+use canonical_support::canonical;
 use contextra_ingest::error::{IngestError, LimitKind};
 use contextra_ingest::extractor::ExtractContext;
 use contextra_ingest::format::FormatId;
@@ -145,7 +148,7 @@ Content-Type: text/html; charset=utf-8\n\
 
     let doc = reg.extract(FormatId::Eml, raw_eml, &ctx).unwrap();
 
-    let canon = doc.canonical();
+    let canon = canonical(&doc);
     assert!(canon.text.contains("Safe paragraph text"));
     assert!(!canon.text.contains("prompt injection"));
     assert!(!canon.text.contains("alert"));
@@ -201,7 +204,7 @@ CEO Example Corp\n";
     assert!(quote_found);
 
     // Signatur muss komplett verworfen worden sein
-    let canon = doc.canonical();
+    let canon = canonical(&doc);
     assert!(!canon.text.contains("Alice Smith"));
     assert!(!canon.text.contains("CEO Example Corp"));
 }
@@ -291,7 +294,7 @@ BINARY_GARBAGE_DATA_12345\n\
     let doc = reg.extract(FormatId::Eml, raw_eml, &ctx).unwrap();
 
     // Die E-Mail-Nachricht muss intakt bleiben
-    let canon = doc.canonical();
+    let canon = canonical(&doc);
     assert!(canon.text.contains("Body content"));
 
     // Warnung AttachmentSkipped muss vorhanden sein
@@ -332,7 +335,7 @@ Body of third mail\n";
     assert_eq!(doc.format, FormatId::Mbox);
     assert_eq!(doc.meta.title.as_deref(), Some("First Mail"));
 
-    let canon = doc.canonical();
+    let canon = canonical(&doc);
     assert!(canon.text.contains("Body of first mail"));
     assert!(canon.text.contains("Body of third mail"));
 }
@@ -357,7 +360,7 @@ Line 3\n";
 
     let doc = reg.extract(FormatId::Mbox, raw_mbox, &ctx).unwrap();
 
-    let canon = doc.canonical();
+    let canon = canonical(&doc);
     assert!(canon.text.contains("From line that was escaped in mbox"));
     assert!(!canon.text.contains(">From line"));
 }

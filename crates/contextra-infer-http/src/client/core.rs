@@ -7,8 +7,8 @@ use super::validation::{
     validate_text_length,
 };
 use super::wire::{
-    parse_json, BatchEmbedRequest, BatchEmbedResponse, ChatMessage, ChatRequest, ChatStreamChunk,
-    EmbedRequest, EmbedResponse, GenerateRequest, GenerateResponse, OpenAiEmbedResponse,
+    parse_json, BatchEmbedRequest, BatchEmbedResponse, ChatRequest, ChatStreamChunk, EmbedRequest,
+    EmbedResponse, GenerateRequest, GenerateResponse, OpenAiEmbedResponse,
 };
 use crate::error::{OllamaError, Result};
 use contextra_ports::{Clock, Rng, SeededRng, SystemClock};
@@ -216,26 +216,18 @@ impl OllamaClient {
         // Vorab für alle Texte: Bei einer Ablehnung soll auch kein Teil gesendet werden.
         self.transport.check_payload(texts)?;
 
-        if texts.len() > MAX_BATCH_SIZE {
-            let mut all_embeddings = Vec::with_capacity(texts.len());
-            for chunk in texts.chunks(MAX_BATCH_SIZE) {
-                let sub_results = Box::pin(self.embed_batch(model, chunk)).await?;
-                all_embeddings.extend(sub_results);
-            }
-            return Ok(all_embeddings);
+        let mut all_embeddings = Vec::with_capacity(texts.len());
+        for chunk in texts.chunks(MAX_BATCH_SIZE) {
+            all_embeddings.extend(self.embed_chunk(model, chunk).await?);
         }
+        Ok(all_embeddings)
+    }
 
+    /// Ein Stapel bis `MAX_BATCH_SIZE`; ohne nutzbares `/api/embed` einzeln nacheinander.
+    async fn embed_chunk(&self, model: &str, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
         match self.try_embed_batch(model, texts).await {
-            Ok(embeddings) => {
-                if embeddings.len() == texts.len() {
-                    return Ok(embeddings);
-                }
-                tracing::warn!(
-                    expected = texts.len(),
-                    got = embeddings.len(),
-                    "Ollama batch embed returned wrong count, falling back to sequential"
-                );
-            }
+            // `try_embed_batch` hat die Anzahl bereits geprüft.
+            Ok(embeddings) => return Ok(embeddings),
             Err(e @ OllamaError::EgressViolation(_)) => return Err(e),
             Err(e) => {
                 tracing::warn!(
@@ -264,21 +256,21 @@ impl OllamaClient {
         let url = self.api_url("api/embed");
         let request = BatchEmbedRequest {
             model,
-            input: texts.to_vec(),
+            input: texts,
         };
 
         let response = self
-            .transport
-            .post(&url, "Batch embed request", &request, texts)
+            .post_ok(
+                &url,
+                &request,
+                texts,
+                "Batch embed request",
+                "Batch embed",
+                model,
+            )
             .await?;
-
-        if !response.status().is_success() {
-            return Err(status_error(response, "Batch embed", model).await);
-        }
-
-        let bytes = response.bytes().await?;
-        let parsed: BatchEmbedResponse = parse_json(&bytes)
-            .map_err(|e| OllamaError::Internal(format!("Batch embed response parse error: {e}")))?;
+        let parsed: BatchEmbedResponse =
+            read_json(response, "Batch embed response parse error").await?;
 
         if parsed.embeddings.len() != texts.len() {
             return Err(OllamaError::Internal(format!(
@@ -374,21 +366,17 @@ impl OllamaClient {
             ));
         }
 
-        let request = serde_json::json!({
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}],
-            "stream": true
-        });
-
         let url = self.api_url("api/chat");
         let response = self
-            .transport
-            .post(&url, "Ollama generate_text_stream", &request, &[prompt])
+            .post_ok(
+                &url,
+                &ChatRequest::user(model, prompt, true),
+                &[prompt],
+                "Ollama generate_text_stream",
+                "Ollama generate_text_stream",
+                model,
+            )
             .await?;
-
-        if !response.status().is_success() {
-            return Err(status_error(response, "Ollama generate_text_stream", model).await);
-        }
 
         self.read_chat_stream(response, on_token).await
     }
@@ -403,25 +391,18 @@ impl OllamaClient {
             ));
         }
 
-        let request = serde_json::json!({
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}],
-            "stream": false
-        });
-
         let url = self.api_url("api/chat");
         let response = self
-            .transport
-            .post(&url, "Ollama generate_text", &request, &[prompt])
+            .post_ok(
+                &url,
+                &ChatRequest::user(model, prompt, false),
+                &[prompt],
+                "Ollama generate_text",
+                "Ollama generate_text",
+                model,
+            )
             .await?;
-
-        if !response.status().is_success() {
-            return Err(status_error(response, "Ollama generate_text", model).await);
-        }
-
-        let bytes = response.bytes().await?;
-        let body: serde_json::Value = parse_json(&bytes)
-            .map_err(|e| OllamaError::Internal(format!("JSON parse error: {e}")))?;
+        let body: serde_json::Value = read_json(response, "JSON parse error").await?;
 
         let text = body
             .get("message")
@@ -456,17 +437,17 @@ impl OllamaClient {
         };
 
         let response = self
-            .transport
-            .post(&url, "Ollama generate connection", &request, &[prompt])
+            .post_ok(
+                &url,
+                &request,
+                &[prompt],
+                "Ollama generate connection",
+                "Ollama generate request",
+                model,
+            )
             .await?;
-
-        if !response.status().is_success() {
-            return Err(status_error(response, "Ollama generate request", model).await);
-        }
-
-        let bytes = response.bytes().await?;
-        let parsed: GenerateResponse = parse_json(&bytes)
-            .map_err(|e| OllamaError::Internal(format!("Invalid Ollama generate response: {e}")))?;
+        let parsed: GenerateResponse =
+            read_json(response, "Invalid Ollama generate response").await?;
 
         self.transport.record_success();
         Ok(parsed.response)
@@ -508,18 +489,17 @@ impl OllamaClient {
         };
 
         let response = self
-            .transport
-            .post(&url, "Ollama connection", &request, &[text])
+            .post_ok(
+                &url,
+                &request,
+                &[text],
+                "Ollama connection",
+                "Ollama embedding request",
+                model,
+            )
             .await?;
-
-        if !response.status().is_success() {
-            return Err(status_error(response, "Ollama embedding request", model).await);
-        }
-
-        let bytes = response.bytes().await?;
-        let parsed: EmbedResponse = parse_json(&bytes).map_err(|e| {
-            OllamaError::Internal(format!("Invalid Ollama embedding response: {e}"))
-        })?;
+        let parsed: EmbedResponse =
+            read_json(response, "Invalid Ollama embedding response").await?;
 
         validate_embeddings(std::slice::from_ref(&parsed.embedding))?;
 
@@ -538,23 +518,22 @@ impl OllamaClient {
     async fn openai_embed(&self, model: &str, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
         let request = BatchEmbedRequest {
             model,
-            input: texts.to_vec(),
+            input: texts,
         };
         let url = self.openai_url("embeddings");
         let response = self
-            .transport
-            .post(&url, "Embedding request", &request, texts)
+            .post_ok(
+                &url,
+                &request,
+                texts,
+                "Embedding request",
+                "Embedding",
+                model,
+            )
             .await?;
+        let mut parsed: OpenAiEmbedResponse =
+            read_json(response, "Embedding response parse error").await?;
 
-        if !response.status().is_success() {
-            return Err(status_error(response, "Embedding", model).await);
-        }
-
-        let bytes = response.bytes().await?;
-        let mut parsed: OpenAiEmbedResponse = parse_json(&bytes)
-            .map_err(|e| OllamaError::Internal(format!("Embedding response parse error: {e}")))?;
-
-        // Reihenfolge über `index` herstellen und lückenlos prüfen.
         parsed.data.sort_by_key(|d| d.index);
         if parsed.data.len() != texts.len()
             || parsed.data.iter().enumerate().any(|(i, d)| d.index != i)
@@ -595,29 +574,17 @@ impl OllamaClient {
 
         let full_prompt = build_rag_prompt(system_instruction, context, user_query);
 
-        let request = ChatRequest {
-            model: model.to_string(),
-            messages: vec![ChatMessage {
-                role: "user".into(),
-                content: full_prompt,
-            }],
-            stream: true,
-        };
-
         let url = self.api_url("api/chat");
         let response = self
-            .transport
-            .post(
+            .post_ok(
                 &url,
-                "Ollama chat_with_rag_streaming",
-                &request,
+                &ChatRequest::user(model, &full_prompt, true),
                 &[user_query, context],
+                "Ollama chat_with_rag_streaming",
+                "Ollama chat request",
+                model,
             )
             .await?;
-
-        if !response.status().is_success() {
-            return Err(status_error(response, "Ollama chat request", model).await);
-        }
 
         self.read_chat_stream(response, |token| {
             on_token(token);
@@ -628,6 +595,24 @@ impl OllamaClient {
 
     /// Liest den NDJSON-Strom von `/api/chat`. Erfolg nur nach `done: true` oder wenn
     /// `on_token` mit `false` abbricht; ein früher beendeter Strom ist ein Fehler.
+    /// POST über den Transport; jede Nicht-2xx-Antwort wird zum passenden Fehler.
+    /// `context` benennt Verbindungsfehler, `operation` Statusfehler.
+    async fn post_ok<B: serde::Serialize + ?Sized>(
+        &self,
+        url: &str,
+        body: &B,
+        texts: &[&str],
+        context: &str,
+        operation: &str,
+        model: &str,
+    ) -> Result<BoundedResponse> {
+        let response = self.transport.post(url, context, body, texts).await?;
+        if response.status().is_success() {
+            return Ok(response);
+        }
+        Err(status_error(response, operation, model).await)
+    }
+
     async fn read_chat_stream<F, Fut>(
         &self,
         mut response: BoundedResponse,
@@ -714,4 +699,12 @@ async fn status_error(response: BoundedResponse, operation: &str, model: &str) -
     } else {
         OllamaError::Internal(message)
     }
+}
+
+async fn read_json<T: serde::de::DeserializeOwned>(
+    response: BoundedResponse,
+    what: &str,
+) -> Result<T> {
+    let bytes = response.bytes().await?;
+    parse_json(&bytes).map_err(|e| OllamaError::Internal(format!("{what}: {e}")))
 }

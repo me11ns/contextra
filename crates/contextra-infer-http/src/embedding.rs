@@ -28,33 +28,16 @@ pub struct OllamaEmbedder {
 
 impl OllamaEmbedder {
     pub fn new(base_url: impl Into<String>, model: impl Into<String>) -> Self {
-        let base_url_str = base_url.into();
-        let model_str = model.into();
-        let config = OllamaConfig {
-            base_url: base_url_str,
-            model: model_str.clone(),
+        Self::with_config(OllamaConfig {
+            base_url: base_url.into(),
+            model: model.into(),
             ..Default::default()
-        };
-        let expected_dimension = known_dimension(&model_str);
-        Self {
-            client: OllamaClient::with_config(config),
-            model: model_str,
-            concurrency: 8,
-            expected_dimension,
-            observed_dimension: Arc::new(Mutex::new(None)),
-        }
+        })
     }
 
     pub fn with_config(config: OllamaConfig) -> Self {
         let model = config.model.clone();
-        let expected_dimension = known_dimension(&model);
-        Self {
-            client: OllamaClient::with_config(config),
-            model,
-            concurrency: 8,
-            expected_dimension,
-            observed_dimension: Arc::new(Mutex::new(None)),
-        }
+        Self::from_client(OllamaClient::with_config(config), model)
     }
 
     /// Übernimmt einen fertig konfigurierten Client (Audit-Sink, Policy; Provider-Fabrik).
@@ -124,6 +107,28 @@ impl OllamaEmbedder {
             }
         }
     }
+
+    async fn embed_checked(&self, text: &str) -> Result<Vec<f32>> {
+        let vec = self.client.embed(&self.model, text).await?;
+        self.check_and_lock_dimension(vec.len())?;
+        Ok(vec)
+    }
+
+    async fn embed_batch_checked(&self, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let output = self.client.embed_batch(&self.model, texts).await?;
+        for vec in &output {
+            self.check_and_lock_dimension(vec.len())?;
+        }
+        Ok(output)
+    }
+
+    fn dimension(&self) -> usize {
+        self.expected_dimension
+            .unwrap_or_else(|| (*self.observed_dimension.lock()).unwrap_or_default())
+    }
 }
 
 impl Embedder for OllamaEmbedder {
@@ -132,36 +137,18 @@ impl Embedder for OllamaEmbedder {
     }
 
     fn embed<'a>(&'a self, text: &'a str) -> LocalBoxFuture<'a, Result<Vec<f32>>> {
-        Box::pin(async move {
-            let vec = self.client.embed(&self.model, text).await?;
-            self.check_and_lock_dimension(vec.len())?;
-            Ok(vec)
-        })
+        Box::pin(self.embed_checked(text))
     }
 
     fn embedding_dim(&self) -> usize {
-        if let Some(exp) = self.expected_dimension {
-            exp
-        } else {
-            (*self.observed_dimension.lock()).unwrap_or_default()
-        }
+        self.dimension()
     }
 
     fn embed_batch<'a>(
         &'a self,
         texts: &'a [&'a str],
     ) -> LocalBoxFuture<'a, Result<Vec<Vec<f32>>>> {
-        Box::pin(async move {
-            if texts.is_empty() {
-                return Ok(Vec::new());
-            }
-
-            let output = self.client.embed_batch(&self.model, texts).await?;
-            for vec in &output {
-                self.check_and_lock_dimension(vec.len())?;
-            }
-            Ok(output)
-        })
+        Box::pin(self.embed_batch_checked(texts))
     }
 }
 
@@ -176,23 +163,14 @@ impl EmbeddingProvider for OllamaEmbedder {
         text: &'a str,
     ) -> PortsBoxFuture<'a, std::result::Result<Vec<f32>, PortsEmbeddingError>> {
         Box::pin(async move {
-            let vec = self
-                .client
-                .embed(&self.model, text)
+            self.embed_checked(text)
                 .await
-                .map_err(PortsEmbeddingError::from)?;
-
-            self.check_and_lock_dimension(vec.len())?;
-            Ok(vec)
+                .map_err(PortsEmbeddingError::from)
         })
     }
 
     fn embedding_dim(&self) -> usize {
-        if let Some(exp) = self.expected_dimension {
-            exp
-        } else {
-            (*self.observed_dimension.lock()).unwrap_or_default()
-        }
+        self.dimension()
     }
 
     fn embed_batch<'a>(
@@ -200,21 +178,9 @@ impl EmbeddingProvider for OllamaEmbedder {
         texts: &'a [&'a str],
     ) -> PortsBoxFuture<'a, std::result::Result<Vec<Vec<f32>>, PortsEmbeddingError>> {
         Box::pin(async move {
-            if texts.is_empty() {
-                return Ok(Vec::new());
-            }
-
-            let output = self
-                .client
-                .embed_batch(&self.model, texts)
+            self.embed_batch_checked(texts)
                 .await
-                .map_err(PortsEmbeddingError::from)?;
-
-            for vec in &output {
-                self.check_and_lock_dimension(vec.len())?;
-            }
-
-            Ok(output)
+                .map_err(PortsEmbeddingError::from)
         })
     }
 }

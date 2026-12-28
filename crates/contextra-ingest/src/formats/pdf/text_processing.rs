@@ -113,33 +113,22 @@ fn continues_compound(rest: Option<&[char]>) -> bool {
 /// Harte Zeilenumbrüche innerhalb eines Absatzes werden zu Leerzeichen.
 pub fn reconstruct_paragraphs(text: &str) -> Vec<String> {
     let mut paragraphs = Vec::new();
-    let lines: Vec<&str> = text.lines().collect();
-
     let mut current_paragraph = String::new();
 
-    for line in lines {
+    for line in text.lines() {
         let trimmed = line.trim();
+        let is_indented = line.starts_with("  ") || line.starts_with('\t');
+        if (trimmed.is_empty() || is_indented) && !current_paragraph.is_empty() {
+            paragraphs.push(std::mem::take(&mut current_paragraph));
+        }
         if trimmed.is_empty() {
-            if !current_paragraph.is_empty() {
-                paragraphs.push(current_paragraph.clone());
-                current_paragraph.clear();
-            }
             continue;
         }
 
-        let is_indented = line.starts_with("  ") || line.starts_with('\t');
-
-        if is_indented && !current_paragraph.is_empty() {
-            paragraphs.push(current_paragraph.clone());
-            current_paragraph.clear();
-        }
-
-        if current_paragraph.is_empty() {
-            current_paragraph.push_str(trimmed);
-        } else {
+        if !current_paragraph.is_empty() {
             current_paragraph.push(' ');
-            current_paragraph.push_str(trimmed);
         }
+        current_paragraph.push_str(trimmed);
     }
 
     if !current_paragraph.is_empty() {
@@ -206,7 +195,7 @@ pub struct HeaderFooterAnalysis {
 
 /// Analysiert Seitenzeilen auf wiederkehrende Kopf-/Fußzeilen.
 /// Regel: Gleiche Zeile mit Ziffern-Normalisierung auf >= 3 Seiten und >= 50% aller Seiten.
-pub fn analyze_headers_footers(page_lines: &[Vec<String>]) -> HeaderFooterAnalysis {
+pub fn analyze_headers_footers<L: AsRef<[String]>>(page_lines: &[L]) -> HeaderFooterAnalysis {
     let total_pages = page_lines.len();
     if total_pages < 3 {
         return HeaderFooterAnalysis::default();
@@ -218,6 +207,7 @@ pub fn analyze_headers_footers(page_lines: &[Vec<String>]) -> HeaderFooterAnalys
     let mut bottom: BTreeMap<String, Vec<(usize, &str)>> = BTreeMap::new();
 
     for (page, lines) in page_lines.iter().enumerate() {
+        let lines = lines.as_ref();
         for (line, counts) in [(lines.first(), &mut top), (lines.last(), &mut bottom)] {
             let Some(line) = line.map(|l| l.trim()) else {
                 continue;

@@ -17,6 +17,9 @@
     clippy::same_item_push
 )]
 
+mod canonical_support;
+
+use canonical_support::canonical;
 use contextra_ingest::extractor::{DocumentExtractor, ExtractContext, ResourceBudget};
 use contextra_ingest::format::FormatId;
 use contextra_ingest::formats::text::TextExtractor;
@@ -82,7 +85,7 @@ fn test_golden_markdown() {
         Some("Titel mit Umlauten äöü und ß 🦀")
     );
     assert_eq!(ir.blocks.len(), 1);
-    assert_eq!(ir.canonical().text, text);
+    assert_eq!(canonical(&ir).text, text);
 }
 
 // ANCHOR[contextra-ingest:TST-0428]
@@ -124,7 +127,7 @@ fn test_golden_tex() {
     let ir = extract_doc(FormatId::Tex, text.as_bytes(), ExtractPolicy::default());
 
     assert_eq!(ir.meta.title.as_deref(), Some("TeX Kapitel äöü"));
-    assert!(ir.canonical().text.contains("a^2 + b^2 = c^2"));
+    assert!(canonical(&ir).text.contains("a^2 + b^2 = c^2"));
 }
 
 // ANCHOR[contextra-ingest:TST-0431]
@@ -149,7 +152,7 @@ fn test_encoding_utf16le_with_bom() {
     }
 
     let ir = extract_doc(FormatId::Txt, &bytes, ExtractPolicy::default());
-    assert!(ir.canonical().text.contains("Hallo UTF-16LE äöü"));
+    assert!(canonical(&ir).text.contains("Hallo UTF-16LE äöü"));
 }
 
 // ANCHOR[contextra-ingest:TST-0433]
@@ -160,7 +163,7 @@ fn test_encoding_windows1252_fallback() {
     let bytes = [0xE4, 0xF6, 0xFC, 0xDF];
 
     let ir = extract_doc(FormatId::Txt, &bytes, ExtractPolicy::default());
-    assert!(ir.canonical().text.contains("äöüß"));
+    assert!(canonical(&ir).text.contains("äöüß"));
     assert!(ir
         .warnings
         .iter()
@@ -175,7 +178,7 @@ fn test_encoding_unicode_tags_removed_and_reported() {
     let text = "Text mit \u{E0001} Tag-Zeichen.";
 
     let ir = extract_doc(FormatId::Txt, text.as_bytes(), ExtractPolicy::default());
-    let clean_text = ir.canonical().text;
+    let clean_text = canonical(&ir).text;
     assert!(!clean_text.contains('\u{E0001}'));
     assert!(ir
         .warnings
@@ -248,7 +251,7 @@ fn test_rtf_hidden_text_policy() {
     let ctx1 = make_ctx(&limits, &policy_no_hidden, &budget1, &registry1);
 
     let ir1 = contextra_ingest::formats::text::rtf::parse_rtf(rtf_bytes, &ctx1).unwrap();
-    let text1 = ir1.canonical().text;
+    let text1 = canonical(&ir1).text;
     assert!(!text1.contains("secret"));
 
     // 2. policy include_hidden = true
@@ -259,6 +262,6 @@ fn test_rtf_hidden_text_policy() {
     let ctx2 = make_ctx(&limits, &policy_hidden, &budget2, &registry2);
 
     let ir2 = contextra_ingest::formats::text::rtf::parse_rtf(rtf_bytes, &ctx2).unwrap();
-    let text2 = ir2.canonical().text;
+    let text2 = canonical(&ir2).text;
     assert!(text2.contains("secret"));
 }

@@ -23,6 +23,8 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 | `B-662` | P3 | `validate_model_name` lehnt `/` ab (`hf.co/…`, `BAAI/bge-m3`) und meldet das als `EgressViolation`, obwohl der Name nur im JSON-Körper steht. Lockerung ändert Verhalten einer öffentlichen Funktion. | — | `D-200` | Verifiziert |
 | `B-663` | P3 | Messlücke: Das Lesen und Prüfen großer Embedding-Antworten (`wire::parse_json`, `validate_embeddings`) hat kein Bench-Ziel; `benches/ollama_bench.rs` misst nur den Prompt-Bau. | — | `D-200` | Verifiziert |
 | `B-664` | P3 | `synthesize_segment` setzt Erinnerungstexte ohne Trennung von den Anweisungen in den Prompt (Prompt-Injection; `client/trait_impls.rs`). | — | `D-200` | Statisch geprüft |
+| `B-665` | P2 | `embed_batch` fällt nach jedem Fehler außer `EgressViolation` auf Einzelaufrufe zurück, auch bei Zeitüberschreitung: ein hängender Server bekommt je Stapel bis zu 512 Einzelaufrufe mit Wiederholungen. Gedacht ist der Rückfall für fehlendes `/api/embed`. | — | `D-200` | Statisch geprüft |
+| `B-667` | P3 | OPT-Ingest (gemeinsame `post_ok`/`read_json`, geliehene Anfragekörper, Alias `validate_model_available` entfernt) ist nicht übersetzt oder getestet. | Prüf-Token | — | Ungeprüft |
 
 ## Wissen für Änderungen
 
@@ -34,3 +36,4 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 - **Fristen und Versuche** (5 s Verbinden, 30 s Anfrage, höchstens 3) prüfen `client/egress_tests.rs` und `client/tests.rs` (`8de025ff1`).
 - Nutzt `contextra_ports::{Clock, Rng, SeededRng, SystemClock}`; Standard-Jitter-Seed ist fest (`DEFAULT_JITTER_SEED`).
 - Der Leerungs-Task von `try_observe` darf diesen Client **niemals** aufrufen (`D-187`).
+- Die Textgenerierung (`generate*`, `chat_with_rag_streaming`, `client/trait_impls.rs`) hat noch keinen Produktnutzer und bleibt: `SPEC` plant sie für 1.2.

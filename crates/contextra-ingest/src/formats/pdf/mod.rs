@@ -33,6 +33,7 @@ use crate::format::FormatId;
 use crate::ir::{
     BlockKind, Boundary, DocMeta, DocumentIr, ExtractWarning, Locator, NoteKind, WarningCode,
 };
+use crate::limits::ExtractPolicy;
 use text_processing::{
     analyze_headers_footers, clean_page_text, join_end_of_line_hyphens, normalize_line_digits,
     reconstruct_paragraphs,
@@ -117,58 +118,17 @@ impl DocumentExtractor for PdfExtractor {
 
         // 6. Text pro Seite extrahieren und vorverarbeiten
         let mut raw_page_lines: BTreeMap<u32, Vec<String>> = BTreeMap::new();
-        let mut page_text_extracted = false;
         let page_cap = capped(ctx.limits.max_decompressed_bytes, MAX_PAGE_CONTENT_BYTES);
         let mut font_audit = FontAudit::default();
-
         for (&page_num, &page_id) in &pages {
-            let raw_text = catch_unwind(AssertUnwindSafe(|| {
-                // Erst den Seiteninhalt begrenzt entpacken und verbuchen: `extract_text`
-                // baut daraus Operationen, die ein Vielfaches an Speicher brauchen.
-                let content = page_content(&doc, page_id, page_cap)?;
-                ctx.budget
-                    .charge_decompressed(u64::try_from(content.len()).unwrap_or(u64::MAX))
-                    .map_err(PageError::Budget)?;
-                complete_text(&doc, page_id, &content, page_cap, &mut font_audit)?;
-                doc.extract_text_with_limit(&[page_num], page_cap)
-                    .map_err(PageError::Pdf)
-            }));
-            // Eine nicht oder nur teilweise lesbare Seite ist ein Fehler: Eine Warnung
-            // ließe den Aufrufer ein unvollständiges Dokument als aufgenommen führen.
-            let lost = |cause: String| IngestError::Corrupt {
-                format: Some(format),
-                detail: format!("Seite {page_num}: {cause}"),
-            };
-            let raw_text = match raw_text {
-                Ok(Ok(raw_text)) => raw_text,
-                Ok(Err(PageError::Budget(e))) => return Err(e),
-                Ok(Err(PageError::Pdf(lopdf::Error::Decompress(
-                    lopdf::DecompressError::MemoryLimitExceeded { limit },
-                )))) => return Err(limit_exceeded(limit)),
-                Ok(Err(PageError::Pdf(e))) => return Err(lost(e.to_string())),
-                Ok(Err(PageError::Lost(cause))) => return Err(lost(cause.into())),
-                Err(_) => return Err(lost("lopdf Panik abgefangen".into())),
-            };
-            ctx.budget
-                .charge_text(u64::try_from(raw_text.len()).unwrap_or(u64::MAX))?;
-            let cleaned = clean_page_text(&raw_text);
-            let hyphen_joined = join_end_of_line_hyphens(&cleaned);
-
-            let lines: Vec<String> = hyphen_joined
-                .lines()
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty())
-                .collect();
-
-            if !lines.is_empty() {
-                page_text_extracted = true;
-            }
-
+            let lines =
+                extract_page_lines(&doc, (page_num, page_id), page_cap, &mut font_audit, ctx)?;
             raw_page_lines.insert(page_num, lines);
         }
+        let page_text_extracted = raw_page_lines.values().any(|lines| !lines.is_empty());
 
         // 7. Wiederkehrende Kopf-/Fußzeilen analysieren
-        let all_page_lines: Vec<Vec<String>> = raw_page_lines.values().cloned().collect();
+        let all_page_lines: Vec<&Vec<String>> = raw_page_lines.values().collect();
         let hf_analysis = analyze_headers_footers(&all_page_lines);
 
         let header_norms: BTreeSet<String> = hf_analysis.detected_headers.into_iter().collect();
@@ -185,10 +145,6 @@ impl DocumentExtractor for PdfExtractor {
                 BTreeMap::new()
             }
         };
-
-        // Header / Footer bereits einmalig ausgegeben Tracken
-        let mut emitted_headers = BTreeSet::new();
-        let mut emitted_footers = BTreeSet::new();
 
         let has_removed = !header_norms.is_empty() || !footer_norms.is_empty();
         if has_removed && !ctx.policy.include_headers_footers {
@@ -217,98 +173,15 @@ impl DocumentExtractor for PdfExtractor {
         }
 
         // 9. Blöcke pro Seite aufbauen
+        let mut running = RunningLines {
+            header_norms,
+            footer_norms,
+            emitted_headers: BTreeSet::new(),
+            emitted_footers: BTreeSet::new(),
+        };
         for (&page_num, lines) in &raw_page_lines {
-            // Seiten-Grenzmarkierung einfügen
-            ir.push(
-                BlockKind::Boundary(Boundary::Page { number: page_num }),
-                Locator {
-                    page: Some(page_num),
-                    ..Default::default()
-                },
-            );
-
-            // Lesezeichen/Heading-Blöcke am Anfang der Seite platzieren
-            if let Some(headings) = headings_by_page.get(&page_num) {
-                for (level, title) in headings {
-                    ir.push(
-                        BlockKind::Heading {
-                            level: *level,
-                            text: title.clone(),
-                        },
-                        Locator {
-                            page: Some(page_num),
-                            ..Default::default()
-                        },
-                    );
-                }
-            }
-
-            let mut page_filtered_lines = Vec::new();
-
-            for (idx, line) in lines.iter().enumerate() {
-                let norm = normalize_line_digits(line);
-                let is_top = idx == 0;
-                let is_bottom = idx + 1 == lines.len();
-
-                let is_header = is_top && header_norms.contains(&norm);
-                let is_footer = is_bottom && footer_norms.contains(&norm);
-
-                if is_header {
-                    if ctx.policy.include_headers_footers && !emitted_headers.contains(line) {
-                        emitted_headers.insert(line.clone());
-                        ir.push(
-                            BlockKind::Note {
-                                kind: NoteKind::Header,
-                                text: line.clone(),
-                            },
-                            Locator {
-                                page: Some(page_num),
-                                ..Default::default()
-                            },
-                        );
-                    }
-                    continue;
-                }
-
-                if is_footer {
-                    if ctx.policy.include_headers_footers && !emitted_footers.contains(line) {
-                        emitted_footers.insert(line.clone());
-                        ir.push(
-                            BlockKind::Note {
-                                kind: NoteKind::Footer,
-                                text: line.clone(),
-                            },
-                            Locator {
-                                page: Some(page_num),
-                                ..Default::default()
-                            },
-                        );
-                    }
-                    continue;
-                }
-
-                page_filtered_lines.push(line.as_str());
-            }
-
-            if page_filtered_lines.is_empty() {
-                ir.warnings.push(ExtractWarning {
-                    code: WarningCode::FeatureLimited,
-                    detail: format!("Seite {page_num} enthält keinen extrahierbaren Text"),
-                });
-            } else {
-                let page_joined = page_filtered_lines.join("\n");
-                let paragraphs = reconstruct_paragraphs(&page_joined);
-
-                for para in paragraphs {
-                    ir.push(
-                        BlockKind::Paragraph { text: para },
-                        Locator {
-                            page: Some(page_num),
-                            ..Default::default()
-                        },
-                    );
-                }
-            }
+            let headings = headings_by_page.get(&page_num);
+            running.push_page(&mut ir, page_num, lines, headings, ctx.policy);
         }
 
         // 10. Kein extrahierbarer Text im gesamten Dokument
@@ -321,6 +194,118 @@ impl DocumentExtractor for PdfExtractor {
         }
 
         Ok(ir)
+    }
+}
+
+/// Zeilen einer Seite, getrimmt und ohne Leerzeilen. Eine nicht oder nur teilweise lesbare
+/// Seite ist ein Fehler: Eine Warnung ließe den Aufrufer ein unvollständiges Dokument als
+/// aufgenommen führen.
+fn extract_page_lines(
+    doc: &lopdf::Document,
+    (page_num, page_id): (u32, lopdf::ObjectId),
+    cap: usize,
+    audit: &mut FontAudit,
+    ctx: &ExtractContext<'_>,
+) -> Result<Vec<String>, IngestError> {
+    let raw_text = catch_unwind(AssertUnwindSafe(|| {
+        // Erst den Seiteninhalt begrenzt entpacken und verbuchen: `extract_text`
+        // baut daraus Operationen, die ein Vielfaches an Speicher brauchen.
+        let content = page_content(doc, page_id, cap)?;
+        ctx.budget
+            .charge_decompressed(u64::try_from(content.len()).unwrap_or(u64::MAX))
+            .map_err(PageError::Budget)?;
+        complete_text(doc, page_id, &content, cap, audit)?;
+        doc.extract_text_with_limit(&[page_num], cap)
+            .map_err(PageError::Pdf)
+    }));
+    let lost = |cause: String| IngestError::Corrupt {
+        format: Some(FormatId::Pdf),
+        detail: format!("Seite {page_num}: {cause}"),
+    };
+    let raw_text = match raw_text {
+        Ok(Ok(raw_text)) => raw_text,
+        Ok(Err(PageError::Budget(e))) => return Err(e),
+        Ok(Err(PageError::Pdf(lopdf::Error::Decompress(
+            lopdf::DecompressError::MemoryLimitExceeded { limit },
+        )))) => return Err(limit_exceeded(limit)),
+        Ok(Err(PageError::Pdf(e))) => return Err(lost(e.to_string())),
+        Ok(Err(PageError::Lost(cause))) => return Err(lost(cause.into())),
+        Err(_) => return Err(lost("lopdf Panik abgefangen".into())),
+    };
+    ctx.budget
+        .charge_text(u64::try_from(raw_text.len()).unwrap_or(u64::MAX))?;
+
+    Ok(join_end_of_line_hyphens(&clean_page_text(&raw_text))
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// Wiederkehrende Kopf- und Fußzeilen und welche davon schon ausgegeben sind.
+struct RunningLines<'a> {
+    header_norms: BTreeSet<String>,
+    footer_norms: BTreeSet<String>,
+    emitted_headers: BTreeSet<&'a str>,
+    emitted_footers: BTreeSet<&'a str>,
+}
+
+impl<'a> RunningLines<'a> {
+    fn push_page(
+        &mut self,
+        ir: &mut DocumentIr,
+        page_num: u32,
+        lines: &'a [String],
+        headings: Option<&Vec<(u8, String)>>,
+        policy: &ExtractPolicy,
+    ) {
+        let locator = Locator {
+            page: Some(page_num),
+            ..Default::default()
+        };
+        // Seiten-Grenzmarkierung, dann die Lesezeichen der Seite
+        ir.push(
+            BlockKind::Boundary(Boundary::Page { number: page_num }),
+            locator.clone(),
+        );
+        for (level, title) in headings.into_iter().flatten() {
+            ir.push(
+                BlockKind::Heading {
+                    level: *level,
+                    text: title.clone(),
+                },
+                locator.clone(),
+            );
+        }
+
+        let mut body = Vec::new();
+        for (idx, line) in lines.iter().enumerate() {
+            let recurs = |norms: &BTreeSet<String>| norms.contains(&normalize_line_digits(line));
+            let (kind, emitted) = if idx == 0 && recurs(&self.header_norms) {
+                (NoteKind::Header, &mut self.emitted_headers)
+            } else if idx + 1 == lines.len() && recurs(&self.footer_norms) {
+                (NoteKind::Footer, &mut self.emitted_footers)
+            } else {
+                body.push(line.as_str());
+                continue;
+            };
+            if policy.include_headers_footers && emitted.insert(line) {
+                let text = line.clone();
+                ir.push(BlockKind::Note { kind, text }, locator.clone());
+            }
+        }
+
+        if body.is_empty() {
+            ir.warnings.push(ExtractWarning {
+                code: WarningCode::FeatureLimited,
+                detail: format!("Seite {page_num} enthält keinen extrahierbaren Text"),
+            });
+        } else {
+            for text in reconstruct_paragraphs(&body.join("\n")) {
+                ir.push(BlockKind::Paragraph { text }, locator.clone());
+            }
+        }
     }
 }
 

@@ -20,7 +20,7 @@ use crate::extractor::ExtractContext;
 use crate::format::FormatId;
 use crate::ir::{BlockKind, DocumentIr, ExtractWarning, Locator, Table, WarningCode};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct RtfGroupState {
     skip_group: bool,
     is_info: bool,
@@ -43,6 +43,26 @@ impl Default for RtfGroupState {
             is_deleted: false,
             uc_count: 1,
         }
+    }
+}
+
+/// Steuerwörter, die nur den Zustand der laufenden Gruppe ändern.
+fn apply_group_word(state: &mut RtfGroupState, word: &[u8], param: Option<i32>) {
+    let on = param.unwrap_or(1) != 0;
+    match word {
+        b"fonttbl" | b"colortbl" | b"stylesheet" | b"pict" | b"object" => state.skip_group = true,
+        b"info" => state.is_info = true,
+        b"author" => state.is_author |= state.is_info,
+        b"title" => state.is_title |= state.is_info,
+        b"v" => state.is_hidden = on,
+        b"deleted" => state.is_deleted = on,
+        // Setzt die Zeichenformatierung zurück.
+        b"plain" => {
+            state.is_hidden = false;
+            state.is_deleted = false;
+        }
+        b"uc" => state.uc_count = usize::try_from(param.unwrap_or(1)).unwrap_or(0),
+        _ => {}
     }
 }
 
@@ -73,7 +93,7 @@ pub fn parse_rtf(input: &[u8], ctx: &ExtractContext<'_>) -> Result<DocumentIr, I
                 });
             }
 
-            let parent_state = stack.last().cloned().unwrap_or_default();
+            let parent_state = stack.last().copied().unwrap_or_default();
             stack.push(parent_state);
             idx = idx.saturating_add(1);
             continue;
@@ -97,7 +117,7 @@ pub fn parse_rtf(input: &[u8], ctx: &ExtractContext<'_>) -> Result<DocumentIr, I
             continue;
         }
 
-        let state = stack.last().cloned().unwrap_or_default();
+        let state = stack.last().copied().unwrap_or_default();
 
         if state.skip_group {
             idx = if b == b'\\' {
@@ -168,137 +188,68 @@ pub fn parse_rtf(input: &[u8], ctx: &ExtractContext<'_>) -> Result<DocumentIr, I
             }
 
             // Control Word name lesen
-            let mut word = String::new();
-            while idx < input.len() {
-                let cb = match input.get(idx) {
-                    Some(&byte) => byte,
-                    None => break,
-                };
-                if cb.is_ascii_alphabetic() {
-                    word.push(cb as char);
-                    idx = idx.saturating_add(1);
-                } else {
-                    break;
-                }
+            let start = idx;
+            while input.get(idx).is_some_and(u8::is_ascii_alphabetic) {
+                idx = idx.saturating_add(1);
             }
+            let word = input.get(start..idx).unwrap_or_default();
 
             // Optional numeric parameter
-            let mut arg_str = String::new();
-            let mut negative = false;
-            if idx < input.len() && input.get(idx) == Some(&b'-') {
-                negative = true;
+            let negative = input.get(idx) == Some(&b'-');
+            if negative {
                 idx = idx.saturating_add(1);
             }
-            while idx < input.len() {
-                let cb = match input.get(idx) {
-                    Some(&byte) => byte,
-                    None => break,
-                };
-                if cb.is_ascii_digit() {
-                    arg_str.push(cb as char);
-                    idx = idx.saturating_add(1);
-                } else {
-                    break;
-                }
+            let start = idx;
+            while input.get(idx).is_some_and(u8::is_ascii_digit) {
+                idx = idx.saturating_add(1);
             }
-
-            let param: Option<i32> = if !arg_str.is_empty() {
-                // Überlanger Parameter (i32-Überlauf) gilt als fehlend.
-                match arg_str.parse::<i32>() {
-                    Ok(n) => Some(if negative { -n } else { n }),
-                    Err(_) => None,
-                }
-            } else {
-                None
-            };
+            // Überlanger Parameter (i32-Überlauf) gilt als fehlend.
+            let param: Option<i32> = input
+                .get(start..idx)
+                .and_then(
+                    |digits| match std::str::from_utf8(digits).map(str::parse::<i32>) {
+                        Ok(Ok(n)) => Some(n),
+                        _ => None,
+                    },
+                )
+                .map(|n| if negative { -n } else { n });
 
             // Spatium nach Control Word verzehren
-            if idx < input.len() && input.get(idx) == Some(&b' ') {
+            if input.get(idx) == Some(&b' ') {
                 idx = idx.saturating_add(1);
             }
 
-            // Process Control Word
-            match word.as_str() {
-                "ansicpg" => {
+            match word {
+                b"ansicpg" => {
                     if let Some(cpg) = param {
                         codepage = u16::try_from(cpg).unwrap_or(0);
                     }
                 }
-                "fonttbl" | "colortbl" | "stylesheet" | "pict" | "object" => {
-                    if let Some(top) = stack.last_mut() {
-                        top.skip_group = true;
-                    }
-                }
-                "info" => {
-                    if let Some(top) = stack.last_mut() {
-                        top.is_info = true;
-                    }
-                }
-                "author" => {
-                    if let Some(top) = stack.last_mut() {
-                        if top.is_info {
-                            top.is_author = true;
-                        }
-                    }
-                }
-                "title" => {
-                    if let Some(top) = stack.last_mut() {
-                        if top.is_info {
-                            top.is_title = true;
-                        }
-                    }
-                }
-                "v" => {
-                    let val = param.unwrap_or(1);
-                    if let Some(top) = stack.last_mut() {
-                        top.is_hidden = val != 0;
-                    }
-                }
-                "deleted" => {
-                    if let Some(top) = stack.last_mut() {
-                        top.is_deleted = param.unwrap_or(1) != 0;
-                    }
-                }
-                // Setzt die Zeichenformatierung zurück.
-                "plain" => {
-                    if let Some(top) = stack.last_mut() {
-                        top.is_hidden = false;
-                        top.is_deleted = false;
-                    }
-                }
                 // Rohdaten: Klammern und Rückstriche darin sind keine Steuerzeichen.
-                "bin" => idx = skip_binary(idx, param),
-                "uc" => {
-                    let count = param.unwrap_or(1).max(0) as usize;
-                    if let Some(top) = stack.last_mut() {
-                        top.uc_count = count;
-                    }
-                }
-                "u" => {
+                b"bin" => idx = skip_binary(idx, param),
+                b"u" => {
                     if let Some(code_val) = param {
                         sink.push_unit(&state, ctx, (code_val as i16) as u16);
                     }
-                    // Ersatzdarstellung für Leser ohne Unicode überspringen.
+                    // Ersatzdarstellung für Leser ohne Unicode verzehren.
                     idx = skip_fallback(input, idx, state.uc_count);
                 }
-                "par" => sink.paragraph(&mut ir),
-                "pard" => sink.in_table = false,
-                "intbl" => sink.in_table = true,
-                "line" => {
-                    sink.push_char(&state, ctx, '\n');
+                b"par" => sink.paragraph(&mut ir),
+                b"pard" => sink.in_table = false,
+                b"intbl" | b"trowd" => sink.in_table = true,
+                b"line" => sink.push_char(&state, ctx, '\n'),
+                b"tab" => sink.push_char(&state, ctx, '\t'),
+                b"cell" => sink.cell(),
+                b"row" => sink.row(),
+                _ => {
+                    if let Some(top) = stack.last_mut() {
+                        apply_group_word(top, word, param);
+                    }
                 }
-                "tab" => {
-                    sink.push_char(&state, ctx, '\t');
-                }
-                "trowd" => sink.in_table = true,
-                "cell" => sink.cell(),
-                "row" => sink.row(),
-                _ => {}
             }
             continue;
         }
 
-        // Standard Text Zeichen
         if b != b'\r' && b != b'\n' {
             let ch = sink.decode_byte(b, codepage);
             sink.push_char(&state, ctx, ch);

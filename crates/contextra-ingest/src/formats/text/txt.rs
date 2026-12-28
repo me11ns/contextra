@@ -21,33 +21,12 @@ use crate::ir::{BlockKind, DocumentIr, Locator};
 pub fn parse_txt(text: &str) -> DocumentIr {
     let mut ir = DocumentIr::new(FormatId::Txt);
 
-    let mut current_paragraph = Vec::new();
-
-    for line in text.lines() {
-        if line.trim().is_empty() {
-            if !current_paragraph.is_empty() {
-                let paragraph_text = current_paragraph.join("\n");
-                ir.push(
-                    BlockKind::Paragraph {
-                        text: paragraph_text,
-                    },
-                    Locator::default(),
-                );
-                current_paragraph.clear();
-            }
-        } else {
-            current_paragraph.push(line);
+    let lines: Vec<&str> = text.lines().collect();
+    for paragraph in lines.split(|line| line.trim().is_empty()) {
+        if !paragraph.is_empty() {
+            let text = paragraph.join("\n");
+            ir.push(BlockKind::Paragraph { text }, Locator::default());
         }
-    }
-
-    if !current_paragraph.is_empty() {
-        let paragraph_text = current_paragraph.join("\n");
-        ir.push(
-            BlockKind::Paragraph {
-                text: paragraph_text,
-            },
-            Locator::default(),
-        );
     }
 
     ir

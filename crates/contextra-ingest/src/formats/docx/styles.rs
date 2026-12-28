@@ -16,7 +16,7 @@
 
 use crate::error::IngestError;
 use crate::extractor::ResourceBudget;
-use crate::safe::xml::SafeXmlReader;
+use crate::safe::xml::{raw_attribute, raw_number, SafeXmlReader};
 use quick_xml::events::Event;
 use std::collections::BTreeMap;
 
@@ -56,24 +56,10 @@ impl StyleMap {
                     let local_name = e.local_name();
                     match local_name.as_ref() {
                         b"style" => {
-                            let mut style_id = String::new();
-                            let mut style_type = String::new();
-
-                            for attr in e.attributes().flatten() {
-                                let val = match String::from_utf8(attr.value.to_vec()) {
-                                    Ok(v) => v,
-                                    Err(_) => continue,
-                                };
-                                match attr.key.local_name().as_ref() {
-                                    b"styleId" => style_id = val,
-                                    b"type" => style_type = val,
-                                    _ => {}
-                                }
-                            }
-
+                            let style_type = raw_attribute(e, b"type").unwrap_or_default();
                             if style_type.is_empty() || style_type == "paragraph" {
                                 current_style = Some(StyleInfo {
-                                    style_id,
+                                    style_id: raw_attribute(e, b"styleId").unwrap_or_default(),
                                     ..Default::default()
                                 });
                             }
@@ -85,39 +71,19 @@ impl StyleMap {
                         }
                         b"name" => {
                             if let Some(ref mut style) = current_style {
-                                for attr in e.attributes().flatten() {
-                                    if attr.key.local_name().as_ref() == b"val" {
-                                        if let Ok(v) = String::from_utf8(attr.value.to_vec()) {
-                                            style.name = v;
-                                        }
-                                    }
+                                if let Some(name) = raw_attribute(e, b"val") {
+                                    style.name = name;
                                 }
                             }
                         }
                         b"basedOn" => {
                             if let Some(ref mut style) = current_style {
-                                for attr in e.attributes().flatten() {
-                                    if attr.key.local_name().as_ref() == b"val" {
-                                        if let Ok(v) = String::from_utf8(attr.value.to_vec()) {
-                                            style.based_on = Some(v);
-                                        }
-                                    }
-                                }
+                                style.based_on = raw_attribute(e, b"val").or(style.based_on.take());
                             }
                         }
                         b"outlineLvl" => {
-                            if in_p_pr {
-                                if let Some(ref mut style) = current_style {
-                                    for attr in e.attributes().flatten() {
-                                        if attr.key.local_name().as_ref() == b"val" {
-                                            if let Ok(v) = String::from_utf8(attr.value.to_vec()) {
-                                                if let Ok(lvl) = v.parse::<u8>() {
-                                                    style.outline_lvl = Some(lvl);
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                            if let Some(style) = current_style.as_mut().filter(|_| in_p_pr) {
+                                style.outline_lvl = raw_number(e, b"val").or(style.outline_lvl);
                             }
                         }
                         _ => {}
@@ -149,17 +115,17 @@ impl StyleMap {
 
     /// Ermittelt die Überschriftenebene (1..=9) für eine Stil-ID oder liefert `None`.
     pub fn heading_level(&self, style_id: &str) -> Option<u8> {
-        let mut curr_id = style_id.to_string();
+        let mut curr_id = style_id;
         let mut depth = 0u8;
 
         while depth < 16 {
             depth = depth.saturating_add(1);
 
-            let style = match self.styles.get(&curr_id) {
+            let style = match self.styles.get(curr_id) {
                 Some(s) => s,
                 None => {
                     // Fallback: Direkte Überprüfung der ID, falls Style nicht in map
-                    return match_heading_string(&curr_id);
+                    return match_heading_string(curr_id);
                 }
             };
 
@@ -179,7 +145,7 @@ impl StyleMap {
 
             // 3. Vererbungskette folgen
             match style.based_on {
-                Some(ref parent) => curr_id = parent.clone(),
+                Some(ref parent) => curr_id = parent,
                 None => break,
             }
         }

@@ -11,6 +11,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod canonical_support;
+
+use canonical_support::canonical;
 use contextra_ingest::extractor::{DocumentExtractor, ExtractContext, ResourceBudget};
 use contextra_ingest::format::FormatId;
 use contextra_ingest::formats::text::TextExtractor;
@@ -23,7 +26,7 @@ proptest! {
 
     /// Identitätsinvariante für Markdown:
     /// Saubere UTF-8 Strings ohne \r und Steuerzeichen (außer \n/\t) müssen
-    /// bei Markdown byte-identisch in canonical().text enthalten sein.
+    /// bei Markdown byte-identisch im kanonischen Text enthalten sein.
 // ANCHOR[contextra-ingest:TST-0438]
 // Testet die Funktionsfaehigkeit von `prop_markdown_identity`.
     #[test]
@@ -42,7 +45,7 @@ proptest! {
 
         let extractor = TextExtractor::new();
         if let Ok(ir) = extractor.extract(FormatId::Markdown, s.as_bytes(), &ctx) {
-            let canon = ir.canonical();
+            let canon = canonical(&ir);
             prop_assert_eq!(canon.text, s);
         }
     }

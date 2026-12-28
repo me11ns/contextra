@@ -139,6 +139,29 @@ fn corrupt(detail: String) -> IngestError {
     }
 }
 
+/// Attributwert ohne Auflösung von Entitäten, für Stil- und Listenkennungen aus DOCX.
+pub(crate) fn raw_attribute(element: &BytesStart<'_>, name: &[u8]) -> Option<String> {
+    element
+        .attributes()
+        .flatten()
+        .filter(|attr| attr.key.local_name().as_ref() == name)
+        .filter_map(|attr| {
+            let Ok(value) = String::from_utf8(attr.value.into_owned()) else {
+                return None;
+            };
+            Some(value)
+        })
+        .last()
+}
+
+/// Wie [`raw_attribute`], als Zahl gelesen.
+pub(crate) fn raw_number<T: std::str::FromStr>(element: &BytesStart<'_>, name: &[u8]) -> Option<T> {
+    let Ok(number) = raw_attribute(element, name)?.parse() else {
+        return None;
+    };
+    Some(number)
+}
+
 /// Wert des Attributs mit dem lokalen Namen `name`, Zeichenreferenzen aufgelöst. Eine
 /// unbekannte Referenz bleibt wörtlich stehen.
 pub(crate) fn attribute(element: &BytesStart<'_>, name: &[u8]) -> Option<String> {

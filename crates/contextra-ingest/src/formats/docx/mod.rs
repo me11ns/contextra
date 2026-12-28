@@ -24,7 +24,7 @@ use crate::error::IngestError;
 use crate::extractor::{DocumentExtractor, ExtractContext};
 use crate::format::FormatId;
 use crate::ir::{BlockKind, DocMeta, DocumentIr, ExtractWarning, Locator, NoteKind, WarningCode};
-use crate::safe::opc::OpcPackage;
+use crate::safe::opc::{resolve_opc_target, OpcPackage};
 use crate::safe::xml::SafeXmlReader;
 use quick_xml::events::Event;
 
@@ -101,7 +101,7 @@ impl DocumentExtractor for DocxExtractor {
             if rel.target_mode.as_deref() == Some("External") {
                 continue;
             }
-            let target = OpcPackage::resolve_target(&main_part, &rel.target);
+            let target = resolve_opc_target(&main_part, &rel.target);
             if rel.rel_type.ends_with("/styles") {
                 styles_part = Some(target);
             } else if rel.rel_type.ends_with("/numbering") {
