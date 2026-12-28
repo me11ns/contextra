@@ -895,7 +895,6 @@ fn revoke_and_anchor_orphans_locked_sync(
 /// Boot-Replay vor Rückgabe des Handles). Bei jedem Degradierungs-, Verlust-, Quarantäne-,
 /// Lock-Konflikt- oder Decode-Hinweis bricht der Lauf fail-safe mit `Ok(0)` ab und entfernt
 /// keinen einzigen Schlüssel.
-#[allow(dead_code)] // wird in Welle M-4e von `recovery.rs::finalize_after_replay` aufgerufen
 pub(super) fn collect_orphan_deks_sync(ctx: OrphanDekScan<'_>) -> Result<u64> {
     // 1. Schnellausstieg ohne I/O, wenn gar keine Dokument-DEKs registriert sind.
     let snapshot = snapshot_document_deks(ctx.registry);
@@ -949,58 +948,6 @@ pub(super) fn collect_orphan_deks_sync(ctx: OrphanDekScan<'_>) -> Result<u64> {
     }
     let store = ctx.registry.store();
     revoke_and_anchor_orphans_locked_sync(&store, ctx.manifest, &orphans)
-}
-
-/// Sammelt verwaiste Dokument-DEKs beim Öffnen nach vollständigem WAL-Replay ein (`D-229` §3).
-///
-/// Ein Dokument-DEK gilt nur dann als verwaist, wenn kein einziger Nachweis im Katalog, in
-/// offenen/abgeschlossenen Erasure-Jobs, in den SSTables oder in der Replay-MemTable auf ihn
-/// verweist. Bei jedem Degradierungs-, Verlust-, Quarantäne- oder Decode-Hinweis bricht der Lauf
-/// fail-safe mit `Ok(0)` ab und entfernt keinen einzigen Schlüssel.
-pub(super) async fn collect_orphan_deks(ctx: OrphanDekScan<'_>) -> Result<u64> {
-    // 1. Schnellausstieg ohne I/O, wenn gar keine Dokument-DEKs registriert sind.
-    let snapshot = snapshot_document_deks(ctx.registry);
-    if snapshot.known.is_empty() {
-        return Ok(0);
-    }
-
-    // 2. Fail-Safe-Vorprüfung: bei irgendeinem Treffer sofort `Ok(0)`, niemals widerrufen.
-    let open_jobs = ctx.erasure.open_jobs();
-    if !is_orphan_scan_safe_sync(&ctx, snapshot.has_pending_rotation, &open_jobs) {
-        return Ok(0);
-    }
-
-    // 3. Lebendige DEK-IDs aus allen 5 Quellen sammeln.
-    let Some(held) = ctx.erasure.held_doc_dek_hashes().await else {
-        return Ok(0);
-    };
-    let completed_scopes: Vec<Arc<contextra_ports::erasure::ResolvedScope>> = ctx
-        .erasure
-        .completed_plans()
-        .await
-        .into_iter()
-        .map(|plan| plan.scope)
-        .collect();
-    let Some(live) = collect_live_dek_ids_sync(
-        &ctx,
-        &snapshot.store_id,
-        &snapshot.dek_to_id,
-        &open_jobs,
-        held,
-        &completed_scopes,
-    ) else {
-        return Ok(0);
-    };
-
-    // 4. Differenz widerrufen und im `MANIFEST` verankern.
-    let orphans: Vec<[u8; 16]> = snapshot.known.difference(&live).copied().collect();
-    if orphans.is_empty() {
-        return Ok(0);
-    }
-    let _rotation = ctx.registry.lock_rotation().await;
-    let store = ctx.registry.store();
-    let manifest = ctx.manifest.clone();
-    blocking(move || revoke_and_anchor_orphans_locked_sync(&store, &manifest, &orphans)).await
 }
 
 #[cfg(test)]

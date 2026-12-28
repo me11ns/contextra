@@ -130,8 +130,8 @@ fn is_damage(err: &ContextraError) -> bool {
     }
 }
 
-async fn read_marks(io: &StoreIo, data_dir: &Path) -> Result<BTreeSet<LossMark>> {
-    let entries = match io.read_dir(&data_dir.join(LOSS_DIR)).await {
+fn read_marks(io: &StoreIo, data_dir: &Path) -> Result<BTreeSet<LossMark>> {
+    let entries = match io.read_dir_sync(&data_dir.join(LOSS_DIR)) {
         Ok(entries) => entries,
         Err(ContextraError::NotFound(_)) => return Ok(BTreeSet::new()),
         Err(ContextraError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -155,33 +155,32 @@ async fn read_marks(io: &StoreIo, data_dir: &Path) -> Result<BTreeSet<LossMark>>
 }
 
 /// Erst der Vermerk, dann die Quarantäne: Ein Absturz dazwischen lässt den Schaden sichtbar.
-async fn mark_and_quarantine(
+fn mark_and_quarantine(
     io: &StoreIo,
     data_dir: &Path,
     mark: &LossMark,
     now_nanos: u64,
 ) -> Result<bool> {
     let loss_dir = data_dir.join(LOSS_DIR);
-    io.create_dir_all(&loss_dir).await?;
-    io.write_atomic(&loss_dir.join(mark.name()), Vec::new())
-        .await?;
-    io.sync_dir(&loss_dir).await?;
-    io.sync_dir(data_dir).await?;
+    io.create_dir_all_sync(&loss_dir)?;
+    io.write_atomic_blocking(&loss_dir.join(mark.name()), &[])?;
+    io.sync_dir_blocking(&loss_dir)?;
+    io.sync_dir_blocking(data_dir)?;
 
     let source = data_dir.join(&mark.file);
-    if !io.exists(&source).await? {
+    if !io.exists_sync(&source)? {
         return Ok(false);
     }
     let quarantine = data_dir.join("quarantine");
-    io.create_dir_all(&quarantine).await?;
+    io.create_dir_all_sync(&quarantine)?;
     let target = quarantine.join(format!(
         "{}.{now_nanos}.{}",
         mark.file,
         crate::util::next_temp_file_counter()
     ));
-    io.rename(&source, &target).await?;
-    io.sync_dir(&quarantine).await?;
-    io.sync_dir(data_dir).await?;
+    io.rename_sync(&source, &target)?;
+    io.sync_dir_blocking(&quarantine)?;
+    io.sync_dir_blocking(data_dir)?;
     Ok(true)
 }
 
@@ -202,7 +201,20 @@ pub(crate) async fn restore_segments(
     catalog: &CatalogState,
     now_nanos: u64,
 ) -> Result<SegmentRestore> {
-    let mut marks = read_marks(io, data_dir).await?;
+    restore_segments_sync(io, data_dir, segments, seq, key_manager, catalog, now_nanos)
+}
+
+/// Synchrone Fassung von [`restore_segments`] für den Öffnungspfad ohne Laufzeit-Abhängigkeit.
+pub(crate) fn restore_segments_sync(
+    io: &StoreIo,
+    data_dir: &Path,
+    segments: &[SegmentRef],
+    seq: Option<CommitSeq>,
+    key_manager: Option<&KeyManager>,
+    catalog: &CatalogState,
+    now_nanos: u64,
+) -> Result<SegmentRestore> {
+    let mut marks = read_marks(io, data_dir)?;
     let mut cols: BTreeMap<ColKey, ViewAccumulator> = BTreeMap::new();
     let mut slot_hi: BTreeMap<ColKey, u32> = BTreeMap::new();
     let mut healthy = Vec::with_capacity(segments.len());
@@ -214,8 +226,12 @@ pub(crate) async fn restore_segments(
         let hi = slot_hi.entry(key).or_default();
         *hi = (*hi).max(seg.slot_hi);
         let acc = cols.entry(key).or_default();
-        let added = match crate::csg2::read_checked_segment(io, data_dir, seg).await {
-            Ok(bytes) => acc.add_segment(seg.kind, bytes, &seg.file, key_manager),
+        let added = match io.read_sync(&data_dir.join(&seg.file)) {
+            Ok(raw) => {
+                let bytes = bytes::Bytes::from(raw);
+                crate::csg2::check_segment_ref(seg, &bytes)
+                    .and_then(|()| acc.add_segment(seg.kind, bytes, &seg.file, key_manager))
+            }
             Err(e) => Err(e),
         };
         match added {
@@ -236,7 +252,7 @@ pub(crate) async fn restore_segments(
                     );
                     derived_broken = derived_broken.saturating_add(1);
                 }
-                if mark_and_quarantine(io, data_dir, &mark, now_nanos).await? {
+                if mark_and_quarantine(io, data_dir, &mark, now_nanos)? {
                     quarantined = quarantined.saturating_add(1);
                 }
                 marks.insert(mark);

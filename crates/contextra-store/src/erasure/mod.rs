@@ -838,6 +838,8 @@ impl StoreErasureKernel {
         let holds_open =
             HoldStore::open_with_key(io.clone(), cfg.dir.clone(), key_manager.clone()).await?;
         let hold_coord = Arc::new(HoldCoordinator::new());
+        // Bewusst über den `run_blocking`-Wrapper statt `open_with_key_sync`: `open_early_with_key`
+        // läuft als `async fn` auf einem Tokio-Worker, und das Öffnen führt Verzeichnis-/Sync-I/O aus.
         let j_open = Journal::open_with_key(
             io.clone(),
             cfg.dir.clone(),
@@ -953,13 +955,6 @@ impl StoreErasureKernel {
 
     pub(crate) fn hold_coord(&self) -> &Arc<HoldCoordinator> {
         &self.hold_coord
-    }
-
-    pub(crate) async fn held_doc_dek_hashes(&self) -> Option<Vec<[u8; 16]>> {
-        if self.holds_unreadable {
-            return None;
-        }
-        Some(self.holds.lock().await.held_dek_hashes_16())
     }
 
     /// Prüft synchron über `open_views_cache`, ob für dieses Dokument bereits ein aktiver
@@ -1227,10 +1222,27 @@ impl StoreErasureKernel {
             &self.quarantine_first_seen,
             Some(&self.pending),
         )?;
-        quarantine::dispose_for_purge(deps, &input.plan.keys, &unexpired, &self.pending).await?;
+        quarantine::dispose_for_purge_sync(deps, &input.plan.keys, &unexpired, &self.pending)?;
         // `B-571`: Keine unbekannte oder unreferenzierte Datei beim Siegel.
+        // `flush_mutex` hält parallele Flushes fern; Verdichtung und Segment-Merge sperrt
+        // der Aufrufer über `rewrite_gate` (`B-595`).
         if input.gated_seq.is_some() {
-            inventory::verify(deps).await?;
+            let _flush_lock = deps.flush_mutex.lock().await;
+            let mut files = deps.manifest.state().file_names();
+            files.extend(deps.sstables.read().await.iter().filter_map(|s| {
+                s.file_path()
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_owned)
+            }));
+            files.extend(
+                deps.staged_ssts
+                    .lock()
+                    .iter()
+                    .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_owned)),
+            );
+            let min_replay_seg_id = deps.wal_anchor.lock().0;
+            inventory::verify_sync(deps, files, min_replay_seg_id)?;
         }
         // `D-222` Nr. 6: Weitere Namen entfernter Dateien liegen außerhalb unseres Zugriffs.
         let hardlinked = self.pending.hardlinked_removals();
@@ -2340,6 +2352,8 @@ impl StoreErasureKernel {
     /// aufrufen. Der Speicherstand ändert sich erst, wenn das neue Journal dauerhaft ist.
     async fn compact_journal(&self, ks: &mut KernelState) -> Result<(), ErasureError> {
         let (compact_records, done) = collect_compact_journal_entries(ks);
+        // Bewusst `compact` (`run_blocking`) statt `compact_sync`: läuft auf Tokio-Workern und
+        // führt `journal.new` + `sync_all` + `rename` + `sync_dir` aus.
         ks.journal.compact(&compact_records).await?;
         for (jid, status) in done {
             ks.jobs.remove(&jid);

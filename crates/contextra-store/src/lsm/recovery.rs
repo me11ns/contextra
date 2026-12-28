@@ -494,8 +494,10 @@ async fn load_manifest(
     let sealed_since_genesis = manifest.state().sealed_since_genesis();
     // `AP3-8`: Strict-Mode bei `INCOMPAT_SEALED_SINCE_GENESIS` verbietet ein v1-Klartextjournal.
     if sealed_since_genesis
-        && crate::erasure::journal::is_legacy_v1_on_disk(store_io, &config.path.join("erasure"))
-            .await?
+        && crate::erasure::journal::is_legacy_v1_on_disk_sync(
+            store_io,
+            &config.path.join("erasure"),
+        )?
     {
         return Err(contextra_crypto::CryptoError::IntegrityViolation.into());
     }
@@ -1615,10 +1617,11 @@ async fn finalize_after_replay(
     )?;
 
     // `D-229` §3 (AP3-7): Nach vollständigem WAL-Replay und Stage-Bereinigung, vor dem Start
-    // des Schreibers, unreferenzierte Dokument-DEKs fail-safe einsammeln.
+    // des Schreibers und vor Rückgabe des Handles (exklusiver Zugriff), unreferenzierte
+    // Dokument-DEKs fail-safe einsammeln.
     if let Some(registry) = ctx.key_registry {
         open_report.orphan_deks_collected =
-            super::doc_keys::collect_orphan_deks(super::doc_keys::OrphanDekScan {
+            super::doc_keys::collect_orphan_deks_sync(super::doc_keys::OrphanDekScan {
                 registry,
                 manifest: ctx.manifest,
                 io: ctx.store_io,
@@ -1631,8 +1634,7 @@ async fn finalize_after_replay(
                 catalog: initial_state,
                 sstables: &sstables_vec,
                 replay_memtable,
-            })
-            .await?;
+            })?;
     }
 
     // `B-599`: Aus den Katalogzeilen geladene Generationswechsel ohne eigene `cutover_seq`

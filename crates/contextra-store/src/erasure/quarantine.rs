@@ -85,21 +85,6 @@ pub(crate) fn dispose_for_purge_sync(
     Ok(removed)
 }
 
-/// Entsorgt aus `files` alle, die Daten des Scopes tragen können, und bestätigt die
-/// Verzeichnisse. Liefert die Zahl der entfernten Dateien.
-///
-/// # Fehler
-/// [`ErasureError::Io`], wenn eine solche Datei nicht entfernt oder das Verzeichnis nicht
-/// synchronisiert werden kann. Ausweg: `discard_quarantine`.
-pub(crate) async fn dispose_for_purge(
-    deps: &StoreDeps,
-    scope: &KeyScope,
-    files: &[PathBuf],
-    pending: &PendingDelete,
-) -> std::result::Result<usize, ErasureError> {
-    dispose_for_purge_sync(deps, scope, files, pending)
-}
-
 fn io_err(e: contextra_types::ContextraError) -> ErasureError {
     ErasureError::Io(format!("quarantine disposal: {e}"))
 }

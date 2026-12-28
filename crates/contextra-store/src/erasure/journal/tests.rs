@@ -673,7 +673,7 @@ async fn test_jrn_strict_rejects_legacy_v1() {
         ts: 123,
     };
 
-    assert!(!is_legacy_v1_on_disk(&io, dir.path()).await.unwrap());
+    assert!(!is_legacy_v1_on_disk_sync(&io, dir.path()).unwrap());
     {
         let mut j = Journal::open(io.clone(), dir.path().to_path_buf(), 512, 1024 * 1024)
             .await
@@ -681,7 +681,7 @@ async fn test_jrn_strict_rejects_legacy_v1() {
             .journal;
         j.append_batch(std::slice::from_ref(&rec)).await.unwrap();
     }
-    assert!(is_legacy_v1_on_disk(&io, dir.path()).await.unwrap());
+    assert!(is_legacy_v1_on_disk_sync(&io, dir.path()).unwrap());
 
     let strict = Journal::open_with_key_options(
         io.clone(),
@@ -711,7 +711,7 @@ async fn test_jrn_strict_rejects_legacy_v1() {
     j.compact(std::slice::from_ref(&rec)).await.unwrap();
     drop(j);
 
-    assert!(!is_legacy_v1_on_disk(&io, dir.path()).await.unwrap());
+    assert!(!is_legacy_v1_on_disk_sync(&io, dir.path()).unwrap());
     let strict_ok = Journal::open_with_key_options(
         io,
         dir.path().to_path_buf(),

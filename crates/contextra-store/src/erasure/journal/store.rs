@@ -770,22 +770,6 @@ fn write_compact_file_sync(
 ///
 /// Dient dem Strict-Mode (`INCOMPAT_SEALED_SINCE_GENESIS`): In einem ab Genesis versiegelten
 /// Store darf niemals ein v1-Klartextjournal liegen (`AP3-8`).
-pub(crate) async fn is_legacy_v1_on_disk(
-    io: &StoreIo,
-    dir: &std::path::Path,
-) -> contextra_types::Result<bool> {
-    let io_c = io.clone();
-    let dir_c = dir.to_path_buf();
-    run_blocking(
-        move || is_legacy_v1_on_disk_sync(&io_c, &dir_c),
-        |e| {
-            contextra_types::ContextraError::Storage(format!("Journal-Versionsprüfung: {e}").into())
-        },
-    )
-    .await
-}
-
-/// Synchroner Kern zu [`is_legacy_v1_on_disk`].
 pub(crate) fn is_legacy_v1_on_disk_sync(
     io: &StoreIo,
     dir: &std::path::Path,

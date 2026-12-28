@@ -202,32 +202,6 @@ pub(crate) fn verify_sync(
 }
 
 /// Verweigert den Nachweis, wenn eine Datei unbekannt oder unreferenziert ist.
-///
-/// Hält `flush_mutex`, damit kein Flush währenddessen Dateien anlegt. Verdichtung und
-/// Segment-Merge hält der Aufrufer über `rewrite_gate` an (`B-595`).
-///
-/// # Errors
-/// [`ErasureError::Io`] nennt die betroffenen Dateien; der Auftrag bleibt wiederholbar.
-pub(crate) async fn verify(deps: &StoreDeps) -> Result<(), ErasureError> {
-    let _flush_lock = deps.flush_mutex.lock().await;
-
-    let mut files = deps.manifest.state().file_names();
-    files.extend(
-        deps.sstables
-            .read()
-            .await
-            .iter()
-            .filter_map(|s| file_name(s.file_path()).map(str::to_owned)),
-    );
-    files.extend(
-        deps.staged_ssts
-            .lock()
-            .iter()
-            .filter_map(|p| file_name(p).map(str::to_owned)),
-    );
-    let min_replay_seg_id = deps.wal_anchor.lock().0;
-    verify_sync(deps, files, min_replay_seg_id)
-}
 
 #[cfg(test)]
 mod tests {
