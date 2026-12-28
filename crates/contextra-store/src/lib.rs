@@ -66,15 +66,15 @@ pub(crate) mod catalog_key;
 #[cfg(not(contextra_loom))]
 pub mod compaction;
 #[cfg(not(contextra_loom))]
-pub mod config;
+pub(crate) mod config;
 /// Segmentcontainer `CSG2` (`WPS-02`): Schreiber und reiner Dekoder.
 pub mod csg2;
 #[cfg(not(contextra_loom))]
 pub mod erasure;
 #[cfg(not(contextra_loom))]
-pub mod file_lease;
+pub(crate) mod file_lease;
 #[cfg(all(not(contextra_loom), any(test, feature = "test-hooks")))]
-pub mod file_ledger;
+pub(crate) mod file_ledger;
 #[cfg(not(contextra_loom))]
 pub(crate) mod health;
 #[cfg(not(contextra_loom))]
@@ -100,10 +100,10 @@ pub mod system_pressure;
 #[cfg(not(contextra_loom))]
 pub mod tenant_codec;
 #[cfg(not(contextra_loom))]
-pub mod time_index;
+pub(crate) mod time_index;
 pub mod txn;
-pub mod util;
-pub mod vis_table;
+pub(crate) mod util;
+pub(crate) mod vis_table;
 
 /// Unter Loom gibt es vom LSM nur das Sperrenregister (`wal` braucht es).
 #[cfg(contextra_loom)]

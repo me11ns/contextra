@@ -648,193 +648,239 @@ impl CatalogTxn<'_> {
                 gen,
                 slot,
                 ..
-            } => {
-                let mut meta = self.existing_col(*tenant, *col)?;
-                require_current_gen(&meta, *gen)?;
-                if slot.as_u32() < meta.next_slot {
-                    return Err(ContextraError::invalid_input(format!(
-                        "PutRecord slot {} below next_slot {}",
-                        slot.as_u32(),
-                        meta.next_slot
-                    )));
-                }
-                meta.next_slot = slot.as_u32().checked_add(1).ok_or_else(|| {
-                    ContextraError::limit_exceeded(u32::MAX as usize, "ChunkSlot u32 overflow")
-                })?;
-                self.set_col((*tenant, *col), meta);
-                Ok(())
-            }
+            } => self.apply_put_record(*tenant, *col, *gen, *slot),
             WalOp::PutVector {
                 tenant,
                 col,
                 slot,
                 dim,
                 values,
-            } => {
-                let meta = self.existing_col(*tenant, *col)?;
-                let bound = meta.fingerprint.as_ref().map(|(d, _)| *d);
-                if bound != Some(*dim) || values.len() != *dim as usize {
-                    return Err(ContextraError::EmbeddingDimensionMismatch {
-                        expected: bound.unwrap_or(0) as usize,
-                        got: values.len(),
-                    });
-                }
-                if slot.as_u32() >= meta.next_slot {
-                    return Err(ContextraError::invalid_input(
-                        "PutVector for unallocated slot",
-                    ));
-                }
-                Ok(())
-            }
+            } => self.apply_put_vector(*tenant, *col, *slot, *dim, values),
             WalOp::PutSealedVector {
                 tenant,
                 col,
                 slot,
                 dim,
                 sealed_bytes,
-            } => {
-                let meta = self.existing_col(*tenant, *col)?;
-                let bound = meta.fingerprint.as_ref().map(|(d, _)| *d);
-                if bound != Some(*dim) {
-                    return Err(ContextraError::EmbeddingDimensionMismatch {
-                        expected: bound.unwrap_or(0) as usize,
-                        got: *dim as usize,
-                    });
-                }
-                if slot.as_u32() >= meta.next_slot {
-                    return Err(ContextraError::invalid_input(
-                        "PutSealedVector for unallocated slot",
-                    ));
-                }
-                crate::record::decode_sealed_value(sealed_bytes)?;
-                Ok(())
-            }
+            } => self.apply_put_sealed_vector(*tenant, *col, *slot, *dim, sealed_bytes),
             WalOp::Retire {
                 tenant,
                 col,
                 gen,
                 slot,
-            } => {
-                let meta = self.existing_col(*tenant, *col)?;
-                require_current_gen(&meta, *gen)?;
-                let key = (*tenant, *col, *slot);
-                if slot.as_u32() >= meta.next_slot || self.state.retired.contains_key(&key) {
-                    return Err(ContextraError::invalid_input(format!(
-                        "Retire slot {} for t:{}:c:{} is not live (next_slot {})",
-                        slot.as_u32(),
-                        tenant.as_u64(),
-                        col.as_u32(),
-                        meta.next_slot
-                    )));
-                }
-                // Die Sequenz steht erst bei `commit` fest.
-                self.state.retired.insert(key, CommitSeq::ZERO);
-                self.undo.push(Undo::RetiredInserted(key));
-                Ok(())
-            }
+            } => self.apply_retire(*tenant, *col, *gen, *slot),
             WalOp::PutManifest {
                 tenant,
                 col,
                 expected_version,
                 doc_key,
                 manifest_bytes,
-            } => {
-                self.existing_col(*tenant, *col)?;
-                let key = (*tenant, *col, doc_key.clone());
-                self.claim_doc(&key)?;
-                let cur = self.state.doc(*tenant, *col, doc_key);
-                let current = cur.present().then_some(cur.version);
-                if current != *expected_version {
-                    return Err(ContextraError::Conflict(
-                        format!(
-                            "FCW manifest version mismatch on t:{}:c:{}:dm: expected {:?}, current {:?}",
-                            tenant.as_u64(),
-                            col.as_u32(),
-                            expected_version,
-                            current
-                        )
-                        .into(),
-                    ));
-                }
-                let mut version = self.state.next_version(*tenant, *col, doc_key);
-                let mut slots = cur.slots;
-                let mut gen = cur.gen;
-                if let Some((m_gen, m_slots, m_version)) = manifest_fields(manifest_bytes)? {
-                    // Das Manifest trägt die bei der Zulassung vergebene Version. Nach einem
-                    // Absturz zwischen WAL-Schnitt und Snapshot kennt der Replay die Quelle noch,
-                    // die Zulassung hatte sie schon vergessen; beide müssen gleich zählen.
-                    version = version.max(m_version);
-                    if m_gen != gen {
-                        // Slots einer anderen Generation sind mit dem Wechsel gegenstandslos.
-                        slots.clear();
-                        gen = m_gen;
-                    }
-                    slots.extend(m_slots);
-                }
-                self.set_doc(
-                    key,
-                    DocState {
-                        state: SourceState::Active,
-                        version,
-                        gen,
-                        slots,
-                    },
-                );
-                Ok(())
+            } => self.apply_put_manifest(*tenant, *col, *expected_version, doc_key, manifest_bytes),
+            WalOp::DropCollection { tenant, col } => self.apply_drop_collection(*tenant, *col),
+        }
+    }
+
+    fn apply_put_record(
+        &mut self,
+        tenant: TenantId,
+        col: CatalogColId,
+        gen: GenerationId,
+        slot: ChunkSlot,
+    ) -> Result<()> {
+        let mut meta = self.existing_col(tenant, col)?;
+        require_current_gen(&meta, gen)?;
+        if slot.as_u32() < meta.next_slot {
+            return Err(ContextraError::invalid_input(format!(
+                "PutRecord slot {} below next_slot {}",
+                slot.as_u32(),
+                meta.next_slot
+            )));
+        }
+        meta.next_slot = slot.as_u32().checked_add(1).ok_or_else(|| {
+            ContextraError::limit_exceeded(u32::MAX as usize, "ChunkSlot u32 overflow")
+        })?;
+        self.set_col((tenant, col), meta);
+        Ok(())
+    }
+
+    fn apply_put_vector(
+        &mut self,
+        tenant: TenantId,
+        col: CatalogColId,
+        slot: ChunkSlot,
+        dim: u32,
+        values: &[f32],
+    ) -> Result<()> {
+        let meta = self.existing_col(tenant, col)?;
+        let bound = meta.fingerprint.as_ref().map(|(d, _)| *d);
+        if bound != Some(dim) || values.len() != dim as usize {
+            return Err(ContextraError::EmbeddingDimensionMismatch {
+                expected: bound.unwrap_or(0) as usize,
+                got: values.len(),
+            });
+        }
+        if slot.as_u32() >= meta.next_slot {
+            return Err(ContextraError::invalid_input(
+                "PutVector for unallocated slot",
+            ));
+        }
+        Ok(())
+    }
+
+    fn apply_put_sealed_vector(
+        &mut self,
+        tenant: TenantId,
+        col: CatalogColId,
+        slot: ChunkSlot,
+        dim: u32,
+        sealed_bytes: &[u8],
+    ) -> Result<()> {
+        let meta = self.existing_col(tenant, col)?;
+        let bound = meta.fingerprint.as_ref().map(|(d, _)| *d);
+        if bound != Some(dim) {
+            return Err(ContextraError::EmbeddingDimensionMismatch {
+                expected: bound.unwrap_or(0) as usize,
+                got: dim as usize,
+            });
+        }
+        if slot.as_u32() >= meta.next_slot {
+            return Err(ContextraError::invalid_input(
+                "PutSealedVector for unallocated slot",
+            ));
+        }
+        crate::record::decode_sealed_value(sealed_bytes)?;
+        Ok(())
+    }
+
+    fn apply_retire(
+        &mut self,
+        tenant: TenantId,
+        col: CatalogColId,
+        gen: GenerationId,
+        slot: ChunkSlot,
+    ) -> Result<()> {
+        let meta = self.existing_col(tenant, col)?;
+        require_current_gen(&meta, gen)?;
+        let key = (tenant, col, slot);
+        if slot.as_u32() >= meta.next_slot || self.state.retired.contains_key(&key) {
+            return Err(ContextraError::invalid_input(format!(
+                "Retire slot {} for t:{}:c:{} is not live (next_slot {})",
+                slot.as_u32(),
+                tenant.as_u64(),
+                col.as_u32(),
+                meta.next_slot
+            )));
+        }
+        // Die Sequenz steht erst bei `commit` fest.
+        self.state.retired.insert(key, CommitSeq::ZERO);
+        self.undo.push(Undo::RetiredInserted(key));
+        Ok(())
+    }
+
+    fn apply_put_manifest(
+        &mut self,
+        tenant: TenantId,
+        col: CatalogColId,
+        expected_version: Option<u64>,
+        doc_key: &DocKey,
+        manifest_bytes: &[u8],
+    ) -> Result<()> {
+        self.existing_col(tenant, col)?;
+        let key = (tenant, col, doc_key.clone());
+        self.claim_doc(&key)?;
+        let cur = self.state.doc(tenant, col, doc_key);
+        let current = cur.present().then_some(cur.version);
+        if current != expected_version {
+            return Err(ContextraError::Conflict(
+                format!(
+                    "FCW manifest version mismatch on t:{}:c:{}:dm: expected {:?}, current {:?}",
+                    tenant.as_u64(),
+                    col.as_u32(),
+                    expected_version,
+                    current
+                )
+                .into(),
+            ));
+        }
+        let mut version = self.state.next_version(tenant, col, doc_key);
+        let mut slots = cur.slots;
+        let mut gen = cur.gen;
+        if let Some((m_gen, m_slots, m_version)) = manifest_fields(manifest_bytes)? {
+            // Das Manifest trägt die bei der Zulassung vergebene Version. Nach einem
+            // Absturz zwischen WAL-Schnitt und Snapshot kennt der Replay die Quelle noch,
+            // die Zulassung hatte sie schon vergessen; beide müssen gleich zählen.
+            version = version.max(m_version);
+            if m_gen != gen {
+                // Slots einer anderen Generation sind mit dem Wechsel gegenstandslos.
+                slots.clear();
+                gen = m_gen;
             }
-            WalOp::DropCollection { tenant, col } => {
-                let col_key = (*tenant, *col);
-                let old_meta = self
-                    .state
-                    .cols
-                    .remove(&col_key)
-                    .ok_or_else(|| not_found(*tenant, *col))?;
-                self.undo.push(Undo::Col(col_key, Some(old_meta.clone())));
+            slots.extend(m_slots);
+        }
+        self.set_doc(
+            key,
+            DocState {
+                state: SourceState::Active,
+                version,
+                gen,
+                slots,
+            },
+        );
+        Ok(())
+    }
 
-                let matching_name =
-                    self.state.names.iter().find_map(|((t, name), &c)| {
-                        (*t == *tenant && c == *col).then(|| name.clone())
-                    });
-                if let Some(name) = matching_name {
-                    self.set_name((*tenant, name), None);
-                }
+    fn apply_drop_collection(&mut self, tenant: TenantId, col: CatalogColId) -> Result<()> {
+        let col_key = (tenant, col);
+        let old_meta = self
+            .state
+            .cols
+            .remove(&col_key)
+            .ok_or_else(|| not_found(tenant, col))?;
+        self.undo.push(Undo::Col(col_key, Some(old_meta.clone())));
 
-                // Alle Quellen dieser Collection entfernen; `next_col_ids` bleibt strikt unverändert
-                // (kein ABA bei Neuanlage gleichen Namens).
-                let doc_keys: Vec<DocMapKey> = self
-                    .state
-                    .docs
-                    .keys()
-                    .filter(|(t, c, _)| *t == *tenant && *c == *col)
-                    .cloned()
-                    .collect();
-                for dk in doc_keys {
-                    if let Some(prev) = self.state.docs.remove(&dk) {
-                        self.undo.push(Undo::Doc(dk, Some(prev)));
-                    }
-                }
+        let matching_name = self
+            .state
+            .names
+            .iter()
+            .find_map(|((t, name), &c)| (*t == tenant && c == col).then(|| name.clone()));
+        if let Some(name) = matching_name {
+            self.set_name((tenant, name), None);
+        }
 
-                // Alle retirten Slots der aktiven Generation entfernen.
-                let removed_retired: Vec<(SlotKey, CommitSeq)> = self
-                    .state
-                    .retired
-                    .range((*tenant, *col, ChunkSlot(0))..=(*tenant, *col, ChunkSlot(u32::MAX)))
-                    .map(|(k, s)| (*k, *s))
-                    .collect();
-                for (k, _) in &removed_retired {
-                    self.state.retired.remove(k);
-                }
-                if !removed_retired.is_empty() {
-                    self.undo
-                        .push(Undo::RetiredRemoved(old_meta.generation, removed_retired));
-                }
-
-                if let Some(prev_cutover) = self.state.cutover_seqs.0.remove(&col_key) {
-                    self.undo.push(Undo::CutoverRemoved(col_key, prev_cutover));
-                }
-                Ok(())
+        // Alle Quellen dieser Collection entfernen; `next_col_ids` bleibt strikt unverändert
+        // (kein ABA bei Neuanlage gleichen Namens).
+        let doc_keys: Vec<DocMapKey> = self
+            .state
+            .docs
+            .keys()
+            .filter(|(t, c, _)| *t == tenant && *c == col)
+            .cloned()
+            .collect();
+        for dk in doc_keys {
+            if let Some(prev) = self.state.docs.remove(&dk) {
+                self.undo.push(Undo::Doc(dk, Some(prev)));
             }
         }
+
+        // Alle retirten Slots der aktiven Generation entfernen.
+        let removed_retired: Vec<(SlotKey, CommitSeq)> = self
+            .state
+            .retired
+            .range((tenant, col, ChunkSlot(0))..=(tenant, col, ChunkSlot(u32::MAX)))
+            .map(|(k, s)| (*k, *s))
+            .collect();
+        for (k, _) in &removed_retired {
+            self.state.retired.remove(k);
+        }
+        if !removed_retired.is_empty() {
+            self.undo
+                .push(Undo::RetiredRemoved(old_meta.generation, removed_retired));
+        }
+
+        if let Some(prev_cutover) = self.state.cutover_seqs.0.remove(&col_key) {
+            self.undo.push(Undo::CutoverRemoved(col_key, prev_cutover));
+        }
+        Ok(())
     }
 
     fn claim_doc(&mut self, key: &DocMapKey) -> Result<()> {
@@ -1500,5 +1546,215 @@ mod tests {
         s.apply_batch(CommitSeq::from_wire(5), &[catalog_put(t(), &name, new_id)])
             .unwrap();
         assert_eq!(s.col_id(t(), &name), Some(CatalogColId(2)));
+    }
+
+    #[test]
+    fn unknown_collection_rejected_without_state_change() {
+        let mut s = created();
+        let before = s.clone();
+        let missing = CatalogColId(99);
+        let ops = [
+            WalOp::PutRecord {
+                tenant: t(),
+                col: missing,
+                gen: GenerationId::INITIAL,
+                slot: ChunkSlot(0),
+                record_bytes: Bytes::new(),
+            },
+            WalOp::PutVector {
+                tenant: t(),
+                col: missing,
+                slot: ChunkSlot(0),
+                dim: 3,
+                values: vec![1.0, 2.0, 3.0],
+            },
+            WalOp::PutSealedVector {
+                tenant: t(),
+                col: missing,
+                slot: ChunkSlot(0),
+                dim: 3,
+                sealed_bytes: Bytes::from_static(&[0x81, 0x00]),
+            },
+            WalOp::Retire {
+                tenant: t(),
+                col: missing,
+                gen: GenerationId::INITIAL,
+                slot: ChunkSlot(0),
+            },
+            WalOp::PutManifest {
+                tenant: t(),
+                col: missing,
+                expected_version: None,
+                doc_key: dk(),
+                manifest_bytes: Bytes::new(),
+            },
+            WalOp::DropCollection {
+                tenant: t(),
+                col: missing,
+            },
+        ];
+        for op in ops {
+            assert!(
+                matches!(s.apply_batch(SEQ, &[op]), Err(ContextraError::NotFound(_))),
+                "erwartet NotFound für unbekannte Collection"
+            );
+            assert_eq!(s, before);
+        }
+    }
+
+    #[test]
+    fn put_vector_and_sealed_vector_validate_dim_and_slot() {
+        let mut s = created();
+        let col = CatalogColId(1);
+        s.apply_batch(
+            SEQ,
+            &[
+                WalOp::KvPut {
+                    key: fingerprint_key(t(), col),
+                    value: Bytes::from_static(&[3, 0, 0, 0, 9]),
+                },
+                WalOp::PutRecord {
+                    tenant: t(),
+                    col,
+                    gen: GenerationId::INITIAL,
+                    slot: ChunkSlot(0),
+                    record_bytes: Bytes::new(),
+                },
+            ],
+        )
+        .unwrap();
+
+        s.apply_batch(
+            SEQ,
+            &[WalOp::PutVector {
+                tenant: t(),
+                col,
+                slot: ChunkSlot(0),
+                dim: 3,
+                values: vec![1.0, 2.0, 3.0],
+            }],
+        )
+        .unwrap();
+
+        // Dimensions- und Längenfehler werden abgewiesen.
+        assert!(matches!(
+            s.apply_batch(
+                SEQ,
+                &[WalOp::PutVector {
+                    tenant: t(),
+                    col,
+                    slot: ChunkSlot(0),
+                    dim: 2,
+                    values: vec![1.0, 2.0],
+                }]
+            ),
+            Err(ContextraError::EmbeddingDimensionMismatch {
+                expected: 3,
+                got: 2
+            })
+        ));
+        assert!(matches!(
+            s.apply_batch(
+                SEQ,
+                &[WalOp::PutVector {
+                    tenant: t(),
+                    col,
+                    slot: ChunkSlot(0),
+                    dim: 3,
+                    values: vec![1.0, 2.0],
+                }]
+            ),
+            Err(ContextraError::EmbeddingDimensionMismatch {
+                expected: 3,
+                got: 2
+            })
+        ));
+
+        // Nicht allozierter Slot wird abgewiesen.
+        assert!(s
+            .apply_batch(
+                SEQ,
+                &[WalOp::PutVector {
+                    tenant: t(),
+                    col,
+                    slot: ChunkSlot(1),
+                    dim: 3,
+                    values: vec![1.0, 2.0, 3.0],
+                }]
+            )
+            .is_err());
+
+        // Versiegelter Vektor: falsche Dimension, nicht allozierter Slot und kaputtes Format.
+        assert!(matches!(
+            s.apply_batch(
+                SEQ,
+                &[WalOp::PutSealedVector {
+                    tenant: t(),
+                    col,
+                    slot: ChunkSlot(0),
+                    dim: 4,
+                    sealed_bytes: Bytes::from_static(&[0x81, 0x00]),
+                }]
+            ),
+            Err(ContextraError::EmbeddingDimensionMismatch {
+                expected: 3,
+                got: 4
+            })
+        ));
+        assert!(s
+            .apply_batch(
+                SEQ,
+                &[WalOp::PutSealedVector {
+                    tenant: t(),
+                    col,
+                    slot: ChunkSlot(1),
+                    dim: 3,
+                    sealed_bytes: Bytes::from_static(&[0x81, 0x00]),
+                }]
+            )
+            .is_err());
+        assert!(s
+            .apply_batch(
+                SEQ,
+                &[WalOp::PutSealedVector {
+                    tenant: t(),
+                    col,
+                    slot: ChunkSlot(0),
+                    dim: 3,
+                    sealed_bytes: Bytes::from_static(&[0x00, 0xFF]),
+                }]
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn duplicate_manifest_op_in_batch_and_idempotent_catalog_put() {
+        let mut s = created();
+        let name = CollectionName::try_new("docs").unwrap();
+        let before = s.clone();
+
+        // Identisches catalog_put ist idempotent; abweichende ID wird abgewiesen.
+        s.apply_batch(SEQ, &[catalog_put(t(), &name, CatalogColId(1))])
+            .unwrap();
+        assert_eq!(s, before);
+        assert!(s
+            .apply_batch(SEQ, &[catalog_put(t(), &name, CatalogColId(2))])
+            .is_err());
+        assert_eq!(s, before);
+
+        // Zwei Manifest-Operationen auf demselben Dokument in einem Batch werden zurückgerollt.
+        let dup_batch = [
+            put_manifest(&[0], None),
+            manifest_delete(t(), CatalogColId(1), &dk()),
+        ];
+        assert!(s.apply_batch(SEQ, &dup_batch).is_err());
+        assert_eq!(s, before);
+
+        // FCW-Konflikt bei falscher `expected_version`.
+        s.apply_batch(SEQ, &[put_manifest(&[0], None)]).unwrap();
+        assert!(matches!(
+            s.apply_batch(SEQ, &[put_manifest(&[1], Some(99))]),
+            Err(ContextraError::Conflict(_))
+        ));
     }
 }

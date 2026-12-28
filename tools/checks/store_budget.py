@@ -69,7 +69,7 @@ FN_DEF_RE = re.compile(
     r"(?:extern\s+\"[^\"]*\"\s+)?"
     r"fn\s+([A-Za-z_][A-Za-z0-9_]*)\b"
 )
-CFG_TEST_RE = re.compile(r"#\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+CFG_ATTR_RE = re.compile(r"#\[\s*cfg\s*\(")
 MOD_DECL_RE = re.compile(
     r"\b(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+([A-Za-z_][A-Za-z0-9_]*)\b"
 )
@@ -263,8 +263,53 @@ def strip_comments_and_strings(source: str) -> str:
     return "".join(out)
 
 
+def _split_top_level_args(expr: str) -> list[str]:
+    """Zerlegt Komma-getrennte cfg-Argumente auf oberster Klammerebene."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(expr):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(expr[start:idx].strip())
+            start = idx + 1
+    tail = expr[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def is_cfg_test_attr(line: str) -> bool:
+    """Erkennt reine Test-Module wie `#[cfg(test)]` und `#[cfg(all(test, ...))]`.
+
+    Schließt `#[cfg(any(test, feature = "..."))]` sowie `not(test)` bewusst aus.
+    """
+    for m in CFG_ATTR_RE.finditer(line):
+        pos = m.end()
+        depth = 1
+        while pos < len(line) and depth > 0:
+            if line[pos] == "(":
+                depth += 1
+            elif line[pos] == ")":
+                depth -= 1
+            pos += 1
+        if depth != 0:
+            continue
+        inner = line[m.end() : pos - 1].strip()
+        if inner == "test":
+            return True
+        if inner.startswith("all(") and inner.endswith(")"):
+            args = _split_top_level_args(inner[4:-1])
+            if "test" in args:
+                return True
+    return False
+
+
 def find_cfg_test_lines(cleaned: str) -> set[int]:
-    """Findet alle 1-basierten Zeilennummern innerhalb von inline #[cfg(test)] mod ...-Blöcken."""
+    """Findet alle 1-basierten Zeilennummern innerhalb von inline #[cfg(test)] / #[cfg(all(test, ...))] mod ...-Blöcken."""
     excluded: set[int] = set()
     lines = cleaned.splitlines()
     n = len(lines)
@@ -272,7 +317,7 @@ def find_cfg_test_lines(cleaned: str) -> set[int]:
 
     while i < n:
         line = lines[i]
-        if CFG_TEST_RE.search(line):
+        if is_cfg_test_attr(line):
             # Suche nach dem zugehörigen mod-Item (erlaube Attribute/Leerzeilen dazwischen).
             j = i
             # Falls #[cfg(test)] und mod in derselben Zeile stehen, starte direkt bei i.
@@ -808,6 +853,16 @@ def self_test() -> None:
                 "        let _ = Csg2::default();",
                 "    }",
                 "}",
+                "#[cfg(all(test, not(contextra_loom)))]",
+                "#[allow(clippy::unwrap_used)]",
+                "mod extra_tests {",
+                "    fn long_test_fn() {",
+            ]
+            + ["        let _ = 1;"] * 120
+            + [
+                "        let _ = tokio::runtime::Runtime::new();",
+                "    }",
+                "}",
             ]
         )
         (src / "wal" / "mod.rs").write_text(wal_body + "\n", encoding="utf-8")
@@ -816,7 +871,9 @@ def self_test() -> None:
         (src / "lsm" / "mod.rs").write_text(
             "use crate::wal::long_fn;\n"
             "use crate::io_seam::Env;\n"
-            "pub fn use_wal() { let _ = RankedMutex::new(0); let _ = CSG2; }\n",
+            "pub fn use_wal() { let _ = RankedMutex::new(0); let _ = CSG2; }\n"
+            "#[cfg(any(test, feature = \"test-hooks\"))]\n"
+            "mod hooks { pub fn hook() {} }\n",
             encoding="utf-8",
         )
 
@@ -857,6 +914,13 @@ def self_test() -> None:
         assert deps["scc_cycles"] == [["io_seam", "lsm", "wal"]], (
             f"Erwartet SCC [io_seam, lsm, wal], got {deps['scc_cycles']}"
         )
+
+        # is_cfg_test_attr-Grenzfälle
+        assert is_cfg_test_attr("#[cfg(test)]")
+        assert is_cfg_test_attr("#[cfg(all(test, not(contextra_loom)))]")
+        assert not is_cfg_test_attr('#[cfg(any(test, feature = "test-hooks"))]')
+        assert not is_cfg_test_attr('#[cfg(all(not(contextra_loom), any(test, feature = "test-hooks")))]')
+        assert not is_cfg_test_attr("#[cfg(all(not(test), debug_assertions))]")
 
     print("store_budget: self-test ok")
 

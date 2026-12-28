@@ -512,10 +512,13 @@ Nach `R1–R9` (`414c1b037`, `96ee88a61`) liegt `contextra-store/src` bei **41.4
 | `W3` | `W3-F` | `lsm/actor/applier.rs`: `B-582` behoben + `run_applier_task` 183→53 Z. | erledigt |
 | `W3` | `W3-G` | `erasure/journal/{store,codec,tests}.rs`: `open_with_key_options` 410→132 Z., `encode_body` 251→33 Z., `decode_body` 206→14 Z. + 3 Randfall-Tests | erledigt |
 | `W3` | `W3-H` | `sstable/reader.rs` (`parse_footer` 208→52 Z. + 4 Randfall-Tests) & `lsm/ops/cutover.rs` (`stage_collection` 206→45 Z.) | erledigt |
+| `W3` | `W3-I` | `catalog/state.rs`: `apply` ~212→41 Z. (6 Handler ≤53 Z.) + 3 Randfall-Tests | erledigt |
+| `W3` | `W3-J` | `compaction/engine.rs`: `merge_sstables_inner` 197→123 Z., `execute_compaction_for_candidates` 156→83 Z. + 2 Randfall-Tests | erledigt |
 | `W3` | `W3-C` | `compaction/fade.rs` (`B-535`) | offen |
 | `W4` | `W4-A1` | `RankedRwLock::read_all` + `RANK_MEMTABLE_SHARDS = 50` / `RANK_BLOCK_CACHE = 52` in `locking/ranked_mutex.rs` angelegt; `memtable`/`block_cache` brauchen `&mut LockScope`-Signatur (`D-194`) | erledigt (API) |
 | `W4` | `W4-A/B` | Migration `lock_order.rs` (118 Refs) → Compile-Time-`RankedMutex` (`B-533`) | offen |
 | `W5` | `W5-A..E` | `0 tokio` in Ring 1 (`B-541`): synchrone `io_seam`/`sstable`, `CommitActor` (`std::thread`) + `CommitTicket`, `MaintActor` | offen |
-| `W6` | `W6-A..C` | 19 ungenutzte `pub mod` auf `pub(crate)`, Test-Helfer gaten, Endabnahme `B-539` | offen |
+| `W6` | `W6-A` | 6 ungenutzte `pub mod` in `lib.rs` auf `pub(crate)` verengt; `store_budget.py` `#[cfg(all(test, ...))]`-Fix (42.782 nichtleere / 37.548 Prod-Codezeilen, ≥150 Z.: 5) | erledigt |
+| `W6` | `W6-B/C` | `io_budget`/`locking` auf `pub(crate)` (inkl. Totcode-Prüfung in `io_budget.rs`), Endabnahme `B-539` | offen |
 
 **Hinweis AP8-E2E (`task-191`, 2026-12-28):** `acceptance_t01_t12` **7/7**, `e2e.rs` **7/7**, `b1003_cli_encrypted_erase_survives_sigkill` **ok**, `b1003_cli_erase_leaves_no_canary` **ok**. `b1003_cli_erase_survives_sigkill` hing > 40 min und wurde abgebrochen (Ursache separat untersuchen!).
