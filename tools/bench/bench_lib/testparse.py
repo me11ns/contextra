@@ -21,10 +21,6 @@ _NX_SUMMARY = re.compile(r"^\s*Summary \[[^\]]*\]\s+(\d+)(?:/(\d+))? tests? run:
 _PANIC = re.compile(r"^\s*thread '.*' (?:\(\d+\) )?panicked at (.+?):?\s*$")
 
 
-def is_nextest(text: str) -> bool:
-    return bool(_NX_START.search(_ANSI.sub("", text)))
-
-
 def tests_executed(text: str) -> int:
     """Ausgefuehrte Tests laut cargo- oder nextest-Zusammenfassung; 0 heisst: nichts nachgewiesen."""
     cargo = sum(int(a) + int(b) for a, b in re.findall(r"^test result: \w+\. (\d+) passed; (\d+) failed", text, re.M))
@@ -108,15 +104,6 @@ def classify_runs(results: list, labels_main: list, known_red: bool = False) -> 
     if "FAILED" in other:
         return "flaky" if main else "rot"
     return ""
-
-
-def features_for(manifest: dict, defined=None, required=()) -> list:
-    """Test-Features eines Crates: definierte TEST_FEATURES plus required-features aller Test-Ziele."""
-    defined = set(defined if defined is not None else (manifest.get("features") or {}))
-    req = set(required)
-    for t in manifest.get("test") or []:
-        req.update(t.get("required-features") or [])
-    return sorted({f for f in TEST_FEATURES if f in defined} | req)
 
 
 def loom_cfg(crate_dir: Path) -> str:

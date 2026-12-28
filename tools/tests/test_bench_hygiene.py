@@ -40,20 +40,6 @@ class HygieneGateTest(unittest.TestCase):
         self.assertIn("nicht entscheidungsfaehig", hygiene.repetition_gate(9, comparison=True))
         self.assertIsNone(hygiene.repetition_gate(10, comparison=True))
 
-    def test_cgroup_memory_current(self):
-        with tempfile.TemporaryDirectory() as d:
-            self.assertIsNone(hygiene.cgroup_memory_current(Path(d)))
-            (Path(d) / "memory.current").write_text("4096\n")
-            self.assertEqual(hygiene.cgroup_memory_current(Path(d)), 4096)
-
-    def test_drop_page_cache_runs_and_reports_missing(self):
-        with tempfile.NamedTemporaryFile() as f:
-            f.write(b"x")
-            f.flush()
-            hygiene.drop_page_cache(Path(f.name))
-        with self.assertRaises(OSError):
-            hygiene.drop_page_cache(Path("/nonexistent/contextra"))
-
 
 if __name__ == "__main__":
     unittest.main()

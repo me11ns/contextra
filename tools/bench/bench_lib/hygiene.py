@@ -83,23 +83,6 @@ def repetition_gate(n: int, *, comparison: bool = False) -> Optional[str]:
     return None
 
 
-def drop_page_cache(path: Path) -> None:
-    """Kaltcache: POSIX_FADV_DONTNEED fuer die Datei (Fehler werden gemeldet)."""
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
-    finally:
-        os.close(fd)
-
-
-def cgroup_memory_current(cgroup_dir: Path) -> Optional[int]:
-    """Bytes aus cgroup-v2 ``memory.current`` (statt VmHWM); None wenn unlesbar."""
-    try:
-        return int((cgroup_dir / "memory.current").read_text().strip())
-    except (OSError, ValueError):
-        return None
-
-
 def cgroup_swap_max(proc_cgroup: Path = Path("/proc/self/cgroup"),
                     root: Path = Path("/sys/fs/cgroup")) -> Optional[str]:
     """Liest memory.swap.max der eigenen cgroup (v2); None = nicht lesbar."""
