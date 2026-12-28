@@ -1,4 +1,5 @@
 use crate::env_source::{process_env_snapshot, EnvSource};
+use crate::io::MAX_SEARCH_QUERY_BYTES;
 use crate::protocol::McpError;
 use serde_json::Value;
 
@@ -41,6 +42,27 @@ pub(crate) fn id_arg(args: &Value) -> Result<&str, McpError> {
         ));
     }
     Ok(id)
+}
+
+/// Pflichtargument `query` der Such- und Recall-Werkzeuge, auf [`MAX_SEARCH_QUERY_BYTES`]
+/// begrenzt.
+pub(crate) fn query_arg(args: &Value) -> Result<&str, McpError> {
+    let query = args
+        .get("query")
+        .ok_or_else(|| McpError::invalid_params("missing required field: 'query'"))?
+        .as_str()
+        .ok_or_else(|| McpError::invalid_params("Invalid params: 'query' must be a string"))?;
+    if query.trim().is_empty() {
+        return Err(McpError::invalid_params("query cannot be empty"));
+    }
+    if query.len() > MAX_SEARCH_QUERY_BYTES {
+        return Err(McpError::invalid_params(format!(
+            "query size exceeds limit: {} bytes > {} limit",
+            query.len(),
+            MAX_SEARCH_QUERY_BYTES
+        )));
+    }
+    Ok(query)
 }
 
 /// Checks whether database write access is explicitly enabled via environment variable `CONTEXTRA_MCP_ALLOW_WRITE`.

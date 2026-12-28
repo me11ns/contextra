@@ -1,10 +1,9 @@
 //! Handler für `contextra_recall` (Kontext-Packer, `D-123`, `D-177`) und `contextra_compact` (`D-95`).
 
-use crate::io::MAX_SEARCH_QUERY_BYTES;
 use crate::protocol::McpError;
 use crate::server::McpServer;
 use crate::store_access::key_to_string;
-use crate::validation::collection_arg;
+use crate::validation::{collection_arg, query_arg};
 use contextra::{RecallOptions, SearchQuery};
 use contextra_types::MAX_SEARCH_K;
 use serde_json::{json, Map, Value};
@@ -36,21 +35,7 @@ impl McpServer {
     /// Die Rahmung erzeugt die Engine (`CollectionHandle::recall`); der Treffertext gilt
     /// immer als untrusted und läuft durch den Prompt-Injection-Guard.
     pub(crate) async fn handle_recall(&self, args: &Value) -> Result<Value, McpError> {
-        let query = args
-            .get("query")
-            .ok_or_else(|| McpError::invalid_params("missing required field: 'query'"))?
-            .as_str()
-            .ok_or_else(|| McpError::invalid_params("Invalid params: 'query' must be a string"))?;
-        if query.trim().is_empty() {
-            return Err(McpError::invalid_params("query cannot be empty"));
-        }
-        if query.len() > MAX_SEARCH_QUERY_BYTES {
-            return Err(McpError::invalid_params(format!(
-                "query size exceeds limit: {} bytes > {} limit",
-                query.len(),
-                MAX_SEARCH_QUERY_BYTES
-            )));
-        }
+        let query = query_arg(args)?;
         let col_name = collection_arg(args)?;
 
         let defaults = RecallOptions::default();

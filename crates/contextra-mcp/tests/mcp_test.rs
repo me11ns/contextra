@@ -736,26 +736,6 @@ async fn test_mcp_prompt_injection_quarantine_modes_integration() {
 }
 
 #[tokio::test]
-async fn mcp_parse_error_returns_rpc_32700() {
-    let (server, _tmp) = setup_app().await;
-    let req = JsonRpcRequest {
-        jsonrpc: "2.0".to_string(),
-        id: Some(json!(1)),
-        method: "invalid json method".into(),
-        params: json!({}),
-    };
-
-    // Testing stdio parse error logic directly or via handle / malformed request
-    let err_resp =
-        contextra_mcp::protocol::JsonRpcResponse::err(None, -32700, "Parse error: invalid json");
-    assert_eq!(err_resp.error.as_ref().unwrap().code, -32700);
-
-    // Also testing unknown method returns -32601
-    let response = server.handle(req).await;
-    assert_eq!(response.error.as_ref().unwrap().code, -32601);
-}
-
-#[tokio::test]
 async fn mcp_method_not_found_returns_32601() {
     let (server, _tmp) = setup_app().await;
     let response = server
@@ -867,6 +847,27 @@ async fn test_invalid_collection_name_returns_error() {
     assert_eq!(res_val["result"]["isError"], true);
     let err_msg = res_val["result"]["content"][0]["text"].as_str().unwrap();
     assert!(err_msg.contains("forbidden characters"));
+}
+
+/// `B-828`: Ein ungültiges Betriebsprofil bricht den Start ab.
+#[tokio::test]
+async fn b828_ungueltiges_profil_bricht_den_start_ab() {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_contextra-mcp-server"))
+        .arg("--data-dir")
+        .arg(tmp.path())
+        .env("CONTEXTRA_PROFILE", "regulatet")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .expect("run contextra-mcp-server");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("unbekanntes Betriebsprofil `regulatet`"),
+        "{stderr}"
+    );
 }
 
 #[tokio::test]

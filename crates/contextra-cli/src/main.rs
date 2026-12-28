@@ -11,14 +11,21 @@ use std::process::ExitCode;
 use contextra_cli::error::{CliError, EXIT_POLICY};
 use contextra_cli::{commands, config, mcp, parse, take_key_file, Command, USAGE};
 use contextra_mcp::key_source;
+use contextra_mcp::runtime_helpers::PROFILE_VAR;
 use tracing_subscriber::EnvFilter;
 
 /// Umgebung ohne Nicht-UTF-8-Einträge. `std::env::vars()` würde dort paniken (CL-4).
 fn environment() -> BTreeMap<String, String> {
     std::env::vars_os()
-        .filter_map(|(k, v)| match (k.into_string(), v.into_string()) {
-            (Ok(k), Ok(v)) => Some((k, v)),
-            _ => None,
+        .filter_map(|(k, v)| {
+            let k = k.into_string().ok()?;
+            let v = match v.into_string() {
+                Ok(v) => v,
+                // Ein unlesbares Profil ist ein unbekanntes, nie der Standard (`B-828`).
+                Err(v) if k == PROFILE_VAR => v.to_string_lossy().into_owned(),
+                Err(_) => return None,
+            };
+            Some((k, v))
         })
         .collect()
 }

@@ -54,3 +54,8 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 - **Verifiziert** (`cargo test -p contextra-cli -p contextra-mcp --locked`, je Befund Rot-Probe durch Zurücknehmen der Änderung): `B-863` bis `B-870` und `B-873` wie in der Prüfwelle übernommen; Tests in `tests/output_safety.rs`, `tests/mcp_signal.rs` und den Modultests.
 - **`B-871` (entschieden):** `doctor` und `search` legen wie die Löschbefehle keinen Store an. Fehlender Pfad: Exit `3`; nicht erreichbarer Pfad (unter einer Datei): Exit `1`, wie `e2e` es verlangt. `ingest` und `mcp` legen weiter an.
 - **Laufzeit:** `tests/erase_batch.rs` braucht im Debug-Build rund 11 Minuten, `tests/ops_commands.rs` rund 6.
+
+## Stand 2026-12-28 (OPT-Fassade, ohne Cargo, nur statisch geprüft)
+
+- `drop-collection`, `erase-tenant` und `purge` schließen über `finish_scope_erase` ab (ein Exit-Code-Weg). `contextra mcp` läuft über `McpServer::serve_until_closed`. Befehle, Optionen, Codes und Ausgaben sind unverändert.
+

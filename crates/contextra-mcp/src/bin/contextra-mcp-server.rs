@@ -6,7 +6,7 @@
 // SIEHE AUCH:  ADR-010, crates/contextra-mcp/src/lib.rs
 
 use contextra_mcp::runtime_helpers::{
-    self, DataDirError, Platform, DATA_DIR_VAR, EXIT_FINDING, LEGACY_DIR,
+    self, DataDirError, Platform, ServeError, DATA_DIR_VAR, EXIT_FINDING, LEGACY_DIR, PROFILE_VAR,
 };
 use contextra_mcp::{key_source, EmbeddingConfig, McpServer, NoEmbedder};
 use contextra_types::ContextraError;
@@ -16,10 +16,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
-
-/// Zeitlimit für den geordneten Abbau der periodischen Bereinigungsaufgabe (`B-806`).
-const PURGE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug)]
 struct ServerExit {
@@ -141,6 +137,14 @@ fn path_env_from(
             found.insert(DATA_DIR_VAR.to_string(), text);
             continue;
         }
+        if name.as_os_str() == PROFILE_VAR {
+            // Verlustbehaftet statt verworfen: Nicht-UTF-8 ist so ein unbekanntes Profil.
+            found.insert(
+                PROFILE_VAR.to_string(),
+                value.to_string_lossy().into_owned(),
+            );
+            continue;
+        }
         for key in ["XDG_DATA_HOME", "HOME", "LOCALAPPDATA"] {
             if name.as_os_str() == key {
                 if let Ok(text) = value.into_string() {
@@ -257,6 +261,12 @@ async fn run() -> Result<(), ServerExit> {
         .map_err(|e| ServerExit::failure(format!("Arbeitsverzeichnis unbekannt: {e}")))?;
     let path_env = path_env()?;
     let data_dir = resolve_data_dir(cli.data_dir, &path_env, &cwd)?;
+    // Vor jedem Schreiben: Ein Tippfehler darf weder Verzeichnis noch Store anlegen.
+    let profile = runtime_helpers::resolve_profile(None, &path_env).map_err(|why| {
+        ServerExit::failure(format!(
+            "{why}; gültig: micro, edge, standard, regulated ({PROFILE_VAR})"
+        ))
+    })?;
 
     let mut config = EmbeddingConfig::from_env();
     if let Some(val) = cli.provider {
@@ -269,13 +279,9 @@ async fn run() -> Result<(), ServerExit> {
             .map_err(ServerExit::from_display)?;
     }
     key_source::create_data_dir(&data_dir).map_err(ServerExit::from_display)?;
-    // Wie `contextra mcp`: Platz-Reserve aktivieren (`B-811`, `D-98`, `INV-ENOSPC-1`).
-    let builder = contextra::builder(&data_dir).with_erase_reserve(true);
-    let db = key_source::with_key_source(builder, &key_env)
-        .map_err(ServerExit::from_display)?
-        .build()
+    let db = runtime_helpers::open_store(&data_dir, &key_env, profile, |builder| builder)
         .await
-        .map_err(|e| ServerExit::from_display(key_source::explain_open_error(e, &key_env)))?;
+        .map_err(ServerExit::from_display)?;
 
     // D-48: ohne Provider degradiert starten; ein unbekannter Name bleibt ein Fehler.
     let embedder = if config.provider_opt().is_some() {
@@ -284,17 +290,11 @@ async fn run() -> Result<(), ServerExit> {
         tracing::warn!("Kein Embedding-Provider konfiguriert, degradierter Modus (BM25)");
         NoEmbedder::shared()
     };
-    let db = Arc::new(db);
-    let server = Arc::new(
-        McpServer::with_write_permission(db, embedder, perms.allow_write)
-            .map_err(ServerExit::from_display)?
-            .with_erase_enabled(perms.allow_erase),
-    );
+    let server = McpServer::with_write_permission(Arc::new(db), embedder, perms.allow_write)
+        .map_err(ServerExit::from_display)?
+        .with_erase_enabled(perms.allow_erase);
 
     let shutdown = shutdown_signal()?;
-    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-    let mut purge_task = tokio::spawn(Arc::clone(&server).run_purge_schedule_until(stop_rx));
-
     tracing::info!(
         data_dir = %data_dir.display(),
         allow_write = perms.allow_write,
@@ -302,67 +302,15 @@ async fn run() -> Result<(), ServerExit> {
         provider = %config.provider,
         "Contextra MCP-Server gestartet (stdio transport)"
     );
-    let stdio_res = Arc::clone(&server).run_stdio_until(shutdown).await;
-
-    // Bereinigungsaufgabe immer vor `close()` beenden, damit alle `Arc`-Referenzen frei sind.
-    let _ = stop_tx.send_replace(true);
-    match tokio::time::timeout(PURGE_SHUTDOWN_TIMEOUT, &mut purge_task).await {
-        Ok(Ok(())) => {}
-        Ok(Err(join_err)) => {
-            tracing::warn!(error = %join_err, "Bereinigungsaufgabe beim Beenden gescheitert");
-        }
-        Err(_elapsed) => {
-            tracing::warn!(
-                timeout_s = PURGE_SHUTDOWN_TIMEOUT.as_secs(),
-                "Bereinigungsaufgabe beim Beenden zeitüberschritten, wird abgebrochen"
-            );
-            purge_task.abort();
-            if let Err(join_err) = purge_task.await {
-                if !join_err.is_cancelled() {
-                    tracing::warn!(
-                        error = %join_err,
-                        "Bereinigungsaufgabe nach Abbruch gescheitert"
-                    );
-                }
+    // Ohne Nachholen: Dieses Binary baut im Release keinen Embedding-Provider (`B-825`).
+    runtime_helpers::serve_until_closed(server, shutdown, false, profile)
+        .await
+        .map_err(|e| match e {
+            ServeError::Close(close_err) => ServerExit::close_failure(&close_err),
+            ServeError::Transport(io_err) => {
+                ServerExit::failure(format!("Transport abgebrochen: {io_err}"))
             }
-        }
-    }
-
-    let close_res = match Arc::try_unwrap(server) {
-        Ok(server) => match Arc::try_unwrap(server.into_db()) {
-            Ok(db) => db.close().await,
-            Err(shared_db) => Err(ContextraError::Internal(
-                format!(
-                    "Datenbank beim Beenden noch {}x referenziert; close() nicht möglich",
-                    Arc::strong_count(&shared_db)
-                )
-                .into(),
-            )),
-        },
-        Err(shared_server) => Err(ContextraError::Internal(
-            format!(
-                "MCP-Server beim Beenden noch {}x referenziert; close() nicht möglich",
-                Arc::strong_count(&shared_server)
-            )
-            .into(),
-        )),
-    };
-
-    match (stdio_res, close_res) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Ok(()), Err(close_err)) => Err(ServerExit::close_failure(&close_err)),
-        (Err(io_err), close_res) => {
-            if let Err(close_err) = close_res {
-                tracing::error!(
-                    error = %close_err,
-                    "Abschluss nach Transportfehler ebenfalls gescheitert"
-                );
-            }
-            Err(ServerExit::failure(format!(
-                "Transport abgebrochen: {io_err}"
-            )))
-        }
-    }
+        })
 }
 
 #[cfg(test)]
@@ -505,5 +453,27 @@ mod tests {
         // Explizites Argument darf das Legacy-Verzeichnis weiter nutzen.
         let explicit = resolve_data_dir(Some(tmp.path().join(LEGACY_DIR)), &e, tmp.path());
         assert!(explicit.is_ok());
+    }
+
+    /// `B-828`: Dieselbe Umgebung ergibt dieselbe Löschfrist wie bei `contextra mcp`.
+    #[test]
+    fn b828_profil_der_umgebung_bestimmt_die_loeschfrist() {
+        let vars = |value: OsString| [(OsString::from("CONTEXTRA_PROFILE"), value)].into_iter();
+        let env = path_env_from(vars("regulated".into())).expect("env");
+        let profile = runtime_helpers::resolve_profile(None, &env).expect("profile");
+        assert_eq!(
+            contextra::PurgeDeadline::for_profile(profile),
+            contextra::PurgeDeadline::Regulated
+        );
+
+        // Nie still der Standard: Unbekanntes und Nicht-UTF-8 sind Fehler.
+        let env = path_env_from(vars("regulatet".into())).expect("env");
+        assert!(runtime_helpers::resolve_profile(None, &env).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            let env = path_env_from(vars(OsString::from_vec(vec![0xff]))).expect("env");
+            assert!(runtime_helpers::resolve_profile(None, &env).is_err());
+        }
     }
 }

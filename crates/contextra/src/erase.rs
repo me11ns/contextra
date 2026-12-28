@@ -112,6 +112,17 @@ impl Default for SourceEraseOptions {
     }
 }
 
+impl SourceEraseOptions {
+    /// Der Teil der Optionen, den der Löschkern kennt.
+    fn engine_options(&self) -> EraseOptions {
+        EraseOptions {
+            reason: self.reason,
+            policy: self.policy.clone(),
+            derived: self.derived,
+        }
+    }
+}
+
 impl From<bool> for SourceEraseOptions {
     fn from(soft: bool) -> Self {
         Self {
@@ -311,12 +322,7 @@ pub async fn drop_collection(
     collection: &CollectionName,
     options: impl Into<SourceEraseOptions>,
 ) -> Result<EraseReport, ContextraError> {
-    let opts = db.validated_erase_options(options)?;
-    let engine_opts = EraseOptions {
-        reason: opts.reason,
-        policy: opts.policy,
-        derived: opts.derived,
-    };
+    let engine_opts = db.validated_erase_options(options)?.engine_options();
     let outcome = db
         .engine
         .drop_collection(db.tenant(), collection, &engine_opts)
@@ -338,12 +344,7 @@ pub async fn erase_tenant(
     db: &crate::Contextra,
     options: impl Into<SourceEraseOptions>,
 ) -> Result<EraseReport, ContextraError> {
-    let opts = db.validated_erase_options(options)?;
-    let engine_opts = EraseOptions {
-        reason: opts.reason,
-        policy: opts.policy,
-        derived: opts.derived,
-    };
+    let engine_opts = db.validated_erase_options(options)?.engine_options();
     let outcome = db.engine.erase_tenant(db.tenant(), &engine_opts).await?;
     Ok(scope_outcome_to_report(outcome, db.encrypted, &db.data_dir))
 }
@@ -468,10 +469,8 @@ pub(crate) async fn verify_erased(
             .filter(|all| !all.is_empty())
             .map(|all| {
                 let mut union: Vec<ErasureException> = Vec::new();
-                for exception in all.into_iter().flatten() {
-                    if !union.contains(exception) {
-                        union.push(exception.clone());
-                    }
+                for exceptions in all {
+                    add_exceptions(&mut union, exceptions);
                 }
                 union
             }),
@@ -595,11 +594,7 @@ pub(crate) async fn erase_batch(
                         report.chunks = report.chunks.saturating_add(outcome.affected_slots);
                     }
                     report.exceptions_unknown |= outcome.exceptions_unknown;
-                    for exception in &outcome.exceptions {
-                        if !report.exceptions.contains(exception) {
-                            report.exceptions.push(exception.clone());
-                        }
-                    }
+                    add_exceptions(&mut report.exceptions, &outcome.exceptions);
                     let mut detail = outcome.clone();
                     detail.stage = reported_stage;
                     details.insert(item.doc_key.clone(), detail);
@@ -635,69 +630,111 @@ pub(crate) async fn erase_batch(
             }
         }
     }
-    let mut results = Vec::with_capacity(keys.len());
-    if let Some(sources) = sources {
-        let mut erased = BTreeSet::new();
-        for (source, found) in sources {
-            let (mut chunks, mut hit, mut failed, mut detail) = (0usize, false, None, None);
-            for key in &found {
-                match by_key.remove(key) {
-                    Some(Ok(n)) => {
-                        chunks = chunks.saturating_add(n);
-                        hit = true;
-                        erased.insert(key.clone());
-                        if let Some(outcome) = details.remove(key) {
-                            merge_outcome(&mut detail, outcome);
-                        }
-                    }
-                    Some(Err(e)) => failed = failed.or(Some(e)),
-                    None => {}
-                }
-            }
-            report.chunks = report.chunks.saturating_add(chunks);
-            let outcome = match failed {
-                Some(e) => Err(e),
-                None if hit => Ok(chunks),
-                // Eine mehrfach genannte Quelle meldet beim zweiten Mal `NotFound`.
-                None => Err(ContextraError::NotFound(format!("{found:?}").into())),
-            };
-            if outcome.is_err() {
-                detail = None;
-                // Eine gescheiterte Quelle darf nicht hinter dem Erfolg der übrigen verschwinden.
-                all_ok &= found.iter().all(|key| erased.contains(key));
-            }
-            results.push(SourceErasure {
-                source,
-                outcome,
-                detail,
-                derived: false,
-            });
-        }
-    } else {
-        let requested = keys.into_iter().map(|key| (key, false));
-        for (key, derived) in requested.chain(derived_keys.into_iter().map(|key| (key, true))) {
-            // Doppelt genannte Schlüssel stehen nur einmal im Bericht.
-            let Some(outcome) = by_key.remove(&key) else {
-                continue;
-            };
-            match &outcome {
-                Ok(n) if !derived => report.chunks = report.chunks.saturating_add(*n),
-                Ok(_) => {}
-                Err(_) => all_ok = false,
-            }
-            results.push(SourceErasure {
-                source: String::from_utf8_lossy(key.as_bytes()).into_owned(),
-                outcome,
-                detail: details.remove(&key),
-                derived,
-            });
-        }
-    }
+    let results = match sources {
+        Some(sources) => entries_by_source(sources, by_key, details, &mut report, &mut all_ok),
+        None => entries_by_key(
+            keys,
+            derived_keys,
+            by_key,
+            details,
+            &mut report,
+            &mut all_ok,
+        ),
+    };
     report.stage = stage.filter(|_| all_ok);
     Ok(BatchEraseReport {
         report,
         sources: results,
     })
+}
+
+/// Ein Berichtseintrag je übergebener Quelle. Scheitert eines ihrer Dokumente, scheitert die
+/// Quelle und `all_ok` fällt, sofern nicht eine andere Quelle dasselbe Dokument gelöscht hat.
+fn entries_by_source(
+    sources: Vec<(String, Vec<DocKey>)>,
+    mut by_key: BTreeMap<DocKey, Result<usize, ContextraError>>,
+    mut details: BTreeMap<DocKey, EraseOutcome>,
+    report: &mut EraseReport,
+    all_ok: &mut bool,
+) -> Vec<SourceErasure> {
+    let mut results = Vec::with_capacity(sources.len());
+    let mut erased = BTreeSet::new();
+    for (source, found) in sources {
+        let (mut chunks, mut hit, mut failed, mut detail) = (0usize, false, None, None);
+        for key in &found {
+            match by_key.remove(key) {
+                Some(Ok(n)) => {
+                    chunks = chunks.saturating_add(n);
+                    hit = true;
+                    erased.insert(key.clone());
+                    if let Some(outcome) = details.remove(key) {
+                        merge_outcome(&mut detail, outcome);
+                    }
+                }
+                Some(Err(e)) => failed = failed.or(Some(e)),
+                None => {}
+            }
+        }
+        report.chunks = report.chunks.saturating_add(chunks);
+        let outcome = match failed {
+            Some(e) => Err(e),
+            None if hit => Ok(chunks),
+            // Eine mehrfach genannte Quelle meldet beim zweiten Mal `NotFound`.
+            None => Err(ContextraError::NotFound(format!("{found:?}").into())),
+        };
+        if outcome.is_err() {
+            detail = None;
+            // Eine gescheiterte Quelle darf nicht hinter dem Erfolg der übrigen verschwinden.
+            *all_ok &= found.iter().all(|key| erased.contains(key));
+        }
+        results.push(SourceErasure {
+            source,
+            outcome,
+            detail,
+            derived: false,
+        });
+    }
+    results
+}
+
+/// Ein Berichtseintrag je verschiedenem Schlüssel, danach die mitgelöschten Ableitungen.
+fn entries_by_key(
+    keys: Vec<DocKey>,
+    derived_keys: Vec<DocKey>,
+    mut by_key: BTreeMap<DocKey, Result<usize, ContextraError>>,
+    mut details: BTreeMap<DocKey, EraseOutcome>,
+    report: &mut EraseReport,
+    all_ok: &mut bool,
+) -> Vec<SourceErasure> {
+    let mut results = Vec::with_capacity(keys.len());
+    let requested = keys.into_iter().map(|key| (key, false));
+    for (key, derived) in requested.chain(derived_keys.into_iter().map(|key| (key, true))) {
+        // Doppelt genannte Schlüssel stehen nur einmal im Bericht.
+        let Some(outcome) = by_key.remove(&key) else {
+            continue;
+        };
+        match &outcome {
+            Ok(n) if !derived => report.chunks = report.chunks.saturating_add(*n),
+            Ok(_) => {}
+            Err(_) => *all_ok = false,
+        }
+        results.push(SourceErasure {
+            source: String::from_utf8_lossy(key.as_bytes()).into_owned(),
+            outcome,
+            detail: details.remove(&key),
+            derived,
+        });
+    }
+    results
+}
+
+/// Vereinigt Ausnahmen ohne Wiederholungen, in der Reihenfolge ihres Auftretens.
+fn add_exceptions(into: &mut Vec<ErasureException>, more: &[ErasureException]) {
+    for exception in more {
+        if !into.contains(exception) {
+            into.push(exception.clone());
+        }
+    }
 }
 
 /// Fasst die Ergebnisse aller Dokumente einer Quelle zusammen; die niedrigste Stufe gilt.
@@ -708,11 +745,7 @@ fn merge_outcome(into: &mut Option<EraseOutcome>, other: EraseOutcome) {
     };
     sum.stage = lower_stage(sum.stage, other.stage);
     sum.affected_slots = sum.affected_slots.saturating_add(other.affected_slots);
-    for exception in other.exceptions {
-        if !sum.exceptions.contains(&exception) {
-            sum.exceptions.push(exception);
-        }
-    }
+    add_exceptions(&mut sum.exceptions, &other.exceptions);
     sum.exceptions_unknown |= other.exceptions_unknown;
     sum.derived_kept = sum.derived_kept.saturating_add(other.derived_kept);
     sum.crypto_erased &= other.crypto_erased;
@@ -724,11 +757,7 @@ async fn erase_in_engine(
     keys: Vec<DocKey>,
     options: &SourceEraseOptions,
 ) -> Result<(Vec<BatchEraseItem>, ErasureMarks), ContextraError> {
-    let engine_options = EraseOptions {
-        reason: options.reason,
-        policy: options.policy.clone(),
-        derived: options.derived,
-    };
+    let engine_options = options.engine_options();
     let level = options.await_level;
     if level == AwaitLevel::Purged {
         col.erase_batch_with_marks(keys, level, &engine_options)
@@ -842,11 +871,7 @@ pub(crate) async fn purge(scan: ScanContext<'_>) -> Result<EraseReport, Contextr
         report.chunks = report.chunks.saturating_add(outcome.affected_slots);
         report.stage = report.stage.map(|s| lower_stage(s, outcome.stage));
         report.exceptions_unknown |= outcome.exceptions_unknown;
-        for exception in outcome.exceptions {
-            if !report.exceptions.contains(&exception) {
-                report.exceptions.push(exception);
-            }
-        }
+        add_exceptions(&mut report.exceptions, &outcome.exceptions);
     }
     let marks = check_disk(&scan, marks, &mut report).await?;
     for (col, keys) in checked {

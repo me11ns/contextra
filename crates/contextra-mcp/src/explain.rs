@@ -31,21 +31,7 @@ impl McpServer {
         let id = id_arg(args)?;
         let col_name = collection_arg(args)?;
 
-        let doc_opt = match self.find_collection(col_name).await? {
-            None => None,
-            Some(col) => match col
-                .get(
-                    &crate::store_access::doc_key(id)?,
-                    &self.principal(),
-                    contextra::ScopeOpts::default(),
-                )
-                .await
-            {
-                Ok(doc) => Some(doc),
-                Err(contextra::ContextraError::NotFound(_)) => None,
-                Err(e) => return Err(McpError::from(e)),
-            },
-        };
+        let doc_opt = self.load_document(col_name, id).await?;
 
         let (provenance_opt, explanation) = match doc_opt {
             Some(doc) => {

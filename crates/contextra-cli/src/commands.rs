@@ -9,14 +9,15 @@ use std::path::{Path, PathBuf};
 
 use contextra::builder::DeploymentProfile;
 use contextra::{
-    AwaitLevel, CollectionName, Contextra, ContextraError, DoctorReport, EraseOptions, EraseStage,
-    ErasureEvidence, ErasureException, ProviderStatus, PurgeDeadline, PurgeSchedule,
+    AwaitLevel, CollectionName, Contextra, ContextraError, DoctorReport, EraseOptions, EraseReport,
+    EraseStage, ErasureEvidence, ErasureException, ProviderStatus, PurgeDeadline, PurgeSchedule,
     SourceEraseOptions,
 };
 use contextra_mcp::key_source;
 pub use contextra_mcp::runtime_helpers::EXIT_FINDING;
 use contextra_mcp::runtime_helpers::{
-    close_conflict_message, has_legal_hold as legal_hold, held_stage,
+    close_conflict_message, has_external_copy as external_copy, has_legal_hold as legal_hold,
+    held_stage, open_store,
 };
 
 use crate::config;
@@ -34,19 +35,15 @@ async fn open_db(
     profile: DeploymentProfile,
     env: &BTreeMap<String, String>,
 ) -> Result<Contextra, CliError> {
-    let builder = contextra::builder(data_dir)
-        .with_erase_reserve(true)
-        .with_profile(profile);
-    let mut builder =
-        key_source::with_key_source(builder, env).map_err(|e| CliError::from_contextra(&e))?;
-    if let Some(embed) = embed {
-        let provider = config::resolve_provider(embed, env)?;
-        builder = builder.with_provider(provider);
-    }
-    let db = builder
-        .build()
-        .await
-        .map_err(|e| CliError::from_contextra(&key_source::explain_open_error(e, env)))?;
+    let provider = embed
+        .map(|embed| config::resolve_provider(embed, env))
+        .transpose()?;
+    let db = open_store(data_dir, env, profile, |builder| match provider {
+        Some(provider) => builder.with_provider(provider),
+        None => builder,
+    })
+    .await
+    .map_err(|e| CliError::from_contextra(&e))?;
     if let ProviderStatus::Unreachable(why) = db.provider() {
         tracing::warn!(error = %why, "Embedder nicht erreichbar, Betrieb im degradierten Modus");
     }
@@ -430,6 +427,24 @@ pub async fn erase(
     settle(out, code, close_err, written)
 }
 
+/// Gemeinsamer Abschluss von `drop-collection`, `erase-tenant` und `purge`: schließen,
+/// Exit-Code aus dem Bericht, Ausgabe.
+async fn finish_scope_erase(
+    db: Contextra,
+    result: Result<EraseReport, ContextraError>,
+    json: bool,
+) -> Result<(String, u8), CliError> {
+    let (report, close_err) = finish_db_preserving(db, result).await?;
+    let code = erase_exit(
+        report.occurrences > 0 || external_copy(&report.exceptions),
+        &[],
+        held_stage(report.stage, &report.exceptions),
+        EraseStage::Purged,
+    );
+    let out = output::format_delete(&report, json)?;
+    apply_close_error(out, code, close_err)
+}
+
 /// Führt `contextra drop-collection` aus: entfernt eine gesamte Collection (außer `"default"`)
 /// dauerhaft und physisch (`AP6`, `SPEC §9.3`).
 ///
@@ -457,15 +472,7 @@ pub async fn drop_collection(
     if result.is_ok() {
         enforce_deadline(&db, profile).await;
     }
-    let (report, close_err) = finish_db_preserving(db, result).await?;
-    let code = erase_exit(
-        report.occurrences > 0 || external_copy(&report.exceptions),
-        &[],
-        held_stage(report.stage, &report.exceptions),
-        EraseStage::Purged,
-    );
-    let out = output::format_delete(&report, args.json)?;
-    apply_close_error(out, code, close_err)
+    finish_scope_erase(db, result, args.json).await
 }
 
 /// Führt `contextra erase-tenant` aus: entfernt den gesamten Mandanten einschließlich
@@ -493,22 +500,7 @@ pub async fn erase_tenant(
     if result.is_ok() {
         enforce_deadline(&db, profile).await;
     }
-    let (report, close_err) = finish_db_preserving(db, result).await?;
-    let code = erase_exit(
-        report.occurrences > 0 || external_copy(&report.exceptions),
-        &[],
-        held_stage(report.stage, &report.exceptions),
-        EraseStage::Purged,
-    );
-    let out = output::format_delete(&report, args.json)?;
-    apply_close_error(out, code, close_err)
-}
-
-/// Entfernter Inhalt besteht unter einem zweiten Dateinamen fort (`D-222` Nr. 6).
-fn external_copy(exceptions: &[ErasureException]) -> bool {
-    exceptions
-        .iter()
-        .any(|e| matches!(e, ErasureException::ExternalHardlink { .. }))
+    finish_scope_erase(db, result, args.json).await
 }
 
 /// Exit-Code eines Löschauftrags (`D-230`, `SPEC §9.3`). `7` bei Resten, Kopien unter zweitem
@@ -545,46 +537,32 @@ pub async fn hold(
     require_data_dir(data_dir)?;
     let db = open_db(data_dir, None, profile, env).await?;
     let compliance = contextra::compliance(&db);
-    let (out, close_err) = match &args.action {
-        HoldAction::Set { hold_id, reason } => {
-            let result = compliance
-                .set_hold(&args.collection, &args.source, hold_id, reason)
-                .await;
-            let ((), close_err) = finish_db_preserving(db, result).await?;
-            let formatted = output::format_hold_set(
-                &args.collection,
-                &args.source,
-                hold_id,
-                reason,
-                args.json,
-            )?;
-            (formatted, close_err)
+    let (collection, source) = (args.collection.as_str(), args.source.as_str());
+    // `set` liefert keinen Zustand zurück, `release` und `state` den danach geltenden.
+    let result = match &args.action {
+        HoldAction::Set { hold_id, reason } => compliance
+            .set_hold(collection, source, hold_id, reason)
+            .await
+            .map(|()| None),
+        HoldAction::Release { hold_id } => compliance
+            .release_hold(collection, source, hold_id)
+            .await
+            .map(Some),
+        HoldAction::State => compliance.hold_state(collection, source).await.map(Some),
+    };
+    let (state, close_err) = finish_db_preserving(db, result).await?;
+    let out = match (&args.action, state) {
+        (HoldAction::Set { hold_id, reason }, _) => {
+            output::format_hold_set(collection, source, hold_id, reason, args.json)?
         }
-        HoldAction::Release { hold_id } => {
-            let result = compliance
-                .release_hold(&args.collection, &args.source, hold_id)
-                .await;
-            let (state, close_err) = finish_db_preserving(db, result).await?;
-            let formatted = output::format_hold_state(
-                "release",
-                &args.collection,
-                &args.source,
-                &state,
-                args.json,
-            )?;
-            (formatted, close_err)
-        }
-        HoldAction::State => {
-            let result = compliance.hold_state(&args.collection, &args.source).await;
-            let (state, close_err) = finish_db_preserving(db, result).await?;
-            let formatted = output::format_hold_state(
-                "state",
-                &args.collection,
-                &args.source,
-                &state,
-                args.json,
-            )?;
-            (formatted, close_err)
+        (action, state) => {
+            let label = if matches!(action, HoldAction::State) {
+                "state"
+            } else {
+                "release"
+            };
+            let state = state.unwrap_or_default();
+            output::format_hold_state(label, collection, source, &state, args.json)?
         }
     };
     if let Some(err) = close_err {
@@ -607,17 +585,9 @@ pub async fn purge(
     let profile = config::resolve_profile(args.profile.as_deref(), env)?;
     require_data_dir(data_dir)?;
     let db = open_db(data_dir, None, profile, env).await?;
-    let result = db.purge().await;
-    let (report, close_err) = finish_db_preserving(db, result).await?;
     // Direkt statt über `PurgeSchedule`: Ein ausdrücklicher Aufruf wartet keine Frist ab.
-    let code = erase_exit(
-        report.occurrences > 0 || external_copy(&report.exceptions),
-        &[],
-        held_stage(report.stage, &report.exceptions),
-        EraseStage::Purged,
-    );
-    let out = output::format_delete(&report, args.json)?;
-    apply_close_error(out, code, close_err)
+    let result = db.purge().await;
+    finish_scope_erase(db, result, args.json).await
 }
 
 /// Befehle, die nur Bestehendes lesen oder bereinigen, legen keinen Store an (`B-871`): Ein

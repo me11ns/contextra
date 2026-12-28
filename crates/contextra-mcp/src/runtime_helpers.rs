@@ -2,18 +2,212 @@
 //! `contextra-mcp-server`.
 //!
 //! Hält ausschließlich exakt geteilte Logik ohne zusätzliche Abhängigkeiten:
+//! - Öffnen des Stores (`open_store`) und Serverlauf bis zum geordneten `close()`
+//!   (`serve_until_closed`),
 //! - Auflösung des Datenverzeichnisses (`APP_DIR`, `LEGACY_DIR`, `DATA_DIR_VAR`,
 //!   `Platform`, `resolve_data_dir`),
 //! - Registrierung der Abbruchsignale (`shutdown_signal`),
 //! - Klassifikation eines `close()`-Konflikts (`EXIT_FINDING`, `close_conflict_message`),
 //! - kanonische Lösch-Labels (`disk_check_label`, `stage_label`, `has_legal_hold`,
-//!   `held_stage`, `shown_stage`, `exception_labels`, `report_exceptions`).
+//!   `has_external_copy`, `held_stage`, `shown_stage`, `exception_labels`, `report_exceptions`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
-use contextra::{DiskCheck, EraseReport, EraseStage, NotCheckable};
+use contextra::builder::DeploymentProfile;
+use contextra::{
+    Contextra, ContextraBuilder, DiskCheck, EraseReport, EraseStage, NotCheckable, PurgeDeadline,
+};
 use contextra_types::{ContextraError, ErasureException};
+
+use crate::key_source;
+use crate::server::McpServer;
+
+/// Zeitlimit für den geordneten Abbau der periodischen Bereinigungsaufgabe (`B-806`).
+const PURGE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Umgebungsvariable für das Betriebsprofil.
+pub const PROFILE_VAR: &str = "CONTEXTRA_PROFILE";
+
+/// Löst das Betriebsprofil auf: `arg` vor [`PROFILE_VAR`] vor `Standard` (`B-598`, `B-828`).
+/// Ein leerer Wert der Variable gilt als nicht gesetzt.
+///
+/// # Errors
+/// Meldung mit dem unbekannten Namen. Nie still der Standard: Sonst gälte die längere
+/// Löschfrist, ohne dass es jemand merkt.
+pub fn resolve_profile(
+    arg: Option<&str>,
+    env: &BTreeMap<String, String>,
+) -> Result<DeploymentProfile, String> {
+    let raw = arg.or_else(|| {
+        env.get(PROFILE_VAR)
+            .map(String::as_str)
+            .filter(|v| !v.is_empty())
+    });
+    let Some(name) = raw else {
+        return Ok(DeploymentProfile::Standard);
+    };
+    match name.trim().to_ascii_lowercase().as_str() {
+        "micro" => Ok(DeploymentProfile::Micro),
+        "edge" => Ok(DeploymentProfile::Edge),
+        "standard" => Ok(DeploymentProfile::Standard),
+        "regulated" => Ok(DeploymentProfile::Regulated),
+        _ => Err(format!("unbekanntes Betriebsprofil `{name}`")),
+    }
+}
+
+/// Öffnet den Store für ein Binary: Platz-Reserve (`B-811`, `INV-ENOSPC-1`), Betriebsprofil
+/// und Schlüsselquelle der Umgebung; `configure` ergänzt, was nur ein Aufrufer setzt.
+///
+/// # Errors
+/// Ungültige Schlüsselquelle oder Fehler beim Öffnen, samt Hinweis aus
+/// [`key_source::explain_open_error`].
+pub async fn open_store(
+    data_dir: &Path,
+    env: &BTreeMap<String, String>,
+    profile: DeploymentProfile,
+    configure: impl FnOnce(ContextraBuilder) -> ContextraBuilder,
+) -> Result<Contextra, ContextraError> {
+    let builder = configure(
+        contextra::builder(data_dir)
+            .with_erase_reserve(true)
+            .with_profile(profile),
+    );
+    key_source::with_key_source(builder, env)?
+        .build()
+        .await
+        .map_err(|e| key_source::explain_open_error(e, env))
+}
+
+/// Woran [`serve_until_closed`] gescheitert ist.
+#[derive(Debug)]
+pub enum ServeError {
+    /// Der Stdio-Transport brach ab; ein zusätzlicher Abschlussfehler steht im Log.
+    Transport(String),
+    /// Die Schleife endete geordnet, `close()` nicht.
+    Close(ContextraError),
+}
+
+/// Lauf der Binaries: Stdio-Schleife samt Bereinigungsaufgabe bis EOF oder `stop`, danach
+/// Aufgaben beenden und die Datenbank schließen. Mit `backfill` werden fehlende Embeddings
+/// nebenher nachgeholt. `profile` bestimmt die Löschfrist der Bereinigung.
+///
+/// # Errors
+/// [`ServeError`], wenn Transport oder `close()` scheitern.
+pub async fn serve_until_closed<S>(
+    server: McpServer,
+    stop: S,
+    backfill: bool,
+    profile: DeploymentProfile,
+) -> Result<(), ServeError>
+where
+    S: std::future::Future<Output = ()>,
+{
+    let server = server.with_purge_deadline(PurgeDeadline::for_profile(profile));
+    let reader = tokio::io::BufReader::new(tokio::io::stdin());
+    serve_io_until_closed(server, reader, tokio::io::stdout(), stop, backfill).await
+}
+
+/// [`serve_until_closed`] über beliebige Ströme.
+pub(crate) async fn serve_io_until_closed<R, W, S>(
+    server: McpServer,
+    reader: R,
+    writer: W,
+    stop: S,
+    backfill: bool,
+) -> Result<(), ServeError>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+    S: std::future::Future<Output = ()>,
+{
+    let server = Arc::new(server);
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let mut purge_task = tokio::spawn(Arc::clone(&server).run_purge_schedule_until(stop_rx));
+    let backfill_task = backfill.then(|| {
+        let worker = Arc::clone(&server);
+        tokio::spawn(async move {
+            match worker.backfill_pending().await {
+                Ok(0) => {}
+                Ok(chunks) => tracing::info!(chunks, "pending-Embeddings nachgeholt"),
+                Err(e) => tracing::warn!(error = %e, "Nachholen abgebrochen"),
+            }
+        })
+    });
+
+    let stdio_res = Arc::clone(&server).run_io_until(reader, writer, stop).await;
+
+    // Hintergrundaufgaben immer vor `close()` beenden, damit alle `Arc`-Referenzen frei sind.
+    let _ = stop_tx.send_replace(true);
+    match tokio::time::timeout(PURGE_SHUTDOWN_TIMEOUT, &mut purge_task).await {
+        Ok(Ok(())) => {}
+        Ok(Err(join_err)) => {
+            tracing::warn!(error = %join_err, "Bereinigungsaufgabe beim Beenden gescheitert");
+        }
+        Err(_elapsed) => {
+            tracing::warn!(
+                timeout_s = PURGE_SHUTDOWN_TIMEOUT.as_secs(),
+                "Bereinigungsaufgabe beim Beenden zeitüberschritten, wird abgebrochen"
+            );
+            purge_task.abort();
+            if let Err(join_err) = purge_task.await {
+                if !join_err.is_cancelled() {
+                    tracing::warn!(
+                        error = %join_err,
+                        "Bereinigungsaufgabe nach Abbruch gescheitert"
+                    );
+                }
+            }
+        }
+    }
+    if let Some(backfill_task) = backfill_task {
+        backfill_task.abort();
+        if let Err(join_err) = backfill_task.await {
+            if !join_err.is_cancelled() {
+                tracing::warn!(error = %join_err, "Nachholaufgabe nach Abbruch gescheitert");
+            }
+        }
+    }
+
+    match (stdio_res, close_server(server).await) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Ok(()), Err(close_err)) => Err(ServeError::Close(close_err)),
+        (Err(io_err), close_res) => {
+            if let Err(close_err) = close_res {
+                tracing::error!(
+                    error = %close_err,
+                    "Abschluss nach Transportfehler ebenfalls gescheitert"
+                );
+            }
+            Err(ServeError::Transport(io_err.to_string()))
+        }
+    }
+}
+
+/// Schließt die Datenbank; verbliebene Referenzen sind ein Fehler, nie ein stilles Ende.
+async fn close_server(server: Arc<McpServer>) -> Result<(), ContextraError> {
+    let server = Arc::try_unwrap(server).map_err(|shared| {
+        ContextraError::Internal(
+            format!(
+                "MCP-Server beim Beenden noch {}x referenziert; close() nicht möglich",
+                Arc::strong_count(&shared)
+            )
+            .into(),
+        )
+    })?;
+    let db = Arc::try_unwrap(server.into_db()).map_err(|shared| {
+        ContextraError::Internal(
+            format!(
+                "Datenbank beim Beenden noch {}x referenziert; close() nicht möglich",
+                Arc::strong_count(&shared)
+            )
+            .into(),
+        )
+    })?;
+    db.close().await
+}
 
 /// Exit-Code bei nicht belegter Löschung bzw. verbliebenen Resten (`SPEC §9.3`).
 pub const EXIT_FINDING: u8 = 7;
@@ -198,6 +392,13 @@ pub fn has_legal_hold(exceptions: &[ErasureException]) -> bool {
     exceptions
         .iter()
         .any(|e| matches!(e, ErasureException::LegalHold { .. }))
+}
+
+/// Entfernter Inhalt besteht unter einem zweiten Dateinamen fort (`D-222` Nr. 6).
+pub fn has_external_copy(exceptions: &[ErasureException]) -> bool {
+    exceptions
+        .iter()
+        .any(|e| matches!(e, ErasureException::ExternalHardlink { .. }))
 }
 
 /// Unter einer Sperre ist die Stufe nie `purged` (`L-8`, `B-872`), auch wenn der Beleg

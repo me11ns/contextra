@@ -12,8 +12,9 @@
 //! `set_hold`, `release_hold`, `hold_state` und `delete_source`/`erase_batch` dasselbe
 //! Dokument treffen.
 
+use contextra_engine::CollectionHandle;
 use contextra_store::HoldState;
-use contextra_types::{CollectionName, ContextraError, Result};
+use contextra_types::{CollectionName, ContextraError, DocKey, Result};
 
 use crate::{erase, Contextra};
 
@@ -29,6 +30,20 @@ pub fn compliance(db: &Contextra) -> ComplianceHandle<'_> {
 }
 
 impl ComplianceHandle<'_> {
+    /// Collection und Schlüssel der Quelle; `hidden` wie bei [`erase::resolve`].
+    async fn targets(
+        &self,
+        collection: &str,
+        source: &str,
+        hidden: bool,
+    ) -> Result<(CollectionHandle, Vec<DocKey>)> {
+        let name = CollectionName::try_new(collection.to_string())?;
+        let handle = self.db.collection(&name).await?;
+        let by_uri = erase::keys_by_uri(&handle)?;
+        let keys = erase::resolve(&handle, &by_uri, source, hidden).await?;
+        Ok((handle, keys))
+    }
+
     /// Setzt einen Legal Hold auf alle Dokumente der Quelle `source` in `collection`.
     ///
     /// Solange mindestens ein Hold aktiv ist, lehnen `upsert` und `delete` Änderungen mit
@@ -44,10 +59,7 @@ impl ComplianceHandle<'_> {
         hold_id: &str,
         reason: &str,
     ) -> Result<()> {
-        let name = CollectionName::try_new(collection.to_string())?;
-        let handle = self.db.collection(&name).await?;
-        let by_uri = erase::keys_by_uri(&handle)?;
-        let keys = erase::resolve(&handle, &by_uri, source, false).await?;
+        let (handle, keys) = self.targets(collection, source, false).await?;
         for key in &keys {
             handle.set_hold(key, hold_id, reason).await?;
         }
@@ -68,10 +80,7 @@ impl ComplianceHandle<'_> {
         source: &str,
         hold_id: &str,
     ) -> Result<HoldState> {
-        let name = CollectionName::try_new(collection.to_string())?;
-        let handle = self.db.collection(&name).await?;
-        let by_uri = erase::keys_by_uri(&handle)?;
-        let keys = erase::resolve(&handle, &by_uri, source, true).await?;
+        let (handle, keys) = self.targets(collection, source, true).await?;
         let mut combined = HoldState::default();
         let mut released_any = false;
         let mut first_not_found: Option<ContextraError> = None;
@@ -104,10 +113,7 @@ impl ComplianceHandle<'_> {
     /// # Fehler
     /// `NotFound`, wenn die Collection fehlt; sonst Store-Fehler.
     pub async fn hold_state(&self, collection: &str, source: &str) -> Result<HoldState> {
-        let name = CollectionName::try_new(collection.to_string())?;
-        let handle = self.db.collection(&name).await?;
-        let by_uri = erase::keys_by_uri(&handle)?;
-        let keys = erase::resolve(&handle, &by_uri, source, true).await?;
+        let (handle, keys) = self.targets(collection, source, true).await?;
         let mut combined = HoldState::default();
         for key in &keys {
             let state = handle.hold_state(key).await?;

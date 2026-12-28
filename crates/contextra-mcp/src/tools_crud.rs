@@ -2,12 +2,10 @@ use crate::protocol::McpError;
 use crate::server::McpServer;
 use crate::store_access::{collection_name, doc_key, unsupported};
 use crate::tools_erase::{
-    confirm_keep_derived, derived_policy, disk_check_label, held_stage, level_reached,
-    parse_reason_opt, report_exceptions, stage_label,
+    confirm_keep_derived, derived_policy, parse_reason_opt, purged_report_json,
 };
 use crate::validation::{collection_arg, id_arg, validate_collection_name};
 use contextra::{ErasureReason, ExpectedVersion, SourceEraseOptions};
-use contextra_types::AwaitLevel;
 use serde_json::{json, Value};
 
 impl McpServer {
@@ -70,10 +68,7 @@ impl McpServer {
 
     /// Handler für `contextra_drop_collection` — Entfernt eine gesamte Collection.
     pub(crate) async fn handle_drop_collection(&self, args: &Value) -> Result<Value, McpError> {
-        // Physisches Löschen erfordert explizite Löschfreigabe zusätzlich zum Schreibrecht (D-224).
-        if !self.sandbox.policy().allow_db_writes || !self.allow_erase {
-            return Err(McpError::invalid_params("erase disabled"));
-        }
+        self.require_erase_enabled()?;
 
         let col_name = match args.get("collection").or_else(|| args.get("name")) {
             Some(col_val) => {
@@ -131,22 +126,11 @@ impl McpServer {
             .await
             .map_err(McpError::from)?;
 
-        Ok(json!({
-            "ok": level_reached(
-                report.stage,
-                &report.exceptions,
-                report.occurrences,
-                AwaitLevel::Purged,
-            ),
-            "collection": col_name,
-            "stage": held_stage(report.stage, &report.exceptions).map(stage_label),
-            "residue_hits": report.occurrences,
-            "chunks": report.chunks,
-            "derived_kept": report.derived_kept,
-            "exceptions": report_exceptions(&report, "unknown"),
-            "exceptions_unknown": report.exceptions_unknown,
-            "disk_check": report.disk_check.map(disk_check_label),
-        }))
+        let mut reply = purged_report_json(&report);
+        if let Some(map) = reply.as_object_mut() {
+            map.insert("collection".to_string(), json!(col_name));
+        }
+        Ok(reply)
     }
 
     /// Handler für `contextra_delete` — Löscht ein Einzel-Dokument.

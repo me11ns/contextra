@@ -220,6 +220,30 @@ impl McpServer {
         }
     }
 
+    /// Lädt ein Dokument für die Lesewerkzeuge; `Ok(None)`, wenn Collection oder Dokument
+    /// fehlen.
+    pub(crate) async fn load_document(
+        &self,
+        collection: &str,
+        id: &str,
+    ) -> Result<Option<LoadedDocument>, McpError> {
+        let Some(col) = self.find_collection(collection).await? else {
+            return Ok(None);
+        };
+        match col
+            .get(
+                &doc_key(id)?,
+                &self.principal(),
+                contextra::ScopeOpts::default(),
+            )
+            .await
+        {
+            Ok(doc) => Ok(Some(doc)),
+            Err(ContextraError::NotFound(_)) => Ok(None),
+            Err(e) => Err(McpError::from(e)),
+        }
+    }
+
     /// Öffnet eine Collection oder legt sie mit der Dimension des Embedders an.
     pub(crate) async fn open_or_create_collection(
         &self,

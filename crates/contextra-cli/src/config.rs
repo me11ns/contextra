@@ -28,7 +28,11 @@ pub fn resolve_data_dir(
     platform: Platform,
     cwd: &Path,
 ) -> Result<PathBuf, CliError> {
-    runtime_helpers::resolve_data_dir(arg, env, platform, cwd).map_err(|err| match err {
+    runtime_helpers::resolve_data_dir(arg, env, platform, cwd).map_err(data_dir_error)
+}
+
+fn data_dir_error(err: DataDirError) -> CliError {
+    match err {
         DataDirError::LegacyDirFound => CliError::input(
             format!("altes Datenverzeichnis `{LEGACY_DIR}` im Arbeitsverzeichnis gefunden"),
             format!("mit --data-dir {LEGACY_DIR} weiter verwenden oder umbenennen/verschieben"),
@@ -44,7 +48,7 @@ pub fn resolve_data_dir(
             ),
             "einen vorhandenen absoluten oder relativen Pfad angeben".to_string(),
         ),
-    })
+    }
 }
 
 /// Löst die Embedding-Provider-Konfiguration auf: Argument vor `CONTEXTRA_EMBEDDER`
@@ -83,27 +87,13 @@ pub fn resolve_profile(
     arg: Option<&str>,
     env: &BTreeMap<String, String>,
 ) -> Result<DeploymentProfile, CliError> {
-    let raw = match arg {
-        Some(value) => Some(value),
-        None => env
-            .get("CONTEXTRA_PROFILE")
-            .map(String::as_str)
-            .filter(|v| !v.is_empty()),
-    };
-    let Some(name) = raw else {
-        return Ok(DeploymentProfile::Standard);
-    };
-    match name.trim().to_ascii_lowercase().as_str() {
-        "micro" => Ok(DeploymentProfile::Micro),
-        "edge" => Ok(DeploymentProfile::Edge),
-        "standard" => Ok(DeploymentProfile::Standard),
-        "regulated" => Ok(DeploymentProfile::Regulated),
-        _ => Err(CliError::input(
-            format!("unbekanntes Betriebsprofil `{name}`"),
+    runtime_helpers::resolve_profile(arg, env).map_err(|message| {
+        CliError::input(
+            message,
             "gültige Profile: micro, edge, standard, regulated (--profile oder CONTEXTRA_PROFILE)"
                 .to_string(),
-        )),
-    }
+        )
+    })
 }
 
 /// Legt das Datenverzeichnis samt fehlenden Eltern an (Unix: Modus 0700).
@@ -145,23 +135,7 @@ mod tests {
         env: &BTreeMap<String, String>,
         platform: Platform,
     ) -> Result<PathBuf, CliError> {
-        runtime_helpers::default_data_dir(env, platform).map_err(|err| match err {
-            DataDirError::MissingEnvVar(var) => CliError::input(
-                format!("Standard-Datenverzeichnis nicht bestimmbar: `{var}` fehlt"),
-                format!("--data-dir <PFAD> angeben oder {var} setzen"),
-            ),
-            DataDirError::LegacyDirFound => CliError::input(
-                format!("altes Datenverzeichnis `{LEGACY_DIR}` im Arbeitsverzeichnis gefunden"),
-                format!("mit --data-dir {LEGACY_DIR} weiter verwenden oder umbenennen/verschieben"),
-            ),
-            DataDirError::AbsoluteFailed { path, reason } => CliError::input(
-                format!(
-                    "Datenverzeichnis `{}` nicht auflösbar: {reason}",
-                    path.display()
-                ),
-                "einen vorhandenen absoluten oder relativen Pfad angeben".to_string(),
-            ),
-        })
+        runtime_helpers::default_data_dir(env, platform).map_err(data_dir_error)
     }
 
     #[test]

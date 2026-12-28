@@ -9,8 +9,8 @@
 //! `contextra_delete`, der Zustand je Dokument `contextra_erase_status`, die Vorschau
 //! `contextra_erase_dry_run`.
 
-pub(crate) use crate::runtime_helpers::{
-    disk_check_label, held_stage, report_exceptions, stage_label,
+use crate::runtime_helpers::{
+    disk_check_label, has_external_copy, held_stage, report_exceptions, stage_label,
 };
 use crate::store_access::{collection_name, doc_key, key_to_string};
 use crate::validation::{optional_str, validate_collection_name};
@@ -116,10 +116,7 @@ pub(crate) fn level_reached(
     residue_hits: usize,
     level: AwaitLevel,
 ) -> bool {
-    let external = exceptions
-        .iter()
-        .any(|e| matches!(e, ErasureException::ExternalHardlink { .. }));
-    if residue_hits > 0 || external {
+    if residue_hits > 0 || has_external_copy(exceptions) {
         return false;
     }
     match held_stage(stage, exceptions) {
@@ -138,6 +135,21 @@ pub(crate) fn level_reached(
 
 fn report_reached(report: &EraseReport, level: AwaitLevel) -> bool {
     level_reached(report.stage, &report.exceptions, report.occurrences, level)
+}
+
+/// Gemeinsame Antwortfelder von `contextra_purge` und `contextra_drop_collection`: Beide
+/// gelten nur mit belegtem `purged` als gelungen.
+pub(crate) fn purged_report_json(report: &EraseReport) -> Value {
+    json!({
+        "ok": report_reached(report, AwaitLevel::Purged),
+        "stage": held_stage(report.stage, &report.exceptions).map(stage_label),
+        "chunks": report.chunks,
+        "derived_kept": report.derived_kept,
+        "residue_hits": report.occurrences,
+        "exceptions": report_exceptions(report, "unknown"),
+        "exceptions_unknown": report.exceptions_unknown,
+        "disk_check": report.disk_check.map(disk_check_label),
+    })
 }
 
 /// Zustand aus Beleg und Ausnahmen: Eine Sperre macht aus `purged` `restricted` (`L-8`).
@@ -295,13 +307,25 @@ async fn erase_documents(
 }
 
 impl McpServer {
-    pub(crate) async fn handle_erase(&self, args: &Value) -> Result<Value, McpError> {
+    /// Physisches Löschen und Sperren brauchen zum Schreibrecht die Löschfreigabe (`D-224`).
+    pub(crate) fn require_erase_enabled(&self) -> Result<(), McpError> {
         if !self.sandbox.policy().allow_db_writes || !self.allow_erase {
             return Err(McpError::invalid_params("erase disabled"));
         }
+        Ok(())
+    }
+
+    /// Löschfreigabe und `confirm: true` (`INV-MCP-2`).
+    pub(crate) fn require_confirmed_erase(&self, args: &Value) -> Result<(), McpError> {
+        self.require_erase_enabled()?;
         if args.get("confirm").and_then(Value::as_bool) != Some(true) {
             return Err(McpError::invalid_params("confirm must be explicitly true"));
         }
+        Ok(())
+    }
+
+    pub(crate) async fn handle_erase(&self, args: &Value) -> Result<Value, McpError> {
+        self.require_confirmed_erase(args)?;
         let target = target(args)?;
         let reason = reason(args)?;
         let derived = derived_policy(args)?;
@@ -352,24 +376,13 @@ impl McpServer {
     /// Handler für `contextra_purge` (`B-810`): bereinigt alle zuvor logisch gelöschten
     /// Dokumente, überschriebenen Fassungen und abgelaufenen Löschbelege physisch.
     pub(crate) async fn handle_purge(&self, args: &Value) -> Result<Value, McpError> {
-        if !self.sandbox.policy().allow_db_writes || !self.allow_erase {
-            return Err(McpError::invalid_params("erase disabled"));
-        }
-        if args.get("confirm").and_then(Value::as_bool) != Some(true) {
-            return Err(McpError::invalid_params("confirm must be explicitly true"));
-        }
+        self.require_confirmed_erase(args)?;
         let report = self.db.purge().await.map_err(McpError::from)?;
-        Ok(json!({
-            "ok": report_reached(&report, AwaitLevel::Purged),
-            "stage": held_stage(report.stage, &report.exceptions).map(stage_label),
-            "chunks": report.chunks,
-            "derived_erased": report.derived_erased,
-            "derived_kept": report.derived_kept,
-            "residue_hits": report.occurrences,
-            "exceptions": report_exceptions(&report, "unknown"),
-            "exceptions_unknown": report.exceptions_unknown,
-            "disk_check": report.disk_check.map(disk_check_label),
-        }))
+        let mut reply = purged_report_json(&report);
+        if let Some(map) = reply.as_object_mut() {
+            map.insert("derived_erased".to_string(), json!(report.derived_erased));
+        }
+        Ok(reply)
     }
 
     async fn require_collection(&self, name: &str) -> Result<CollectionHandle, McpError> {
@@ -396,6 +409,8 @@ impl McpServer {
             ErasureEvidence::Active => ("active", None, None),
             ErasureEvidence::Retired { .. } => ("retired", None, None),
             ErasureEvidence::Pending => ("pending", None, None),
+            // Unter Legal Hold ist der Stand bekannt und kein Fehler (`L-8`).
+            ErasureEvidence::Restricted => ("restricted", None, None),
             // Gelöscht, aber der Plattenscan steht aus oder konnte nichts prüfen: nie `purged`.
             ErasureEvidence::Unscanned => ("unscanned", None, None),
             ErasureEvidence::Purged {

@@ -5,12 +5,11 @@
 use contextra::Contextra;
 use contextra_mcp::io::read_line_bounded;
 use contextra_mcp::prompt_injection::PromptInjectionGuard;
-use contextra_mcp::protocol::JsonRpcResponse;
 use contextra_mcp::sandbox::{McpSandbox, SandboxPolicy};
 use contextra_mcp::McpServer;
 use contextra_ports::BoxFuture;
 use contextra_types::TenantId;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::sync::Arc;
 use tempfile::TempDir;
 
@@ -131,24 +130,6 @@ async fn test_server_stdio_processing_loop_simulation() {
         .expect("response for initialize");
     assert_eq!(resp3["id"], 2);
     assert_eq!(resp3["result"]["protocolVersion"], "2024-11-05");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn test_server_parse_error_simulation() {
-    // Malformed JSON string passed to error formatter like in run_stdio
-    let malformed = "not valid json {";
-    let parse_res = serde_json::from_str::<Value>(malformed);
-    assert!(parse_res.is_err());
-    let e = parse_res.unwrap_err();
-
-    let err_resp = JsonRpcResponse::err(None, -32700, format!("Parse error: {e}"));
-    assert_eq!(err_resp.error.as_ref().unwrap().code, -32700);
-    assert!(err_resp
-        .error
-        .as_ref()
-        .unwrap()
-        .message
-        .contains("Parse error"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

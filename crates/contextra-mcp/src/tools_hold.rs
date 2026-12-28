@@ -32,19 +32,9 @@ fn collection_arg_checked(args: &Value) -> Result<&str, McpError> {
 }
 
 impl McpServer {
-    fn require_hold_write_permission(&self, args: &Value) -> Result<(), McpError> {
-        if !self.sandbox.policy().allow_db_writes || !self.allow_erase {
-            return Err(McpError::invalid_params("erase disabled"));
-        }
-        if args.get("confirm").and_then(Value::as_bool) != Some(true) {
-            return Err(McpError::invalid_params("confirm must be explicitly true"));
-        }
-        Ok(())
-    }
-
     /// Setzt einen Legal Hold auf alle Dokumente der Quelle `source`.
     pub(crate) async fn handle_hold_set(&self, args: &Value) -> Result<Value, McpError> {
-        self.require_hold_write_permission(args)?;
+        self.require_confirmed_erase(args)?;
         let collection = collection_arg_checked(args)?;
         let source = required_field(args, "source")?;
         let hold_id = required_field(args, "hold_id")?;
@@ -66,7 +56,7 @@ impl McpServer {
 
     /// Hebt den Legal Hold `hold_id` auf der Quelle `source` auf.
     pub(crate) async fn handle_hold_release(&self, args: &Value) -> Result<Value, McpError> {
-        self.require_hold_write_permission(args)?;
+        self.require_confirmed_erase(args)?;
         let collection = collection_arg_checked(args)?;
         let source = required_field(args, "source")?;
         let hold_id = required_field(args, "hold_id")?;

@@ -388,57 +388,39 @@ pub enum Command {
     Version,
 }
 
-/// Trennt das globale `--key-file <PFAD>` von den übrigen Argumenten. Der Wert hinter
-/// `--bytes` bleibt unangetastet.
+/// Trennt das globale `flag <WERT>` von den übrigen Argumenten. Der Wert hinter `--bytes`
+/// bleibt unangetastet.
+fn take_global(
+    mut args: impl Iterator<Item = OsString>,
+    flag: &str,
+) -> Result<(Vec<OsString>, Option<OsString>), &'static str> {
+    let mut rest = Vec::new();
+    let mut value = None;
+    while let Some(arg) = args.next() {
+        if arg.as_os_str() == flag {
+            let next = args.next().ok_or(USAGE)?;
+            if value.replace(next).is_some() {
+                return Err(USAGE);
+            }
+            continue;
+        }
+        let takes_raw_value = arg.as_os_str() == "--bytes";
+        rest.push(arg);
+        if takes_raw_value {
+            rest.extend(args.next());
+        }
+    }
+    Ok((rest, value))
+}
+
+/// Trennt das globale `--key-file <PFAD>` von den übrigen Argumenten.
 ///
 /// # Errors
 /// [`USAGE`], wenn der Pfad fehlt oder das Argument doppelt steht.
 pub fn take_key_file(
     args: impl Iterator<Item = OsString>,
 ) -> Result<(Vec<OsString>, Option<OsString>), &'static str> {
-    let mut args = args;
-    let mut rest = Vec::new();
-    let mut key_file = None;
-    while let Some(arg) = args.next() {
-        if arg.as_os_str() == "--key-file" {
-            let path = args.next().ok_or(USAGE)?;
-            if key_file.replace(path).is_some() {
-                return Err(USAGE);
-            }
-            continue;
-        }
-        let takes_raw_value = arg.as_os_str() == "--bytes";
-        rest.push(arg);
-        if takes_raw_value {
-            rest.extend(args.next());
-        }
-    }
-    Ok((rest, key_file))
-}
-
-/// Trennt das globale `--profile <PROFIL>` von den übrigen Argumenten. Der Wert hinter
-/// `--bytes` bleibt unangetastet.
-fn take_profile(
-    args: impl Iterator<Item = OsString>,
-) -> Result<(Vec<OsString>, Option<String>), &'static str> {
-    let mut args = args;
-    let mut rest = Vec::new();
-    let mut profile = None;
-    while let Some(arg) = args.next() {
-        if arg.as_os_str() == "--profile" {
-            let value = next_text(&mut args)?;
-            if profile.replace(value).is_some() {
-                return Err(USAGE);
-            }
-            continue;
-        }
-        let takes_raw_value = arg.as_os_str() == "--bytes";
-        rest.push(arg);
-        if takes_raw_value {
-            rest.extend(args.next());
-        }
-    }
-    Ok((rest, profile))
+    take_global(args, "--key-file")
 }
 
 /// Liest die Argumente ohne Programmnamen.
@@ -446,7 +428,10 @@ fn take_profile(
 /// # Errors
 /// [`USAGE`] bei unbekannten oder unvollständigen Argumenten.
 pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, &'static str> {
-    let (rest, profile) = take_profile(args)?;
+    let (rest, profile) = take_global(args, "--profile")?;
+    let profile = profile
+        .map(|p| p.into_string().map_err(|_| USAGE))
+        .transpose()?;
     let mut args = rest.into_iter();
     match args.next().as_deref().and_then(|a| a.to_str()) {
         None | Some("--help" | "-h") => Ok(Command::Help),
@@ -837,43 +822,69 @@ fn parse_erase(
     Ok(parsed)
 }
 
+/// Gemeinsame Optionen von `drop-collection` und `erase-tenant`.
+struct ScopeFlags {
+    reason: ErasureReason,
+    derived: Option<DerivedPolicy>,
+    confirm_keep_derived: bool,
+    data_dir: Option<PathBuf>,
+    json: bool,
+}
+
+impl ScopeFlags {
+    fn new(reason: ErasureReason) -> Self {
+        Self {
+            reason,
+            derived: None,
+            confirm_keep_derived: false,
+            data_dir: None,
+            json: false,
+        }
+    }
+
+    /// `false`, wenn `arg` keine dieser Optionen ist.
+    fn accept(
+        &mut self,
+        arg: &OsString,
+        args: &mut impl Iterator<Item = OsString>,
+    ) -> Result<bool, &'static str> {
+        match arg.to_str() {
+            Some("--data-dir") => self.data_dir = Some(args.next().ok_or(USAGE)?.into()),
+            Some("--json") => self.json = true,
+            Some("--cascade") => set_derived(&mut self.derived, DerivedPolicy::Cascade)?,
+            Some("--keep-derived") => set_derived(&mut self.derived, DerivedPolicy::Keep)?,
+            Some("--confirm-keep-derived") => self.confirm_keep_derived = true,
+            Some("--reason") => self.reason = parse_reason(&next_text(args)?)?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
 fn parse_drop_collection(
     mut args: impl Iterator<Item = OsString>,
     profile: Option<String>,
 ) -> Result<DropCollectionArgs, &'static str> {
     let mut collection: Option<String> = None;
-    let mut derived = None;
-    let mut confirm_keep_derived = false;
-    let mut reason = ErasureReason::OperatorAction;
-    let mut data_dir: Option<PathBuf> = None;
-    let mut json = false;
-
+    let mut flags = ScopeFlags::new(ErasureReason::OperatorAction);
     while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--data-dir") => data_dir = Some(args.next().ok_or(USAGE)?.into()),
-            Some("--json") => json = true,
-            Some("--cascade") => set_derived(&mut derived, DerivedPolicy::Cascade)?,
-            Some("--keep-derived") => set_derived(&mut derived, DerivedPolicy::Keep)?,
-            Some("--confirm-keep-derived") => confirm_keep_derived = true,
-            Some("--reason") => reason = parse_reason(&next_text(&mut args)?)?,
-            _ if is_flag(&arg) => return Err(USAGE),
-            _ => {
-                if collection.is_some() {
-                    return Err(USAGE);
-                }
-                collection = Some(arg.into_string().map_err(|_| USAGE)?);
-            }
+        if flags.accept(&arg, &mut args)? {
+            continue;
         }
+        if is_flag(&arg) || collection.is_some() {
+            return Err(USAGE);
+        }
+        collection = Some(arg.into_string().map_err(|_| USAGE)?);
     }
 
     Ok(DropCollectionArgs {
         collection: collection.ok_or(USAGE)?,
-        reason,
-        derived: derived.unwrap_or_default(),
-        confirm_keep_derived,
-        data_dir,
+        reason: flags.reason,
+        derived: flags.derived.unwrap_or_default(),
+        confirm_keep_derived: flags.confirm_keep_derived,
+        data_dir: flags.data_dir,
         profile,
-        json,
+        json: flags.json,
     })
 }
 
@@ -881,31 +892,20 @@ fn parse_erase_tenant(
     mut args: impl Iterator<Item = OsString>,
     profile: Option<String>,
 ) -> Result<EraseTenantArgs, &'static str> {
-    let mut derived = None;
-    let mut confirm_keep_derived = false;
-    let mut reason = ErasureReason::TenantOffboarding;
-    let mut data_dir: Option<PathBuf> = None;
-    let mut json = false;
-
+    let mut flags = ScopeFlags::new(ErasureReason::TenantOffboarding);
     while let Some(arg) = args.next() {
-        match arg.to_str() {
-            Some("--data-dir") => data_dir = Some(args.next().ok_or(USAGE)?.into()),
-            Some("--json") => json = true,
-            Some("--cascade") => set_derived(&mut derived, DerivedPolicy::Cascade)?,
-            Some("--keep-derived") => set_derived(&mut derived, DerivedPolicy::Keep)?,
-            Some("--confirm-keep-derived") => confirm_keep_derived = true,
-            Some("--reason") => reason = parse_reason(&next_text(&mut args)?)?,
-            _ => return Err(USAGE),
+        if !flags.accept(&arg, &mut args)? {
+            return Err(USAGE);
         }
     }
 
     Ok(EraseTenantArgs {
-        reason,
-        derived: derived.unwrap_or_default(),
-        confirm_keep_derived,
-        data_dir,
+        reason: flags.reason,
+        derived: flags.derived.unwrap_or_default(),
+        confirm_keep_derived: flags.confirm_keep_derived,
+        data_dir: flags.data_dir,
         profile,
-        json,
+        json: flags.json,
     })
 }
 

@@ -2492,6 +2492,18 @@ async fn d231_hold_zyklus_set_restricted_state_release_purged() {
     assert_eq!(restricted["purged"], false, "{restricted}");
     assert_eq!(restricted["state"], "restricted", "{restricted}");
 
+    // Auch die Statusauskunft nennt die Sperre, statt am Beleg zu scheitern.
+    let status_held = tool_json(
+        server
+            .handle(make_request(
+                "contextra_erase_status",
+                json!({"id": "hold-doc-1"}),
+            ))
+            .await,
+    );
+    assert_eq!(status_held["state"], "restricted", "{status_held}");
+    assert_eq!(status_held["purged"], false, "{status_held}");
+
     // 4. Zustand prüfen.
     let state = tool_json(
         server
@@ -2554,4 +2566,88 @@ async fn d231_hold_zyklus_set_restricted_state_release_purged() {
             "{status_after_release}"
         );
     }
+}
+
+/// Antwortzeilen der Schleife auf `input`.
+async fn run_lines(server: Arc<McpServer>, input: &[u8]) -> Vec<Value> {
+    let mut out = Vec::new();
+    server.run_io(input, &mut out).await.expect("EOF ergibt Ok");
+    std::str::from_utf8(&out)
+        .expect("UTF-8")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("JSON je Zeile"))
+        .collect()
+}
+
+#[tokio::test]
+async fn run_io_beantwortet_ungueltiges_json_mit_32700_und_laeuft_weiter() {
+    let (server, _dir) = create_mock_server().await;
+    let out = run_lines(
+        server,
+        b"not valid json {\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n",
+    )
+    .await;
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert_eq!(out[0]["error"]["code"], -32700, "{out:?}");
+    assert!(out[0]["id"].is_null(), "{out:?}");
+    assert_eq!(out[1]["id"], 2, "{out:?}");
+    assert!(out[1]["error"].is_null(), "{out:?}");
+}
+
+#[tokio::test]
+async fn run_io_weist_zu_grosse_zeile_ab_und_laeuft_weiter() {
+    let (server, _dir) = create_mock_server().await;
+    let mut input = vec![b'x'; crate::MAX_RPC_BYTES + 1];
+    input.extend_from_slice(b"\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n");
+    let out = run_lines(server, &input).await;
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert_eq!(out[0]["error"]["code"], -32700, "{out:?}");
+    assert_eq!(out[1]["id"], 2, "{out:?}");
+}
+
+/// EOF liegt schon an, während `erase` läuft: Der Auftrag wird zu Ende geführt und
+/// beantwortet, danach schließt der gemeinsame Serverlauf den Store.
+#[tokio::test(flavor = "multi_thread")]
+async fn eof_waehrend_erase_fuehrt_den_auftrag_zu_ende_und_schliesst() {
+    let (base, _unused) = create_mock_server_with_write(true).await;
+    let dir = TempDir::new().expect("temp dir"); // expect
+    let db = contextra::open(dir.path()).await.expect("open db"); // expect
+    let server = McpServer::with_sandbox(Arc::new(db), base.embedder.clone(), base.sandbox.clone())
+        .with_erase_enabled(true);
+    tool_json(
+        server
+            .handle(make_request(
+                "contextra_insert",
+                json!({"id": "eof-doc", "text": "Akte fuer den Abbruch mitten im Loeschen"}),
+            ))
+            .await,
+    );
+
+    let erase = json!({
+        "jsonrpc": "2.0", "id": 7, "method": "contextra_erase",
+        "params": {"scope": "document", "id": "eof-doc", "reason": "user_request", "confirm": true}
+    });
+    let input = format!("{erase}\n");
+    let mut out = Vec::new();
+    crate::runtime_helpers::serve_io_until_closed(
+        server,
+        input.as_bytes(),
+        &mut out,
+        std::future::pending(),
+        false,
+    )
+    .await
+    .expect("geordnetes Ende samt close()");
+    let reply: Value = serde_json::from_slice(&out).expect("eine Antwort");
+    assert_eq!(reply["result"]["purged"], true, "{reply}");
+
+    // Das erneute Öffnen gelingt nur, wenn die Verzeichnissperre frei ist.
+    let db = contextra::open(dir.path()).await.expect("reopen"); // expect
+    let report = db.verify_erased(None, "eof-doc").await.expect("verify"); // expect
+    assert_eq!(
+        report.stage,
+        Some(contextra::EraseStage::Purged),
+        "{report:?}"
+    );
+    db.close().await.expect("close"); // expect
 }
