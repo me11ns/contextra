@@ -285,13 +285,17 @@ def _summarize_phase_artifacts(outdir: Path) -> list[str]:
         try:
             with open(scale_csv, encoding="utf-8") as fh:
                 srows = list(csv.DictReader(fh))
+            # Werte roter Schritte stehen in der CSV, sind aber keine Messergebnisse.
+            steps = json.loads((outdir / "03_scale" / "results.json").read_text(encoding="utf-8")).get("steps", [])
+            gruen = {s.get("schritt") for s in steps if s.get("status") == "PASS"}
+            srows = [r for r in srows if r.get("schritt") in gruen]
             if srows:
                 last = srows[-1]
                 highlights.append(
                     f"- **Skalierung (`scale-100k`):** {len(srows)} Intervalle, max. {last.get('dokumente')} Docs "
                     f"(RSS={last.get('rss_mb')} MiB, Insert={last.get('einfuegerate_docs_s')} Docs/s)"
                 )
-        except OSError:
+        except (OSError, ValueError):
             pass
 
     # 5. Stress & Deep

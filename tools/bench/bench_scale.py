@@ -13,7 +13,6 @@ import argparse
 import datetime as dt
 import json
 import os
-import platform
 import re
 import shutil
 import sys
@@ -23,6 +22,7 @@ from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_lib.stats import git_state, scale_findings  # noqa: E402
+from bench_lib.hardware import host_info  # noqa: E402
 from bench_lib import (  # noqa: E402
     FSYNC_MIN_US,
     SignalAbort,
@@ -305,7 +305,8 @@ def main() -> int:
     meta = {
         **state,
         "preset": args.preset,
-        "host": f"{platform.platform()} | {ncpu} CPUs | {mem_info['mem_total_mb'] / 1024:.1f} GiB RAM",
+        "profil": args.preset,  # Vergleichbarkeit prueft diesen Schluessel
+        **host_info(),
         "rustc": tc_info,
         "start": start_dt.isoformat(timespec="seconds"),
         "duration_min": 0.0,

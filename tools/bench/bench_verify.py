@@ -18,7 +18,6 @@ import argparse
 import datetime as dt
 import json
 import os
-import platform
 import re
 import shutil
 import subprocess
@@ -30,6 +29,7 @@ from typing import Optional
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_lib.stats import git_state  # noqa: E402
 from bench_lib import hygiene, testparse  # noqa: E402
+from bench_lib.hardware import host_info  # noqa: E402
 from bench_lib import (  # noqa: E402
     E2E_BIN_CMD,
     E2E_CRATE,
@@ -150,6 +150,8 @@ def _run_cmd_step(
         status, detail = "TIMEOUT", f"Zeitlimit {timeout}s ueberschritten"
     elif rr.mem_exceeded:
         status, detail = "FAIL", f"Speicherlimit {mem_limit_mb / 1024:.1f} GiB ueberschritten"
+    elif rr.rc == 0 and group in ("miri", "asan", "tsan") and not testparse.tests_executed(text):
+        status, detail = "SKIPPED", "LUECKE: 0 Tests ausgefuehrt"
     elif rr.rc == 0:
         status, detail = "PASS", "ok"
     else:
@@ -346,7 +348,7 @@ def main() -> int:
         **state,
         "profil": args.profil,
         "suites": suites,
-        "host": f"{platform.platform()} | {ncpu} CPUs | {mem_info['mem_total_mb'] / 1024:.1f} GiB RAM",
+        **host_info(),
         "rustc": tc_info,
         "start": start_dt.isoformat(timespec="seconds"),
         "duration_min": 0.0,
@@ -473,7 +475,9 @@ def main() -> int:
                 sc = short_crate_name(c)
                 sname = f"clippy__{sc}"
                 if prev_steps.get(sname, {}).get("status") == "PASS":
-                    _record(prev_steps[sname])
+                    old = prev_steps[sname]
+                    clippy_rows.append([sc, old["status"], 0, old["sekunden"], old["detail"]])
+                    _record(old)
                     continue
                 step_idx += 1
                 st = _run_cmd_step(
@@ -593,6 +597,7 @@ def main() -> int:
                         continue
 
                     all_ok = True
+                    executed = 0
                     peak_rss = rb.rss_mb
                     for r_i in range(stress_runs):
                         if stress_runner == "nextest":
@@ -607,7 +612,10 @@ def main() -> int:
                                 rcmd.append("--include-ignored")
                         fh.write(f"\n##### Lauf {r_i + 1}/{stress_runs}: {' '.join(rcmd)}\n")
                         fh.flush()
+                        pos = fh.tell()
                         rr = run_proc_monitored(rcmd, root, s_env, fh, 2400, mem_limit_mb=mem_limit_mb, sample_sensors=False)
+                        fh.flush()
+                        executed += testparse.tests_executed(log_path.read_bytes()[pos:].decode("utf-8", "replace"))
                         peak_rss = max(peak_rss, rr.rss_mb)
                         if rr.rc != 0 or rr.timeout or rr.mem_exceeded:
                             all_ok = False
@@ -618,6 +626,8 @@ def main() -> int:
                     + (" (fast-build)" if fast_build else "")
                     + (" | FEATURE_BUILD_FAIL (Fallback lief)" if feature_failed else "")
                 )
+                if status == "PASS" and not executed:
+                    status, detail = "SKIPPED", "LUECKE: 0 Tests ausgefuehrt"
                 _record({"schritt": sname, "gruppe": "stress", "status": status, "rc": 0 if status == "PASS" else 1, "sekunden": round(time.time() - t0, 1), "rss_mb": round(peak_rss, 1), "detail": detail, "log": log_rel})
 
         # 4. DEEP SUITES (loom, miri, asan, tsan, fuzz)

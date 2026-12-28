@@ -124,9 +124,16 @@ def main() -> int:
     ap.add_argument("--fragen", type=int, default=200)
     ap.add_argument("--ablenker", type=int, default=0)
     ap.add_argument("--threads", type=int, default=3, help="CPU-Threads des Embedding-Modells (Überbuchung bremst llama.cpp stark)")
-    ap.add_argument("--binary", default=str(ROOT / "target/release/eval-de"))
+    ap.add_argument("--binary", help="fertiges eval-de; ohne Angabe wird es aus dem Arbeitsstand gebaut")
     args = ap.parse_args()
 
+    if not args.binary:
+        # Ein liegengebliebenes Binary wuerde einen frueheren Stand messen.
+        build = ["cargo", "build", "--release", "--locked", "-p", "contextra-bench", "--bin", "eval-de"]
+        rc = subprocess.run(build, cwd=ROOT, check=False).returncode
+        if rc:
+            return rc
+        args.binary = str(ROOT / "target/release/eval-de")
     base = ROOT / "target/eval/germanquad"
     test = rows(fetch("test", base / "raw"), "id, context, question")
     train = rows(fetch("train", base / "raw"), "context")

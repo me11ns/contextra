@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bench_lib import compare_bench_runs, write_atomic  # noqa: E402
+from bench_lib import RED_STATUSES, compare_bench_runs, write_atomic  # noqa: E402
 
 
 def build_overview(evidence_dir: Path) -> tuple[str, list[dict]]:
@@ -36,7 +36,9 @@ def build_overview(evidence_dir: Path) -> tuple[str, list[dict]]:
             qualities = {"CLEAN": 0, "UNGEPRUEFT": 0, "DEGRADED": 0, "INVALID": 0}
             for s in steps:
                 st = s.get("status", "OTHER")
-                if st in counts:
+                if st in RED_STATUSES and st != "ABGEBROCHEN":
+                    counts["FAIL"] += 1
+                elif st in counts:
                     counts[st] += 1
                 else:
                     counts["OTHER"] += 1
@@ -65,7 +67,7 @@ def build_overview(evidence_dir: Path) -> tuple[str, list[dict]]:
         "",
         f"Verzeichnis: `{evidence_dir}` ({len(rows)} Laeufe mit `results.json`)",
         "",
-        "| Lauf | Commit | Profil | Min | PASS | FAIL | SKIP | ABBR | CLEAN | UNGEPR | DEGR | INV |",
+        "| Lauf | Commit | Profil | Min | PASS | ROT | SKIP | ABBR | CLEAN | UNGEPR | DEGR | INV |",
         "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in rows:

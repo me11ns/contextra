@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import platform
+
 import os
 import re
 import shlex
@@ -36,6 +38,14 @@ def _sh(cmd: str, cwd: Optional[Path] = None, timeout: int = 30) -> str:
         ).stdout.strip()
     except (subprocess.SubprocessError, OSError):
         return ""
+
+
+def host_info() -> dict:
+    """Geraeteangaben fuer `meta`; ohne CPU-Modell saehen zwei verschiedene Rechner vergleichbar aus."""
+    model = re.search(r"^model name\s*:\s*(.+)$", read_text(Path("/proc/cpuinfo")), re.M)
+    ram = read_meminfo()["mem_total_mb"] / 1024
+    return {"host": f"{platform.platform()} | {os.cpu_count() or 1} CPUs | {ram:.1f} GiB RAM",
+            "cpu": model.group(1).strip() if model else platform.processor() or "unbekannt"}
 
 
 def read_meminfo() -> dict[str, float]:

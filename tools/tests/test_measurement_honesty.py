@@ -7,6 +7,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_bench_runner  # noqa: E402,F401  (registriert contextra_bench_all)
 import contextra_bench_all as runner  # noqa: E402
 from bench_lib import testparse  # noqa: E402
 

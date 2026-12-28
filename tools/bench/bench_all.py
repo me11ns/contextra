@@ -83,7 +83,8 @@ except ImportError:
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_lib import hygiene, testparse  # noqa: E402
-from bench_lib.stats import comparability_conflict, only_one_side, scale_findings  # noqa: E402
+from bench_lib.stats import (comparability_conflict, only_one_side, parse_custom_bench_metrics,  # noqa: E402
+                             scale_findings)
 from bench_lib import (  # noqa: E402
     E2E_BIN_CMD,
     E2E_CRATE,
@@ -1622,104 +1623,6 @@ def post_bench(step: Step, text: str, ctx: Ctx, run: int) -> None:
     post_recall(step, text, ctx, run)
 
 
-def parse_custom_bench_metrics(step_name: str, text: str) -> tuple[dict, list[dict]]:
-    """Extrahiert strukturierte Messwerte aus Custom-Benchmarks (contention_bench, audit_benchmarks, hyperedge_insert_scaling)."""
-    metrics: dict = {}
-    rows: list[dict] = []
-    # contention_bench: writers=1 readers=4 searches=12345 p50_ns=1234 p99_ns=5678 write_ops=999
-    for m in re.finditer(
-        r"writers=(\d+)\s+readers=(\d+)\s+searches=(\d+)\s+p50_ns=(\d+)\s+p99_ns=(\d+)\s+write_ops=(\d+)",
-        text,
-    ):
-        w, r, s, p50, p99, wops = (int(g) for g in m.groups())
-        metrics[f"w{w}_p50_ns"] = p50
-        metrics[f"w{w}_p99_ns"] = p99
-        metrics[f"w{w}_searches"] = s
-        metrics[f"w{w}_write_ops"] = wops
-        rows.append({"step": step_name, "case": f"contention_w{w}_r{r}", "metrik": "p50_ns", "wert": p50, "einheit": "ns"})
-        rows.append({"step": step_name, "case": f"contention_w{w}_r{r}", "metrik": "p99_ns", "wert": p99, "einheit": "ns"})
-        rows.append({"step": step_name, "case": f"contention_w{w}_r{r}", "metrik": "write_ops", "wert": wops, "einheit": "ops"})
-    # audit_benchmarks: SIMD speedup
-    for m in re.finditer(
-        r"^(Cosine|Euclidean|DotProduct)\s+([\d.]+)\s+([\d.]+)\s+([\d.eE+-]+)\s+([\d.]+)x\s*$",
-        text,
-        re.M,
-    ):
-        kind, sc_ms, simd_ms, ops_s, spd = m.groups()
-        lk = kind.lower()
-        metrics[f"simd_{lk}_speedup_x"] = float(spd)
-        metrics[f"simd_{lk}_ops_s"] = float(ops_s)
-        rows.append({"step": step_name, "case": f"simd_{lk}", "metrik": "speedup_x", "wert": float(spd), "einheit": "x"})
-        rows.append({"step": step_name, "case": f"simd_{lk}", "metrik": "simd_ms", "wert": float(simd_ms), "einheit": "ms"})
-        rows.append({"step": step_name, "case": f"simd_{lk}", "metrik": "scalar_ms", "wert": float(sc_ms), "einheit": "ms"})
-    # audit_benchmarks: SQ8 reduction & recall loss
-    in_sq8 = False
-    for line in text.splitlines():
-        if "MEMORY FOOTPRINT & SQ8" in line:
-            in_sq8 = True
-            continue
-        if line.startswith("--- ") and in_sq8:
-            in_sq8 = False
-        if in_sq8:
-            m = re.match(r"^\s*(\d+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)x\s+(-?[\d.]+)\s*$", line)
-            if m:
-                dim, f32_mb, sq8_mb, red_x, r_loss = m.groups()
-                metrics[f"sq8_dim{dim}_reduction_x"] = float(red_x)
-                metrics[f"sq8_dim{dim}_recall_loss"] = float(r_loss)
-                rows.append({"step": step_name, "case": f"sq8_dim{dim}", "metrik": "reduction_x", "wert": float(red_x), "einheit": "x"})
-                rows.append({"step": step_name, "case": f"sq8_dim{dim}", "metrik": "recall_at_10_loss", "wert": float(r_loss), "einheit": "delta"})
-                rows.append({"step": step_name, "case": f"sq8_dim{dim}", "metrik": "sq8_mb", "wert": float(sq8_mb), "einheit": "MiB"})
-                rows.append({"step": step_name, "case": f"sq8_dim{dim}", "metrik": "f32_mb", "wert": float(f32_mb), "einheit": "MiB"})
-    m_deg = re.search(r"Search Latency Degradation Factor:\s*([\d.]+)x", text)
-    if m_deg:
-        metrics["mixed_latency_degradation_x"] = float(m_deg.group(1))
-        rows.append({"step": step_name, "case": "mixed_workload", "metrik": "degradation_x", "wert": float(m_deg.group(1)), "einheit": "x"})
-    # hyperedge_insert_scaling: "(1000,1000)   12.34   5.67" & "RATIO hyperedge ... = 1.23"
-    for m in re.finditer(r"^\s*\((\d+),(\d+)\)\s+([\d.]+)\s+([\d.]+)\s*$", text, re.M):
-        n_v, e_v, h_us, b_us = m.groups()
-        metrics[f"hyperedge_{n_v}_{e_v}_us"] = float(h_us)
-        metrics[f"binary_{n_v}_{e_v}_us"] = float(b_us)
-        rows.append({"step": step_name, "case": f"graph_{n_v}_{e_v}", "metrik": "hyperedge_us", "wert": float(h_us), "einheit": "us"})
-        rows.append({"step": step_name, "case": f"graph_{n_v}_{e_v}", "metrik": "binary_us", "wert": float(b_us), "einheit": "us"})
-    for kind, key in (("hyperedge", "ratio_hyperedge"), ("binary", "ratio_binary")):
-        mr = re.search(rf"RATIO\s+{kind}\s+\([^)]+\)/\([^)]+\)\s*=\s*([\d.]+)", text)
-        if mr:
-            val = float(mr.group(1))
-            metrics[key] = val
-            rows.append({"step": step_name, "case": "scaling_ratio", "metrik": key, "wert": val, "einheit": "x"})
-    # recovery_sigkill: JSON-Zeilen {"engine":"...","keys":N,"rep":R,"reopen_ms":X,"invalid_reasons":[...]}
-    rec_reopen: dict[str, list[float]] = defaultdict(list)
-    rec_invalid: list[str] = []
-    for line in text.splitlines():
-        line_s = line.strip()
-        if not (line_s.startswith("{") and line_s.endswith("}")):
-            continue
-        try:
-            obj = json.loads(line_s)
-        except ValueError:
-            continue
-        if not isinstance(obj, dict):
-            continue
-        inv = obj.get("invalid_reasons")
-        if isinstance(inv, list) and inv:
-            rec_invalid.extend(str(x) for x in inv)
-        eng = obj.get("engine")
-        rms = obj.get("reopen_ms")
-        if isinstance(eng, str) and isinstance(rms, (int, float)) and not isinstance(rms, bool):
-            val = float(rms)
-            rep = obj.get("rep", len(rec_reopen[eng]))
-            rec_reopen[eng].append(val)
-            rows.append({"step": step_name, "case": f"recovery_{eng}_rep{rep}", "metrik": "reopen_ms", "wert": val, "einheit": "ms"})
-            if isinstance(obj.get("keys"), int) and not isinstance(obj.get("keys"), bool):
-                metrics[f"recovery_{eng}_keys"] = obj["keys"]
-    for eng, vals in rec_reopen.items():
-        metrics[f"reopen_{eng}_ms"] = round(statistics.median(vals), 3)
-        metrics[f"reopen_{eng}_reps"] = len(vals)
-    if rec_invalid:
-        metrics["recovery_invalid_reasons"] = "; ".join(rec_invalid)
-    return metrics, rows
-
-
 def post_recall(step: Step, text: str, ctx: Ctx, run: int) -> None:
     new_std = [dict(datei="stdout", lauf=run + 1, **r) for r in testparse.parse_recall_lines(text)]
     if new_std:
@@ -3164,7 +3067,7 @@ def make_miri(crate: str, mode: str, test: Optional[str] = None, name_filter: Op
         put_data(ctx.outdir, "miri_exceptions", step.name, unsupported)
         if skips:
             return "PARTIAL", f"{n_ok} ok, {len(skips)} Tests von Miri nicht ausfuehrbar (Luecke): " + " | ".join(unsupported)[:600]
-        return ("INFO", "keine Tests") if n_ok == 0 else ("PASS", f"{n_ok} Tests ok unter Miri ({mode})")
+        return ("SKIPPED", "LUECKE: 0 Tests ausgefuehrt") if n_ok == 0 else ("PASS", f"{n_ok} Tests ok unter Miri ({mode})")
     return fn
 
 
@@ -3290,7 +3193,7 @@ def make_san(crate: str, kind: str) -> Callable:
             return ("PARTIAL" if n_total else "TIMEOUT"), fail_msg
         if mem_hit or fail_msg:
             return "FAIL", fail_msg
-        return ("INFO", "keine Tests") if n_total == 0 else ("PASS", f"{n_total} Tests ohne {san.capitalize()}Sanitizer-Fund ({len(targets)} Ziele)")
+        return ("SKIPPED", "LUECKE: 0 Tests ausgefuehrt") if n_total == 0 else ("PASS", f"{n_total} Tests ohne {san.capitalize()}Sanitizer-Fund ({len(targets)} Ziele)")
     return fn
 
 

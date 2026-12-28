@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 _BENCH_DIR = Path(__file__).resolve().parents[1] / "bench"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 if str(_BENCH_DIR) not in sys.path:
     sys.path.insert(0, str(_BENCH_DIR))
 _SPEC = importlib.util.spec_from_file_location("contextra_bench_all_validity", _BENCH_DIR / "bench_all.py")

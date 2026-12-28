@@ -25,6 +25,12 @@ def is_nextest(text: str) -> bool:
     return bool(_NX_START.search(_ANSI.sub("", text)))
 
 
+def tests_executed(text: str) -> int:
+    """Ausgefuehrte Tests laut cargo- oder nextest-Zusammenfassung; 0 heisst: nichts nachgewiesen."""
+    cargo = sum(int(a) + int(b) for a, b in re.findall(r"^test result: \w+\. (\d+) passed; (\d+) failed", text, re.M))
+    return cargo + sum(int(n) for n in re.findall(r"Summary \[[^\]]*\]\s+(\d+)(?:/\d+)? tests? run", text))
+
+
 def parse_nextest(text: str) -> dict:
     """-> {tests: [(binary, test, ok|FAILED)], seconds: {(b,t): s}, messages: {test: msg},
           planned: int|None, summary: str, binaries: [(binary, ok, rot, ignored, sek)]}"""

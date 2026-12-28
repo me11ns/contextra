@@ -11,6 +11,8 @@ _TOOLS_DIR = Path(__file__).resolve().parents[1] / "bench"
 if str(_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(_TOOLS_DIR))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_bench_runner  # noqa: E402,F401  (registriert contextra_bench_all)
 import contextra_bench_all as bench_all  # noqa: E402
 from bench_lib import testparse  # noqa: E402
 

@@ -18,7 +18,6 @@ import csv
 import datetime as dt
 import json
 import os
-import platform
 import re
 import shutil
 import statistics
@@ -35,6 +34,8 @@ except ImportError:
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_lib.stats import git_state  # noqa: E402
+from bench_lib.hardware import host_info  # noqa: E402
+from bench_lib.stats import parse_custom_bench_metrics  # noqa: E402
 from bench_lib import (  # noqa: E402
     FSYNC_MIN_US,
     SignalAbort,
@@ -173,6 +174,26 @@ def load_previous_runs(outdir: Path, step_names: set) -> list[dict]:
                     row[c] = float(r[c]) if r.get(c) else None
                 rows.append(row)
     return rows
+
+
+def custom_status(bench: str, metrics: dict, nutzerfilter: Optional[str]) -> tuple[str, str]:
+    """Ein Lauf ohne Criterion zaehlt nur mit gelesenen Messwerten; rc=0 allein belegt nichts."""
+    if metrics.get("recovery_invalid_reasons"):
+        return "FAIL", f"{bench} UNGUELTIG: {metrics['recovery_invalid_reasons']}"
+    if bench == "recovery_sigkill" and not any(k.startswith("reopen_") and k.endswith("_ms") for k in metrics):
+        return "FAIL", "recovery_sigkill: kein gueltiges JSON mit reopen_ms"
+    if metrics:
+        return "PASS", f"{len(metrics)} Metriken gemessen"
+    return ("INFO" if nutzerfilter else "FAIL"), "keine Metrik in der Ausgabe: kein Messnachweis"
+
+
+def load_previous_telemetry(outdir: Path, step_names: set) -> list[list]:
+    """Telemetrie uebernommener Schritte; sonst ueberschreibt das Fortsetzen ihre Qualitaetsstufen."""
+    f = outdir / "telemetry.csv"
+    if not f.is_file():
+        return []
+    with open(f, newline="", encoding="utf-8") as fh:
+        return [list(r) for r in list(csv.reader(fh))[1:] if r and r[0] in step_names]
 
 
 def row_belastbar(x: dict, steps: list[dict], profil: str) -> str:
@@ -416,7 +437,7 @@ def main() -> int:
     meta = {
         **state,
         "profil": args.profil,
-        "host": f"{platform.platform()} | {ncpu} CPUs | {mem_info['mem_total_mb'] / 1024:.1f} GiB RAM",
+        **host_info(),
         "rustc": tc_info,
         "start": start_dt.isoformat(timespec="seconds"),
         "duration_min": 0.0,
@@ -441,7 +462,7 @@ def main() -> int:
     steps: list[dict] = []
     adopted = {n for n, v in previous_steps.items() if v.get("status") == "PASS" and v.get("quality") != "INVALID"}
     raw_runs: list[dict] = load_previous_runs(outdir, adopted)
-    telemetry_rows: list[list] = []
+    telemetry_rows: list[list] = load_previous_telemetry(outdir, adopted)
     t_start = time.time()
     saved_sigs = install_signal_handlers()
 
@@ -572,40 +593,16 @@ def main() -> int:
                 shutil.rmtree(item, ignore_errors=True) if item.is_dir() else item.unlink(missing_ok=True)
 
             raw_runs.extend(step_rows)
+            metrics, werte = ({}, []) if crit else parse_custom_bench_metrics(step_name, read_text(log_path))
             if timed_out:
                 status = "PARTIAL" if step_rows else "TIMEOUT"
             elif mem_hit:
                 status = "PARTIAL" if step_rows else "FAIL"
             elif final_rc == 0:
-                if tgt["bench"] == "recovery_sigkill":
-                    rec_text = read_text(log_path)
-                    rec_ok = False
-                    rec_invalid: list[str] = []
-                    for line in rec_text.splitlines():
-                        line_s = line.strip()
-                        if not (line_s.startswith("{") and line_s.endswith("}")):
-                            continue
-                        try:
-                            obj = json.loads(line_s)
-                        except ValueError:
-                            continue
-                        if not isinstance(obj, dict):
-                            continue
-                        inv = obj.get("invalid_reasons")
-                        if isinstance(inv, list) and inv:
-                            rec_invalid.extend(str(x) for x in inv)
-                        if isinstance(obj.get("reopen_ms"), (int, float)) and not isinstance(obj.get("reopen_ms"), bool):
-                            rec_ok = True
-                    status = "PASS" if (rec_ok and not rec_invalid) else "FAIL"
-                    if not rec_ok:
-                        detail_extra = "recovery_sigkill: kein gueltiges JSON mit reopen_ms"
-                    elif rec_invalid:
-                        detail_extra = "recovery_sigkill UNGUELTIG: " + "; ".join(rec_invalid)
-                    else:
-                        detail_extra = ""
+                if crit:
+                    status, detail_extra = ("PASS" if step_rows else "FAIL"), ""
                 else:
-                    status = "PASS" if (step_rows or not crit) else "FAIL"
-                    detail_extra = ""
+                    status, detail_extra = custom_status(tgt["bench"], metrics, args.filter)
             else:
                 status = "PARTIAL" if (crit and step_rows) else "FAIL"
                 detail_extra = ""
@@ -646,6 +643,7 @@ def main() -> int:
                     "swap_io_pages": tel.get("swap_io_pages"),
                     "detail": " | ".join(detail_parts),
                     "log": log_rel,
+                    **({} if crit else {"metrics": metrics, "werte": werte}),
                 }
             )
             telemetry_rows.append(
