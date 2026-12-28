@@ -1,3 +1,5 @@
+> **Veraltet, nicht als Anleitung verwenden (2026-12-28).** Der Plan beschreibt einen älteren Stand. Die geprüften Teile sind auf `wt/rf-crypto` umgesetzt (ungeprüft, siehe „Übergabe 2026-12-28“ in der Wurzel-`BACKLOG.md`); offene Arbeit steht nur in den Backlogs. Kennungen ab `B-322` sind dort schon vergeben.
+
 # Refaktorisierungsplan contextra-crypto
 
 Stand: Commit `d407dcabf`, Analyse vom 28.12.2026. Alle Befunde sind **statisch geprüft** (Code gelesen, Aufrufer per Textsuche). Es wurde nichts kompiliert, getestet oder gemessen.
