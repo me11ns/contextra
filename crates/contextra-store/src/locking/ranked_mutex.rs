@@ -84,6 +84,36 @@ use crate::sync::{Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWri
 
 /// Rang des leeren Scopes; keine Sperre darf ihn tragen.
 pub const RANK_ROOT: u8 = 0;
+/// Einmalige Verdichtung bis zum Entfernen ihrer Eingaben (`L-4`).
+/// (Hinweis: in `lock_order.rs` als `u32 = 40` geführt.)
+pub const RANK_COMPACTION_GATE: u8 = 7;
+/// Lese-/Schreib-Tor zwischen Verdichtung/Segment-Merge und Siegel (`B-595`).
+/// (Hinweis: in `lock_order.rs` als `u32 = 50` geführt.)
+pub const RANK_REWRITE_GATE: u8 = 9;
+/// Serialisiert Flush-Commit, Segment-Merge-Publikation und Erase-Umschaltung.
+/// (Hinweis: in `lock_order.rs` als `u32 = 100` geführt.)
+pub const RANK_FLUSH_MUTEX: u8 = 10;
+/// Serialisiert Erasure-Phasen und Journal-Fortschreibung.
+/// (Hinweis: in `lock_order.rs` als `u32 = 150` geführt.)
+pub const RANK_ERASURE_KERNEL: u8 = 14;
+/// Schützt Manifest-Batch-Publikation gegen gleichzeitige Katalog-Umschaltungen.
+/// (Hinweis: in `lock_order.rs` als `u32 = 350` geführt.)
+pub const RANK_CATALOG_MUTEX: u8 = 20;
+/// Schützt aktive/immutable MemTables im RAM; kurze Haltedauer ohne Datei-I/O.
+/// (Hinweis: in `lock_order.rs` als `u32 = 400` geführt.)
+pub const RANK_STATE_RWLOCK: u8 = 24;
+/// Schützt die aktuelle SSTable-Liste im RAM; Leser klonen nur Arc-Handles.
+/// (Hinweis: in `lock_order.rs` als `u32 = 600` geführt.)
+pub const RANK_SSTABLES_RWLOCK: u8 = 26;
+/// Serialisiert Subject-DEK-/Hold-DEK-Operationen auf `keys/subjects.kdb`.
+/// (Hinweis: in `lock_order.rs` als `u32 = 250` geführt; liegt dort vor `catalog_mutex`,
+/// im am Code erhobenen `LOCK_INVENTORY` dagegen hinter `sstables` wegen
+/// `StoreErasureKernel::state -> KeyRegistry::rotation_lock -> Manifest::store`.)
+pub const RANK_KEY_REGISTRY: u8 = 28;
+/// Serialisiert Manifest-Appends und Rollover inkl. durablem `fsync`.
+/// (Hinweis: in `lock_order.rs` als `u32 = 800` geführt; liegt dort hinter
+/// `MemTable::shards`, im `LOCK_INVENTORY` jedoch strikt davor.)
+pub const RANK_MANIFEST_MUTEX: u8 = 32;
 /// Schreibreihenfolge der Pending-Delete-Liste; wird über Datei-I/O gehalten.
 pub const RANK_PENDING_IO: u8 = 38;
 /// Einträge der Pending-Delete-Liste, nie über I/O.
@@ -98,6 +128,9 @@ pub const RANK_BLOCK_CACHE: u8 = 52;
 pub const RANK_HOLD_COORD: u8 = 53;
 /// ReadGate-Snapshot; darf unter `HoldCoordinator::state` genommen werden.
 pub const RANK_ERASURE_GATE: u8 = 54;
+/// Synchrones Pin-/Snapshot-Register, nie über `.await`.
+/// (Hinweis: in `lock_order.rs` als `u32 = 970` geführt.)
+pub const RANK_SNAPSHOT_REGISTRY: u8 = 56;
 
 #[cfg(not(contextra_loom))]
 std::thread_local! {
@@ -193,6 +226,18 @@ impl<T, const RANK: u8> RankedMutex<T, RANK> {
             held: Held::new(),
         }
     }
+
+    /// Sperrt ohne zu blockieren. Übersetzt nur bei `RANK > HELD`.
+    pub fn try_lock<'m, 's, const HELD: u8>(
+        &'m self,
+        _scope: &'s mut LockScope<HELD>,
+    ) -> Option<RankedMutexGuard<'m, 's, T, RANK>> {
+        const { assert!(RANK > HELD, "INV-LOCK-1: Rang muss strikt steigen") };
+        self.inner.try_lock().map(|guard| RankedMutexGuard {
+            guard,
+            held: Held::new(),
+        })
+    }
 }
 
 /// Guard von [`RankedMutex`].
@@ -271,6 +316,18 @@ impl<T, const RANK: u8> RankedRwLock<T, RANK> {
         }
     }
 
+    /// Lesesperre ohne zu blockieren. Übersetzt nur bei `RANK > HELD`.
+    pub fn try_read<'m, 's, const HELD: u8>(
+        &'m self,
+        _scope: &'s mut LockScope<HELD>,
+    ) -> Option<RankedRwLockReadGuard<'m, 's, T, RANK>> {
+        const { assert!(RANK > HELD, "INV-LOCK-1: Rang muss strikt steigen") };
+        self.inner.try_read().map(|guard| RankedRwLockReadGuard {
+            guard,
+            held: Held::new(),
+        })
+    }
+
     /// Schreibsperre. Übersetzt nur bei `RANK > HELD`.
     pub fn write<'m, 's, const HELD: u8>(
         &'m self,
@@ -281,6 +338,18 @@ impl<T, const RANK: u8> RankedRwLock<T, RANK> {
             guard: self.inner.write(),
             held: Held::new(),
         }
+    }
+
+    /// Schreibsperre ohne zu blockieren. Übersetzt nur bei `RANK > HELD`.
+    pub fn try_write<'m, 's, const HELD: u8>(
+        &'m self,
+        _scope: &'s mut LockScope<HELD>,
+    ) -> Option<RankedRwLockWriteGuard<'m, 's, T, RANK>> {
+        const { assert!(RANK > HELD, "INV-LOCK-1: Rang muss strikt steigen") };
+        self.inner.try_write().map(|guard| RankedRwLockWriteGuard {
+            guard,
+            held: Held::new(),
+        })
     }
 
     /// Liest alle Sperren in `locks` in fester Indexreihenfolge unter demselben Rang.
@@ -330,6 +399,11 @@ impl<T, const RANK: u8> RankedRwLockReadGuard<'_, '_, T, RANK> {
     pub fn split(&mut self) -> (&T, &mut LockScope<RANK>) {
         (&self.guard, &mut self.held.scope)
     }
+
+    /// Scope für das Nehmen höherer Sperren.
+    pub fn scope_mut(&mut self) -> &mut LockScope<RANK> {
+        &mut self.held.scope
+    }
 }
 
 impl<T, const RANK: u8> Deref for RankedRwLockReadGuard<'_, '_, T, RANK> {
@@ -349,6 +423,11 @@ impl<T, const RANK: u8> RankedRwLockWriteGuard<'_, '_, T, RANK> {
     /// Daten und Scope zugleich.
     pub fn split_mut(&mut self) -> (&mut T, &mut LockScope<RANK>) {
         (&mut self.guard, &mut self.held.scope)
+    }
+
+    /// Scope für das Nehmen höherer Sperren.
+    pub fn scope_mut(&mut self) -> &mut LockScope<RANK> {
+        &mut self.held.scope
     }
 }
 
@@ -391,17 +470,21 @@ const fn entry(name: &'static str, rank: u8, io_under_lock: bool) -> LockEntry {
 /// [`RankedMutex`]/[`RankedRwLock`] umgestellt sind, prüft `lock_order` die alten Ränge zur
 /// Laufzeit.
 pub const LOCK_INVENTORY: &[LockEntry] = &[
-    entry("CompactionEngine::single_flight", 7, true),
+    entry(
+        "CompactionEngine::single_flight",
+        RANK_COMPACTION_GATE,
+        true,
+    ),
     entry("LsmPins::counts", 8, true),
-    entry("LsmStorage::rewrite_gate", 9, true),
-    entry("LsmStorage::flush_mutex", 10, true),
-    entry("StoreErasureKernel::state", 14, true),
-    entry("LsmStorage::catalog_mutex", 20, true),
-    entry("LsmStorage::state", 24, false),
-    entry("LsmStorage::sstables", 26, false),
-    entry("KeyRegistry::rotation_lock", 28, true),
+    entry("LsmStorage::rewrite_gate", RANK_REWRITE_GATE, true),
+    entry("LsmStorage::flush_mutex", RANK_FLUSH_MUTEX, true),
+    entry("StoreErasureKernel::state", RANK_ERASURE_KERNEL, true),
+    entry("LsmStorage::catalog_mutex", RANK_CATALOG_MUTEX, true),
+    entry("LsmStorage::state", RANK_STATE_RWLOCK, false),
+    entry("LsmStorage::sstables", RANK_SSTABLES_RWLOCK, false),
+    entry("KeyRegistry::rotation_lock", RANK_KEY_REGISTRY, true),
     entry("LsmStorage::sealed_wal_paths", 30, true),
-    entry("Manifest::store", 32, true),
+    entry("Manifest::store", RANK_MANIFEST_MUTEX, true),
     entry("Manifest::state", 34, false),
     entry("PendingDelete::io_lock", RANK_PENDING_IO, true),
     entry("PendingDelete::state", RANK_PENDING_DEL, false),
@@ -413,7 +496,7 @@ pub const LOCK_INVENTORY: &[LockEntry] = &[
     entry("S3FifoCacheBackend::state", RANK_BLOCK_CACHE, false),
     entry("HoldCoordinator::state", RANK_HOLD_COORD, false),
     entry("StoreGate::snap", RANK_ERASURE_GATE, false),
-    entry("SnapshotRegistry::active", 56, false),
+    entry("SnapshotRegistry::active", RANK_SNAPSHOT_REGISTRY, false),
     entry("SnapshotRegistry::config", 58, false),
     entry("Pipeline::time_index", 60, false),
     entry("StoreErasureKernel::status_cache", 62, false),
@@ -564,5 +647,61 @@ mod tests {
             (sum, cache_val)
         });
         assert!(matches!(result, Ok((60, 42))));
+    }
+
+    #[test]
+    fn try_zugriffe_und_scope_mut_funktionieren_aufsteigend() {
+        let mtx = RankedMutex::<u32, RANK_CATALOG_MUTEX>::new(7);
+        let rw = RankedRwLock::<u32, RANK_STATE_RWLOCK>::new(11);
+        let inner = RankedMutex::<u32, RANK_SSTABLES_RWLOCK>::new(13);
+
+        let result = LockScope::with_root(|root| {
+            let mut m = mtx.try_lock(root);
+            let m_guard = m.as_mut().map(|g| **g);
+            let vals = m.as_mut().map(|g| {
+                let mut r = rw.try_read(g.scope_mut());
+                let r_val = r.as_ref().map(|rg| **rg);
+                let inner_val = r.as_mut().map(|rg| *inner.lock(rg.scope_mut()));
+                (r_val, inner_val)
+            });
+            drop(m);
+            let mut w = rw.try_write(root);
+            let w_inner = w.as_mut().map(|wg| {
+                **wg += 1;
+                *inner.lock(wg.scope_mut())
+            });
+            (m_guard, vals, w.as_ref().map(|wg| **wg), w_inner)
+        });
+
+        assert!(matches!(
+            result,
+            Ok((Some(7), Some((Some(11), Some(13))), Some(12), Some(13)))
+        ));
+    }
+
+    #[test]
+    fn try_zugriffe_liefern_none_bei_gehaltener_sperre() {
+        let mtx = RankedMutex::<u32, RANK_CATALOG_MUTEX>::new(1);
+        let rw = RankedRwLock::<u32, RANK_STATE_RWLOCK>::new(2);
+
+        let res = std::thread::scope(|s| {
+            LockScope::with_root(|root| {
+                let mut m = mtx.lock(root);
+                let _w = rw.write(m.scope_mut());
+                let other_mtx = s.spawn(|| LockScope::with_root(|r| mtx.try_lock(r).is_none()));
+                let other_read = s.spawn(|| LockScope::with_root(|r| rw.try_read(r).is_none()));
+                let other_write = s.spawn(|| LockScope::with_root(|r| rw.try_write(r).is_none()));
+                (
+                    other_mtx.join().ok(),
+                    other_read.join().ok(),
+                    other_write.join().ok(),
+                )
+            })
+        });
+
+        assert!(matches!(
+            res,
+            Ok((Some(Ok(true)), Some(Ok(true)), Some(Ok(true))))
+        ));
     }
 }

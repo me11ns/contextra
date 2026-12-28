@@ -128,14 +128,15 @@ pub(crate) async fn commit_swap(
     Ok(true)
 }
 
-/// Entfernt alle vom `EraseFilter` verworfenen Versionen aus der aktiven und allen
-/// unveränderlichen MemTables und gibt das Speicherbudget frei (§7.1).
-pub(crate) async fn purge_memtables(deps: &StoreDeps, filter: &EraseFilter) -> (u64, u64) {
-    let (active, immutables) = {
-        let st = deps.state.read().await;
-        (Arc::clone(&st.memtable), st.immutable_memtables.clone())
-    };
-
+/// Synchroner Kern zu [`purge_memtables`]: entfernt alle vom `EraseFilter` verworfenen
+/// Versionen aus aktiver und unveränderlichen MemTables und gibt das Speicherbudget frei (§7.1).
+/// Nach der Umstellung auf `RankedRwLock` (M-4c) direkt ohne `async`-Hülle aufrufbar.
+pub(crate) fn purge_memtables_sync(
+    deps: &StoreDeps,
+    active: &Arc<crate::memtable::MemTable>,
+    immutables: &[Arc<crate::memtable::MemTable>],
+    filter: &EraseFilter,
+) -> (u64, u64) {
     let mut total_dropped = 0u64;
     let mut total_freed = 0u64;
 
@@ -144,7 +145,7 @@ pub(crate) async fn purge_memtables(deps: &StoreDeps, filter: &EraseFilter) -> (
     total_dropped = total_dropped.saturating_add(d);
     total_freed = total_freed.saturating_add(f);
 
-    for mt in &immutables {
+    for mt in immutables {
         let (d, f) =
             mt.retain(|k, raw_seq, tomb| filter.decide(k, raw_seq, tomb) == Decision::Drop);
         total_dropped = total_dropped.saturating_add(d);
@@ -158,6 +159,16 @@ pub(crate) async fn purge_memtables(deps: &StoreDeps, filter: &EraseFilter) -> (
     }
 
     (total_dropped, total_freed)
+}
+
+/// Entfernt alle vom `EraseFilter` verworfenen Versionen aus der aktiven und allen
+/// unveränderlichen MemTables und gibt das Speicherbudget frei (§7.1).
+pub(crate) async fn purge_memtables(deps: &StoreDeps, filter: &EraseFilter) -> (u64, u64) {
+    let (active, immutables) = {
+        let st = deps.state.read().await;
+        (Arc::clone(&st.memtable), st.immutable_memtables.clone())
+    };
+    purge_memtables_sync(deps, &active, &immutables, filter)
 }
 
 fn sstable_overlaps_filter(
@@ -205,19 +216,14 @@ enum CompactUnitOutcome {
     Replaced { bytes_freed: u64 },
 }
 
-/// Ermittelt die von mindestens einem Scope oder `collapse` betroffenen SSTables
-/// in deterministischer Pfadreihenfolge ab `cursor` für die Cursor-Wiederaufnahme (§7.3.2, `B-590a`).
-pub(crate) async fn collect_compact_candidates_for_scopes(
-    deps: &StoreDeps,
+/// Synchroner Kern zu [`collect_compact_candidates_for_scopes`]: filtert, sortiert
+/// deterministisch nach Dateipfad und schneidet bereits abgearbeitete Cursor-Einträge ab.
+fn select_compact_candidates_sync(
+    all_ssts: Vec<Arc<SstableReader>>,
     scopes: &[&ResolvedScope],
     collapse: &CollapseMap,
     cursor: Option<&Cursor>,
 ) -> Vec<Arc<SstableReader>> {
-    // Unter `catalog_mutex`: wartet einen noch laufenden Tausch eines abgebrochenen Ticks ab.
-    let all_ssts = {
-        let _catalog = deps.catalog_mutex.lock().await;
-        deps.sstables.read().await.clone()
-    };
     let mut candidates: Vec<Arc<SstableReader>> = all_ssts
         .into_iter()
         .filter(|sst| sstable_overlaps_filter(sst, scopes, collapse))
@@ -246,6 +252,22 @@ pub(crate) async fn collect_compact_candidates_for_scopes(
     }
 
     candidates
+}
+
+/// Ermittelt die von mindestens einem Scope oder `collapse` betroffenen SSTables
+/// in deterministischer Pfadreihenfolge ab `cursor` für die Cursor-Wiederaufnahme (§7.3.2, `B-590a`).
+pub(crate) async fn collect_compact_candidates_for_scopes(
+    deps: &StoreDeps,
+    scopes: &[&ResolvedScope],
+    collapse: &CollapseMap,
+    cursor: Option<&Cursor>,
+) -> Vec<Arc<SstableReader>> {
+    // Unter `catalog_mutex`: wartet einen noch laufenden Tausch eines abgebrochenen Ticks ab.
+    let all_ssts = {
+        let _catalog = deps.catalog_mutex.lock().await;
+        deps.sstables.read().await.clone()
+    };
+    select_compact_candidates_sync(all_ssts, scopes, collapse, cursor)
 }
 
 /// Kopiert alle nicht vom `EraseFilter` verworfenen Einträge von `sst` in `builder`.
@@ -430,6 +452,41 @@ pub(crate) async fn erase_compact_tick(
     erase_compact_tick_for_scopes(deps, job, &[job.scope], cx, pending, journal).await
 }
 
+/// Synchrone Platz-Preflight-Prüfung vor dem ersten Erase-Compaction-Tick (§7.3.6).
+fn check_compact_space_preflight_sync(
+    data_dir: &Path,
+    candidates: &[Arc<SstableReader>],
+    reserve_bytes: u64,
+) -> Result<(), ErasureError> {
+    let total_candidate_bytes: u64 = candidates.iter().map(|s| s.metadata().file_size).sum();
+    let required = total_candidate_bytes.saturating_add(reserve_bytes);
+    if let Ok(avail) = contextra_sys::available_space(data_dir) {
+        if avail < required {
+            return Err(ErasureError::InsufficientSpace {
+                needed: required,
+                available: avail,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Berechnet synchron den nächsten Cursor nach einem Erase-Compaction-Tick.
+fn next_compact_cursor_sync(
+    total_candidates: usize,
+    max_units: usize,
+    last_cursor_name: Option<String>,
+) -> Result<Option<Cursor>, ErasureError> {
+    if total_candidates > max_units {
+        match last_cursor_name {
+            Some(name) => Ok(Some(Cursor::new(name.into_bytes())?)),
+            None => Ok(None),
+        }
+    } else {
+        Ok(None)
+    }
+}
+
 /// Führt einen einzelnen Erase-Compaction-Tick über die Vereinigung aller SSTables aus,
 /// die mindestens einen der übergebenen `scopes` berühren (`B-590a`).
 ///
@@ -454,17 +511,7 @@ pub(crate) async fn erase_compact_tick_for_scopes(
 
         // Platz-Preflight vor dem ersten Tick (§7.3.6).
         if cx.cursor.is_none() {
-            let total_candidate_bytes: u64 =
-                candidates.iter().map(|s| s.metadata().file_size).sum();
-            let required = total_candidate_bytes.saturating_add(job.reserve_bytes);
-            if let Ok(avail) = contextra_sys::available_space(&deps.data_dir) {
-                if avail < required {
-                    return Err(ErasureError::InsufficientSpace {
-                        needed: required,
-                        available: avail,
-                    });
-                }
-            }
+            check_compact_space_preflight_sync(&deps.data_dir, &candidates, job.reserve_bytes)?;
         }
 
         let max_units = cx.max_units.max(1);
@@ -513,16 +560,7 @@ pub(crate) async fn erase_compact_tick_for_scopes(
             last_cursor_name = Some(old_name);
         }
 
-        let more_remaining = candidates.len() > max_units;
-        let next_cursor = if more_remaining {
-            match last_cursor_name {
-                Some(name) => Some(Cursor::new(name.into_bytes())?),
-                None => None,
-            }
-        } else {
-            None
-        };
-
+        let next_cursor = next_compact_cursor_sync(candidates.len(), max_units, last_cursor_name)?;
         Ok((next_cursor, units_committed, bytes_freed))
     })
     .await
@@ -642,6 +680,32 @@ async fn write_filtered_memtables_sst(
     Ok(Some((witness, Arc::new(reader))))
 }
 
+/// Synchroner In-Memory-Anteil des WAL-Schnitts nach erfolgreichem `manifest.publish`.
+/// `wal_anchor` ist bereits `0 tokio` (`parking_lot::Mutex`); nach Umstellung von
+/// `state`/`sstables` auf `RankedRwLock` (M-4c) direkt ohne `async`-Hülle nutzbar.
+fn apply_wal_cut_in_memory_sync(
+    deps: &StoreDeps,
+    wal_checkpoint: (u32, [u8; 16]),
+    to_flush: &[Arc<crate::memtable::MemTable>],
+    reader: Option<Arc<SstableReader>>,
+    st: &mut LsmState,
+    ssts: &mut Vec<Arc<SstableReader>>,
+) {
+    *deps.wal_anchor.lock() = wal_checkpoint;
+    st.immutable_memtables
+        .retain(|mt| !to_flush.iter().any(|tf| Arc::ptr_eq(mt, tf)));
+    if let Some(reader) = reader {
+        ssts.push(reader);
+        ssts.sort_by_key(|s| s.metadata().max_seq & !TOMBSTONE_BIT);
+    }
+    crate::read_view::publish_read_view(
+        &deps.read_view,
+        &st.memtable,
+        &st.immutable_memtables,
+        ssts,
+    );
+}
+
 async fn erase_wal_cut_inner(
     deps: &StoreDeps,
     gate: &StoreGate,
@@ -711,24 +775,18 @@ async fn erase_wal_cut_inner(
                 .await
                 .map_err(|e| ErasureError::Io(e.to_string()))?;
 
-            *deps.wal_anchor.lock() = (
-                barrier.wal_checkpoint.min_replay_seg_id,
-                barrier.wal_checkpoint.anchor_tag,
-            );
-
             let mut st = deps.state.write().await;
             let mut ssts = deps.sstables.write().await;
-            st.immutable_memtables
-                .retain(|mt| !to_flush.iter().any(|tf| Arc::ptr_eq(mt, tf)));
-            if let Some(reader) = reader {
-                ssts.push(reader);
-                ssts.sort_by_key(|s| s.metadata().max_seq & !TOMBSTONE_BIT);
-            }
-            crate::read_view::publish_read_view(
-                &deps.read_view,
-                &st.memtable,
-                &st.immutable_memtables,
-                &ssts,
+            apply_wal_cut_in_memory_sync(
+                deps,
+                (
+                    barrier.wal_checkpoint.min_replay_seg_id,
+                    barrier.wal_checkpoint.anchor_tag,
+                ),
+                &to_flush,
+                reader,
+                &mut st,
+                &mut ssts,
             );
         }
 
@@ -790,6 +848,58 @@ impl StorePrivilegedReader {
                 }
         })
     }
+    fn lookup_memtables_at_seq_sync(
+        memtable: &Arc<crate::memtable::MemTable>,
+        immutables: &[Arc<crate::memtable::MemTable>],
+        raw_key: &[u8],
+        seq_no: u64,
+        snapshot_tx: u64,
+    ) -> Option<Option<Bytes>> {
+        if let Some((val, seq, _tx)) = memtable.get_at_seq(raw_key, seq_no, snapshot_tx) {
+            return Some(if (seq & TOMBSTONE_BIT) != 0 {
+                None
+            } else {
+                Some(val)
+            });
+        }
+        for mt in immutables.iter().rev() {
+            if let Some((val, seq, _tx)) = mt.get_at_seq(raw_key, seq_no, snapshot_tx) {
+                return Some(if (seq & TOMBSTONE_BIT) != 0 {
+                    None
+                } else {
+                    Some(val)
+                });
+            }
+        }
+        None
+    }
+
+    fn finalize_privileged_scan_sync(
+        &self,
+        merged: BTreeMap<Bytes, (Bytes, u64)>,
+        after: Option<&[u8]>,
+        capped: usize,
+    ) -> Vec<(Bytes, Bytes)> {
+        let mut out = Vec::new();
+        for (k, (v, seq)) in merged {
+            if (seq & TOMBSTONE_BIT) != 0 {
+                continue;
+            }
+            if let Some(after_k) = after {
+                if k.as_ref() <= after_k {
+                    continue;
+                }
+            }
+            if !scope_contains(&self.scope.keys, k.as_ref()) {
+                continue;
+            }
+            out.push((k, v));
+            if out.len() >= capped {
+                break;
+            }
+        }
+        out
+    }
 }
 
 impl PrivilegedRead for StorePrivilegedReader {
@@ -810,21 +920,14 @@ impl PrivilegedRead for StorePrivilegedReader {
                 (Arc::clone(&st.memtable), st.immutable_memtables.clone())
             };
 
-            if let Some((val, seq, _tx)) = memtable.get_at_seq(raw_key, seq_no, snapshot_tx) {
-                return Ok(if (seq & TOMBSTONE_BIT) != 0 {
-                    None
-                } else {
-                    Some(val)
-                });
-            }
-            for mt in immutables.iter().rev() {
-                if let Some((val, seq, _tx)) = mt.get_at_seq(raw_key, seq_no, snapshot_tx) {
-                    return Ok(if (seq & TOMBSTONE_BIT) != 0 {
-                        None
-                    } else {
-                        Some(val)
-                    });
-                }
+            if let Some(found) = Self::lookup_memtables_at_seq_sync(
+                &memtable,
+                &immutables,
+                raw_key,
+                seq_no,
+                snapshot_tx,
+            ) {
+                return Ok(found);
             }
 
             let ssts = self.deps.sstables.read().await.clone();
@@ -897,25 +1000,7 @@ impl PrivilegedRead for StorePrivilegedReader {
                 );
             }
 
-            let mut out = Vec::new();
-            for (k, (v, seq)) in merged {
-                if (seq & TOMBSTONE_BIT) != 0 {
-                    continue;
-                }
-                if let Some(after_k) = after {
-                    if k.as_ref() <= after_k {
-                        continue;
-                    }
-                }
-                if !scope_contains(&self.scope.keys, k.as_ref()) {
-                    continue;
-                }
-                out.push((k, v));
-                if out.len() >= capped {
-                    break;
-                }
-            }
-            Ok(out)
+            Ok(self.finalize_privileged_scan_sync(merged, after, capped))
         })
     }
 }

@@ -12,7 +12,7 @@ use contextra_ports::gate::ReadGate;
 use contextra_ports::{CommitRequest, StagedOp, StorageEngine};
 use contextra_types::{ContextraError, Result, TxId};
 
-pub(super) async fn put(storage: &LsmStorage, tx_id: TxId, key: &[u8], value: &[u8]) -> Result<()> {
+pub(super) fn put_sync(storage: &LsmStorage, tx_id: TxId, key: &[u8], value: &[u8]) -> Result<()> {
     storage.ensure_open()?;
     validate_key(key)?;
     validate_value(value)?;
@@ -28,6 +28,10 @@ pub(super) async fn put(storage: &LsmStorage, tx_id: TxId, key: &[u8], value: &[
         },
     )?;
     Ok(())
+}
+
+pub(super) async fn put(storage: &LsmStorage, tx_id: TxId, key: &[u8], value: &[u8]) -> Result<()> {
+    put_sync(storage, tx_id, key, value)
 }
 
 struct InsertClaimGuard<'a> {
@@ -86,7 +90,7 @@ pub(super) async fn put_if_absent(
     Ok(true)
 }
 
-pub(super) async fn delete(storage: &LsmStorage, tx_id: TxId, key: &[u8]) -> Result<()> {
+pub(super) fn delete_sync(storage: &LsmStorage, tx_id: TxId, key: &[u8]) -> Result<()> {
     storage.ensure_open()?;
     validate_key(key)?;
     if !storage.budget.has_memory_capacity() {
@@ -103,7 +107,11 @@ pub(super) async fn delete(storage: &LsmStorage, tx_id: TxId, key: &[u8]) -> Res
     Ok(())
 }
 
-pub(super) async fn delete_many(
+pub(super) async fn delete(storage: &LsmStorage, tx_id: TxId, key: &[u8]) -> Result<()> {
+    delete_sync(storage, tx_id, key)
+}
+
+pub(super) fn delete_many_sync(
     storage: &LsmStorage,
     tx_id: TxId,
     keys: Vec<Vec<u8>>,
@@ -143,6 +151,14 @@ pub(super) async fn delete_many(
     Ok(count)
 }
 
+pub(super) async fn delete_many(
+    storage: &LsmStorage,
+    tx_id: TxId,
+    keys: Vec<Vec<u8>>,
+) -> Result<u64> {
+    delete_many_sync(storage, tx_id, keys)
+}
+
 pub(super) async fn delete_prefix(storage: &LsmStorage, tx_id: TxId, prefix: &[u8]) -> Result<u64> {
     storage.ensure_open()?;
     let gate = storage.erasure.gate_ref();
@@ -157,53 +173,25 @@ pub(super) async fn delete_prefix(storage: &LsmStorage, tx_id: TxId, prefix: &[u
     storage.delete_many(tx_id, matching_keys).await
 }
 
-pub(super) async fn commit(storage: &LsmStorage, tx_id: TxId) -> Result<()> {
-    crate::lsm::lock_order::operation(async move {
-        storage.ensure_open()?;
-        let clock = storage.clock();
-        let start_nanos = clock.monotonic_nanos();
-        let res = commit_internal(storage, tx_id).await;
-        let end_nanos = clock.monotonic_nanos();
-        let elapsed_secs = (end_nanos.saturating_sub(start_nanos)) as f64 / 1_000_000_000.0;
-        let status_label = if res.is_ok() { "success" } else { "failure" };
-        let sink = storage.metrics_sink();
-        sink.record_histogram(
-            "lsm_commit_duration_seconds",
-            elapsed_secs,
-            &[("status", status_label)],
-        );
-        sink.record_counter("lsm_commit_total", 1, &[("status", status_label)]);
-        res
-    })
-    .await
+fn record_commit_metrics(storage: &LsmStorage, start_nanos: u64, ok: bool) {
+    let end_nanos = storage.clock().monotonic_nanos();
+    let elapsed_secs = (end_nanos.saturating_sub(start_nanos)) as f64 / 1_000_000_000.0;
+    let status_label = if ok { "success" } else { "failure" };
+    let sink = storage.metrics_sink();
+    sink.record_histogram(
+        "lsm_commit_duration_seconds",
+        elapsed_secs,
+        &[("status", status_label)],
+    );
+    sink.record_counter("lsm_commit_total", 1, &[("status", status_label)]);
 }
 
-async fn commit_internal(storage: &LsmStorage, tx_id: TxId) -> Result<()> {
-    if !storage.budget.has_memory_capacity() {
-        return Err(ContextraError::Overloaded { retry_after_ms: 25 });
-    }
-
-    struct CommitTrackGuard<'a> {
-        buffer: &'a crate::txn::TxBuffer<(Vec<u8>, Vec<u8>)>,
-        tx_id: TxId,
-        ops: Vec<IndexOp<(Vec<u8>, Vec<u8>)>>,
-    }
-
-    impl Drop for CommitTrackGuard<'_> {
-        fn drop(&mut self) {
-            self.buffer.finish_commit_kv(self.tx_id, &self.ops);
-        }
-    }
-
-    let ops = storage.tx_buffer.drain_kv_keep_tracked(tx_id);
-    if ops.is_empty() {
-        return Ok(());
-    }
-
+/// Synchroner Kern zum Bündeln und Deduplizieren von KV-Operationen vor dem Commit.
+fn build_staged_kv_ops(ops: &[IndexOp<(Vec<u8>, Vec<u8>)>]) -> Vec<StagedOp> {
     let mut staged_ops: Vec<StagedOp> = Vec::with_capacity(ops.len());
     let mut key_positions: std::collections::BTreeMap<Bytes, usize> =
         std::collections::BTreeMap::new();
-    for op in &ops {
+    for op in ops {
         let staged = match op {
             IndexOp::Insert { doc_id: _, data } => {
                 let (key, value) = data;
@@ -234,6 +222,44 @@ async fn commit_internal(storage: &LsmStorage, tx_id: TxId) -> Result<()> {
             staged_ops.push(staged);
         }
     }
+    staged_ops
+}
+
+pub(super) async fn commit(storage: &LsmStorage, tx_id: TxId) -> Result<()> {
+    // M-4c-Umschaltstelle: `lock_order::operation` umschließt nur den asynchronen Commit-Ablauf.
+    crate::lsm::lock_order::operation(async move {
+        storage.ensure_open()?;
+        let start_nanos = storage.clock().monotonic_nanos();
+        let res = commit_internal(storage, tx_id).await;
+        record_commit_metrics(storage, start_nanos, res.is_ok());
+        res
+    })
+    .await
+}
+
+async fn commit_internal(storage: &LsmStorage, tx_id: TxId) -> Result<()> {
+    if !storage.budget.has_memory_capacity() {
+        return Err(ContextraError::Overloaded { retry_after_ms: 25 });
+    }
+
+    struct CommitTrackGuard<'a> {
+        buffer: &'a crate::txn::TxBuffer<(Vec<u8>, Vec<u8>)>,
+        tx_id: TxId,
+        ops: Vec<IndexOp<(Vec<u8>, Vec<u8>)>>,
+    }
+
+    impl Drop for CommitTrackGuard<'_> {
+        fn drop(&mut self) {
+            self.buffer.finish_commit_kv(self.tx_id, &self.ops);
+        }
+    }
+
+    let ops = storage.tx_buffer.drain_kv_keep_tracked(tx_id);
+    if ops.is_empty() {
+        return Ok(());
+    }
+
+    let staged_ops = build_staged_kv_ops(&ops);
 
     let _track_guard = CommitTrackGuard {
         buffer: &storage.tx_buffer,

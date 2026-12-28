@@ -28,7 +28,51 @@ pub(crate) const MAX_SEGMENT_CHAIN: usize = 8;
 /// Anzahl benachbarter Segmente, die ein Zusammenführen zu einem verschmilzt (Startwert).
 pub(crate) const SEGMENT_MERGE_FACTOR: usize = 4;
 
+/// Synchroner Kern: prüft, ob `inputs` in derselben aufsteigenden Reihenfolge in `current` liegen.
+fn match_window_positions(
+    current: &[crate::manifest::SegmentRef],
+    inputs: &[crate::manifest::SegmentRef],
+) -> Option<Vec<usize>> {
+    let positions: Vec<usize> = inputs
+        .iter()
+        .map(|i| current.iter().position(|c| c == i))
+        .collect::<Option<_>>()?;
+    let unchanged = positions.windows(2).all(|w| matches!(w, [a, b] if a < b));
+    unchanged.then_some(positions)
+}
+
+/// Synchroner Kern: ersetzt die Indizes `positions` an der ersten Stelle durch `merged`.
+fn replace_window_segments(
+    current: &[crate::manifest::SegmentRef],
+    positions: &[usize],
+    merged: &crate::manifest::SegmentRef,
+) -> Vec<crate::manifest::SegmentRef> {
+    let first = positions.first().copied().unwrap_or(0);
+    current
+        .iter()
+        .enumerate()
+        .filter_map(|(i, seg)| {
+            if i == first {
+                Some(merged.clone())
+            } else {
+                (!positions.contains(&i)).then(|| seg.clone())
+            }
+        })
+        .collect()
+}
+
+fn csg2_kind_tag(kind: crate::csg2::Csg2Kind) -> &'static str {
+    match kind {
+        crate::csg2::Csg2Kind::Vector => "vec",
+        crate::csg2::Csg2Kind::Text => "txt",
+        crate::csg2::Csg2Kind::Vis => "vis",
+    }
+}
+
 /// Zustand des Merge-Jobs, geteilt zwischen Flush (Auslöser), Job-Schleife und Tests.
+///
+/// Hinweis (`D-211`, Welle N-2): `tokio::sync::Notify`, `CancellationToken`, `tokio::select!`,
+/// `tokio::time::sleep` und `lock_order::operation` in dieser Datei entfallen gemeinsam mit `CSG2`.
 pub(crate) struct MergeJob {
     /// Weckt die Job-Schleife nach einem Flush.
     notify: tokio::sync::Notify,
@@ -199,24 +243,12 @@ pub(crate) async fn commit_window(
             .map_err(|e| ContextraError::Storage(e.to_string().into()))?;
         let state = deps.manifest.state();
         let current = &state.latest_artifacts().segments;
-        let positions: Option<Vec<usize>> = inputs
-            .iter()
-            .map(|i| current.iter().position(|c| c == i))
-            .collect();
-        let unchanged = positions
-            .as_ref()
-            .is_some_and(|p| p.windows(2).all(|w| matches!(w, [a, b] if a < b)));
-        let (Some(positions), true, false) =
-            (positions, unchanged, ctx.erasure.gate_ref().is_active())
-        else {
+        let positions = match_window_positions(current, inputs);
+        let (Some(positions), false) = (positions, ctx.erasure.gate_ref().is_active()) else {
             return Ok::<_, ContextraError>(false);
         };
 
-        let tag = match merged.kind {
-            crate::csg2::Csg2Kind::Vector => "vec",
-            crate::csg2::Csg2Kind::Text => "txt",
-            crate::csg2::Csg2Kind::Vis => "vis",
-        };
+        let tag = csg2_kind_tag(merged.kind);
         let seq_val = state.artifacts_seq().as_u64();
         let manifest_names = state.latest_artifacts().file_names();
         let final_name = crate::segments::choose_unique_segment_name(
@@ -259,19 +291,8 @@ pub(crate) async fn commit_window(
             .record_write(crate::io_seam::IoWriteCategory::Csg2Merge, merged.len);
         merged.file = final_name;
 
-        let first = positions.first().copied().unwrap_or(0);
         let mut artifacts = state.latest_artifacts().clone();
-        artifacts.segments = current
-            .iter()
-            .enumerate()
-            .filter_map(|(i, seg)| {
-                if i == first {
-                    Some(merged.clone())
-                } else {
-                    (!positions.contains(&i)).then(|| seg.clone())
-                }
-            })
-            .collect();
+        artifacts.segments = replace_window_segments(current, &positions, &merged);
         let edit = crate::manifest::ManifestEdit::default()
             .artifacts(state.artifacts_seq(), &artifacts)?;
         let was_poisoned = deps.manifest.poison_cause().is_some();
@@ -342,6 +363,34 @@ pub(crate) fn pick_merge_window(
     best.map(|(_, w)| w)
 }
 
+/// Synchroner Kern von [`merge_window`]: kodiert die zusammengeführten Sichten.
+fn encode_merged_segment_sync(
+    head: &crate::manifest::SegmentRef,
+    acc: &crate::csg2::ViewAccumulator,
+    km: Option<&contextra_crypto::KeyManager>,
+) -> Result<(Vec<u8>, &'static str, [u8; 8])> {
+    use crate::csg2::Csg2Kind;
+    let none = std::collections::BTreeSet::new();
+    let (tenant, col, gen) = (head.tenant, head.col, head.gen);
+    let (bytes, _, blake3_prefix) = match head.kind {
+        Csg2Kind::Vector => {
+            crate::csg2::encode_csg2_vector(tenant, col, gen, &acc.vectors(), &none, km)?
+        }
+        Csg2Kind::Text => crate::csg2::encode_csg2_text_with_fp(
+            tenant,
+            col,
+            gen,
+            &acc.doc_lengths(),
+            &acc.postings(),
+            &none,
+            km,
+            acc.text_analyzer_fp().unwrap_or(0),
+        )?,
+        Csg2Kind::Vis => crate::csg2::encode_csg2_vis(tenant, col, gen, &acc.vis(), km)?,
+    };
+    Ok((bytes, csg2_kind_tag(head.kind), blake3_prefix))
+}
+
 /// Liest die Segmente des Fensters, setzt sie slotweise zusammen und schreibt sie nach
 /// `<data_dir>/staging/` (P1 Stufe 1). Den endgültigen Namen vergibt `commit_window` unter
 /// `flush_mutex`.
@@ -353,7 +402,6 @@ pub(crate) async fn merge_window(
     km: Option<&contextra_crypto::KeyManager>,
     parts: &[crate::manifest::SegmentRef],
 ) -> Result<StagedMergeSegment> {
-    use crate::csg2::Csg2Kind;
     let Some(head) = parts.first() else {
         return Err(ContextraError::Internal("leeres Merge-Fenster".into()));
     };
@@ -362,32 +410,8 @@ pub(crate) async fn merge_window(
         let bytes = crate::csg2::read_checked_segment(io, data_dir, seg).await?;
         acc.add_segment(seg.kind, bytes, &seg.file, km)?;
     }
-    let none = std::collections::BTreeSet::new();
     let (tenant, col, gen) = (head.tenant, head.col, head.gen);
-    let (bytes, tag, blake3_prefix) = match head.kind {
-        Csg2Kind::Vector => {
-            let (b, _, p) =
-                crate::csg2::encode_csg2_vector(tenant, col, gen, &acc.vectors(), &none, km)?;
-            (b, "vec", p)
-        }
-        Csg2Kind::Text => {
-            let (b, _, p) = crate::csg2::encode_csg2_text_with_fp(
-                tenant,
-                col,
-                gen,
-                &acc.doc_lengths(),
-                &acc.postings(),
-                &none,
-                km,
-                acc.text_analyzer_fp().unwrap_or(0),
-            )?;
-            (b, "txt", p)
-        }
-        Csg2Kind::Vis => {
-            let (b, _, p) = crate::csg2::encode_csg2_vis(tenant, col, gen, &acc.vis(), km)?;
-            (b, "vis", p)
-        }
-    };
+    let (bytes, tag, blake3_prefix) = encode_merged_segment_sync(head, &acc, km)?;
     let slot_lo = parts.iter().map(|s| s.slot_lo).min().unwrap_or(0);
     let slot_hi = parts.iter().map(|s| s.slot_hi).max().unwrap_or(0);
     let staging_dir = data_dir.join("staging");
