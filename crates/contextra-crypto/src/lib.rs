@@ -48,6 +48,7 @@ pub use contextra_sys::vault::VaultLockStatus;
 pub use crypto::KeyManager;
 pub use error::{CryptoError, Result};
 pub use install::InstallKey;
+pub(crate) use kdf::derive_argon2id_key;
 pub use kdf::KdfParams;
 pub use keys_v2::RecoverySecret;
 pub use provider::{

@@ -36,15 +36,13 @@ use contextra_sys::vault::{LockedRegion, VaultLockStatus, VaultPinPolicy};
 use contextra_types::{ContextraError, DeploymentProfile};
 use zeroize::Zeroizing;
 
-use crate::crypto::KeyManager;
 use crate::error::{CryptoError, Result};
 use crate::kdb::{self, Entry, KeyTable, Role, SlotHead};
-use crate::kdf::{derive_argon2id_key, KdfParams};
 use crate::keys_file::{ensure_not_wiping, read_bounded, KEYS_FILE, WIPE_MARKER};
 use crate::keys_v2::{self, HeaderV2, ParsedV2, RecoverySecret};
 use crate::leaves::{self, Directory, LeafState, Location, Place};
 use crate::record_crypto::RecordCipher;
-use crate::secret::SecretString;
+use crate::{derive_argon2id_key, KdfParams, KeyManager, SecretString};
 
 /// Unterverzeichnis des Schlüsselmediums im Store.
 pub const KEYS_DIR: &str = "keys";

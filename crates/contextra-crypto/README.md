@@ -8,7 +8,7 @@ Kryptographische Primitive, AEAD, Schlüsselableitung und Schlüsselregistratur 
 `contextra-crypto` verschlüsselt mit AES-256-GCM-SIV (RFC 8452), leitet Schlüssel ab und verwaltet die widerrufbaren DEKs eines Stores.
 
 ## Ring, Klasse & Reifegrad
-- **Ring:** 0. Dateizugriffe laufen nur über den `Vfs`-Port; Ausnahme ist `CredentialFileProvider`, der die Datei selbst öffnet, um Rechte und Gerät zu prüfen.
+- **Ring:** 0. Dateizugriffe laufen nur über den `Vfs`-Port; Ausnahme ist `CredentialFileProvider`, der die Datei selbst öffnet, um Rechte und Gerät zu prüfen. `keys_file.rs` ergänzt `KeyManager` um Datei-I/O und serialisiert Passphrasenwechsel über eine statische Sperre.
 - **Klasse:** A
 - **Reifegrad:** `beta` (`capabilities.toml`)
 - **Abhängigkeiten:** `contextra-types`, `contextra-ports`, `contextra-sys` (gesperrter Speicher, `D-215`).
@@ -21,6 +21,7 @@ Kryptographische Primitive, AEAD, Schlüsselableitung und Schlüsselregistratur 
 - **Key-Commitment:** AES-256-GCM-SIV allein bindet ein Chiffrat nicht an genau einen Schlüssel; Record-Umschläge und Schlüsseltabellen tragen deshalb zusätzlich ein BLAKE3-Commitment (`B-303`). Die Wege des `KeyManager` tun das nicht.
 - **Schlüsselregistratur:** `SubjectKeyStore` hält Subjekt-, Dokument- und Hold-DEKs getrennt von den Daten in `keys/subjects*.kdb`, `keys.hdr` v2 mit optionalem Recovery-Slot (`D-215`, `D-221`).
 - **Vernichtung:** `SubjectKeyStore::wipe_medium` meldet erst Erfolg, wenn alle Schlüsseldateien überschrieben, entfernt und die Verzeichnisse synchronisiert sind. Bis dahin liegt die Sperrdatei `keys.wipe`, und der Bestand lässt sich weder öffnen noch neu anlegen (`B-320`).
+- **WAL:** Der `store` verschlüsselt Frames nicht mit dem DEK, sondern mit `KeyManager::domain_key(Domain::Wal)`; Records laufen über `RecordCipher`.
 - **Nicht-Ziele:** Kein Nachweis physischer Vernichtung auf dem Medium (`SPEC §9.2`); `DeletionProofV4` wurde als Eigennachweis entfernt (`8533f604e`), die Löschkette selbst liegt nicht in diesem Crate.
 
 ## Minimalbeispiel
