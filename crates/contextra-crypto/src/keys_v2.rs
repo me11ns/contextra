@@ -340,3 +340,47 @@ impl ParsedV2 {
         )
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    fn roh_oeffnen(key: &[u8], nonce: &[u8], aad: &[u8], wrapped: &[u8]) -> Vec<u8> {
+        Aes256GcmSiv::new_from_slice(key)
+            .unwrap()
+            .decrypt(Nonce::from_slice(nonce), Payload { msg: wrapped, aad })
+            .unwrap()
+    }
+
+    /// Öffnet beide Slots nur mit den Primitiven: hält Offsets, AAD und KEK-Ableitung fest.
+    #[test]
+    fn slots_entsprechen_den_primitiven() {
+        let (secret, public) = generate_recovery().unwrap();
+        let header = HeaderV2 {
+            compat_flags: 0,
+            store_id: [1; 16],
+            epoch_kek_id: 3,
+            params: KdfParams::MICRO,
+            salt: [2; 16],
+            recovery_public: Some(public),
+        };
+        let file = header.seal(&[0x55; 32], &[0x66; 32]).unwrap();
+
+        let aad = [&file[..68], &file[128..160]].concat();
+        let kek = roh_oeffnen(&[0x55; 32], &file[68..80], &aad, &file[80..128]);
+        assert_eq!(kek, [0x66; 32]);
+
+        let scalar = decode_secret(secret.as_hex()).unwrap();
+        let ephemeral: [u8; 32] = file[160..192].try_into().unwrap();
+        let shared = MontgomeryPoint(ephemeral).mul_clamped(*scalar).to_bytes();
+        let info = [b"CTX-KH2-RECOVERY-V1".as_slice(), &ephemeral, &public].concat();
+        let mut kek_rec = [0u8; 32];
+        Hkdf::<Sha256>::new(None, &shared)
+            .expand(&info, &mut kek_rec)
+            .unwrap();
+        let aad = [&file[..40], &file[128..192]].concat();
+        let kek = roh_oeffnen(&kek_rec, &file[192..204], &aad, &file[204..252]);
+        assert_eq!(kek, [0x66; 32]);
+    }
+}

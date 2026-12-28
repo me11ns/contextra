@@ -650,4 +650,41 @@ mod tests {
         assert!(filtered.find(|e| e.id_hash == [1u8; 16]).unwrap().is_none());
         assert!(filtered.find(|e| e.id_hash == [3u8; 16]).unwrap().is_none());
     }
+
+    /// Baut den Platz aus den Primitiven nach: hält Nonce, AAD, Chiffrat, Tag und Commitment fest.
+    #[test]
+    fn platz_entspricht_den_primitiven() {
+        use aes_gcm_siv::aead::{Aead, Payload};
+        let kek = [0x33; 32];
+        let policy = VaultPinPolicy::DegradeIfDenied;
+        let table = KeyTable::initial(&[0x44; 32], 5, policy).unwrap();
+        let head = SlotHead {
+            store_id: [9; 16],
+            epoch_kek_id: 5,
+            generation: 2,
+            boot_epoch: 1,
+            has_recovery: false,
+        };
+        let slot = seal_slot(&kek, &head, &table).unwrap();
+        let (header, nonce) = (&slot[..64], &slot[64..76]);
+        let tag = &slot[65_488..65_504];
+        let ct = aes_gcm_siv::Aes256GcmSiv::new_from_slice(&kek)
+            .unwrap()
+            .encrypt(
+                Nonce::from_slice(nonce),
+                Payload {
+                    msg: table.bytes(),
+                    aad: header,
+                },
+            )
+            .unwrap();
+        let (body, soll_tag) = ct.split_at(table.bytes().len());
+        assert_eq!(&slot[112..112 + body.len()], body);
+        assert_eq!(tag, soll_tag);
+        let commit = blake3::keyed_hash(
+            &kek,
+            &[b"CTX-KDB-CMT4-V1".as_slice(), nonce, header, tag].concat(),
+        );
+        assert_eq!(&slot[76..108], commit.as_bytes());
+    }
 }

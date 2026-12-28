@@ -696,6 +696,29 @@ mod tests {
         );
     }
 
+    /// Der WAL-Teilschlüssel ist Teil des Formats; Wert unabhängig mit Python berechnet
+    /// (HMAC-SHA256(key, info ‖ 0x01)).
+    #[test]
+    fn domain_key_wal_fester_vektor_und_trennung() {
+        let km = KeyManager::from_key(Zeroizing::new([0x11; 32])).expect("km");
+        let wal = km.domain_key(crate::aead::Domain::Wal).expect("wal");
+        assert_eq!(
+            wal.inspect_key_bytes_for_test(),
+            &[
+                0x3e, 0x89, 0x19, 0xa9, 0xfe, 0xe0, 0x48, 0xd0, 0x7d, 0x0d, 0xfa, 0x8c, 0xbb, 0x67,
+                0x7b, 0x57, 0x67, 0x5d, 0x45, 0xc8, 0xd4, 0x5f, 0x6a, 0xab, 0xef, 0x2d, 0x2d, 0xcd,
+                0xd1, 0x5d, 0xe4, 0x8b
+            ]
+        );
+        let (ct, tag) = wal
+            .encrypt_with_nonce_and_aad(&[1; 12], b"aad", b"frame")
+            .expect("encrypt");
+        assert!(matches!(
+            km.decrypt_with_nonce_and_aad(&[1; 12], b"aad", &ct, &tag),
+            Err(CryptoError::IntegrityViolation)
+        ));
+    }
+
     /// Project Wycheproof durch die Wege des `KeyManager`.
     #[test]
     fn wycheproof_aes_256_gcm_siv() {
