@@ -27,13 +27,13 @@ use std::sync::Arc;
 
 pub(crate) const QUARANTINE_DIRS: [&str; 3] = ["quarantine", "wal.quarantine", "orphan"];
 
-/// Entsorgt aus `files` alle, die Daten des Scopes tragen können, und bestätigt die
-/// Verzeichnisse. Liefert die Zahl der entfernten Dateien.
+/// Synchroner Kern von [`dispose_for_purge`]: entsorgt aus `files` alle Dateien, die Daten des
+/// Scopes tragen können, und bestätigt die Verzeichnisse.
 ///
 /// # Fehler
 /// [`ErasureError::Io`], wenn eine solche Datei nicht entfernt oder das Verzeichnis nicht
 /// synchronisiert werden kann. Ausweg: `discard_quarantine`.
-pub(crate) async fn dispose_for_purge(
+pub(crate) fn dispose_for_purge_sync(
     deps: &StoreDeps,
     scope: &KeyScope,
     files: &[PathBuf],
@@ -41,7 +41,7 @@ pub(crate) async fn dispose_for_purge(
 ) -> std::result::Result<usize, ErasureError> {
     let mut removed = 0usize;
     for path in files {
-        match may_contain_scope(deps, path, scope).await {
+        match may_contain_scope_sync(deps, path, scope) {
             Ok(false) => continue,
             Ok(true) => {}
             Err(e) => {
@@ -49,16 +49,16 @@ pub(crate) async fn dispose_for_purge(
             }
         }
         // `B-579` (`#A8`): Externe Hardlinks vor `remove_file` durabel erfassen.
-        match deps.io.link_count(path).await {
+        match deps.io.link_count_sync(path) {
             Ok(Some(links)) if links > 1 => {
-                pending.record_external_hardlink(1).await?;
+                pending.record_external_hardlink_blocking(1)?;
             }
             Ok(_) => {}
             Err(e) => {
                 tracing::debug!(path = %path.display(), error = %e, "Quarantäne-Namenszahl nicht lesbar");
             }
         }
-        match deps.io.remove_file(path).await {
+        match deps.io.remove_file_blocking(path) {
             Ok(()) => removed = removed.saturating_add(1),
             Err(e) if is_not_found(&e) => {}
             Err(e) => {
@@ -72,8 +72,8 @@ pub(crate) async fn dispose_for_purge(
     }
     for sub in QUARANTINE_DIRS {
         let dir = deps.data_dir.join(sub);
-        if deps.io.exists(&dir).await.map_err(io_err)? {
-            deps.io.sync_dir(&dir).await.map_err(io_err)?;
+        if deps.io.exists_sync(&dir).map_err(io_err)? {
+            deps.io.sync_dir_blocking(&dir).map_err(io_err)?;
         }
     }
     if removed > 0 {
@@ -83,6 +83,21 @@ pub(crate) async fn dispose_for_purge(
         );
     }
     Ok(removed)
+}
+
+/// Entsorgt aus `files` alle, die Daten des Scopes tragen können, und bestätigt die
+/// Verzeichnisse. Liefert die Zahl der entfernten Dateien.
+///
+/// # Fehler
+/// [`ErasureError::Io`], wenn eine solche Datei nicht entfernt oder das Verzeichnis nicht
+/// synchronisiert werden kann. Ausweg: `discard_quarantine`.
+pub(crate) async fn dispose_for_purge(
+    deps: &StoreDeps,
+    scope: &KeyScope,
+    files: &[PathBuf],
+    pending: &PendingDelete,
+) -> std::result::Result<usize, ErasureError> {
+    dispose_for_purge_sync(deps, scope, files, pending)
 }
 
 fn io_err(e: contextra_types::ContextraError) -> ErasureError {
@@ -95,22 +110,25 @@ fn is_not_found(e: &contextra_types::ContextraError) -> bool {
 }
 
 /// `Ok(false)` nur, wenn die Datei nachweislich keinen Schlüssel des Scopes trägt.
-async fn may_contain_scope(deps: &StoreDeps, path: &Path, scope: &KeyScope) -> Result<bool> {
+pub(crate) fn may_contain_scope_sync(
+    deps: &StoreDeps,
+    path: &Path,
+    scope: &KeyScope,
+) -> Result<bool> {
     let parent = path.parent().and_then(Path::file_name);
     let extension = path.extension().and_then(|e| e.to_str());
     match (parent.and_then(|p| p.to_str()), extension) {
         (Some("orphan"), Some("csg")) => {
-            let bytes = Bytes::from(deps.io.read(path).await?);
+            let bytes = Bytes::from(deps.io.read_sync(path)?);
             segment_hits(deps, path, bytes, scope)
         }
         (Some("quarantine"), Some("sst")) => {
-            let reader = SstableReader::open_with_vfs(
+            let reader = SstableReader::open_with_vfs_sync(
                 path,
                 Arc::clone(&deps.block_cache),
                 deps.key_manager.clone(),
                 Arc::clone(deps.io.vfs()),
-            )
-            .await?;
+            )?;
             let mut hit = false;
             let scanned = reader.scan_keys_sync(|key, _| {
                 hit |= scope_contains(scope, key);

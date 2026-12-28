@@ -189,8 +189,9 @@ pub(crate) struct HoldStore {
 }
 
 impl HoldStore {
-    /// Öffnet `<dir>/holds.bin` (sofern vorhanden) und prüft Integrität bzw. AEAD-Authentizität.
-    pub(crate) async fn open_with_key(
+    /// Öffnet `<dir>/holds.bin` synchron (sofern vorhanden) und prüft Integrität bzw.
+    /// AEAD-Authentizität.
+    pub(crate) fn open_with_key_sync(
         io: StoreIo,
         dir: PathBuf,
         key_manager: Option<Arc<KeyManager>>,
@@ -203,8 +204,7 @@ impl HoldStore {
         };
         let path = dir.join(HOLDS_FILE_NAME);
         let exists = io
-            .exists(&path)
-            .await
+            .exists_sync(&path)
             .map_err(|e| ErasureError::from((ErasureIoStage::Scan, &e)))?;
         if !exists {
             return Ok(HoldStoreOpenResult {
@@ -219,8 +219,7 @@ impl HoldStore {
             });
         }
         let bytes = io
-            .read(&path)
-            .await
+            .read_sync(&path)
             .map_err(|e| ErasureError::from((ErasureIoStage::Scan, &e)))?;
         match Self::decode_docs(&bytes, file_key.as_deref()) {
             Ok(docs) => Ok(HoldStoreOpenResult {
@@ -253,6 +252,15 @@ impl HoldStore {
         }
     }
 
+    /// Öffnet `<dir>/holds.bin` (sofern vorhanden) und prüft Integrität bzw. AEAD-Authentizität.
+    pub(crate) async fn open_with_key(
+        io: StoreIo,
+        dir: PathBuf,
+        key_manager: Option<Arc<KeyManager>>,
+    ) -> Result<HoldStoreOpenResult, ErasureError> {
+        Self::open_with_key_sync(io, dir, key_manager)
+    }
+
     pub(crate) fn docs(&self) -> &BTreeMap<[u8; 32], DocHolds> {
         &self.docs
     }
@@ -261,8 +269,9 @@ impl HoldStore {
         self.docs.get(doc_key_hash)
     }
 
-    /// Fügt einen Legal Hold ein (oder aktualisiert ihn idempotent) und persistiert atomar.
-    pub(crate) async fn upsert_hold_and_persist(
+    /// Fügt einen Legal Hold synchron ein (oder aktualisiert ihn idempotent) und persistiert
+    /// atomar.
+    pub(crate) fn upsert_hold_and_persist_sync(
         &mut self,
         tenant: u32,
         collection: u32,
@@ -285,7 +294,7 @@ impl HoldStore {
             doc.holds.insert(entry.hold_id.clone(), entry.clone());
             doc.restricted
         };
-        if let Err(err) = self.persist().await {
+        if let Err(err) = self.persist_sync() {
             match backup {
                 Some(prev) => {
                     self.docs.insert(doc_key_hash, prev);
@@ -308,9 +317,20 @@ impl HoldStore {
         })
     }
 
-    /// Entfernt einen Legal Hold und persistiert atomar; bei Schreibfehler wird der Vorzustand
-    /// vollständig wiederhergestellt.
-    pub(crate) async fn remove_hold_and_persist(
+    /// Fügt einen Legal Hold ein (oder aktualisiert ihn idempotent) und persistiert atomar.
+    pub(crate) async fn upsert_hold_and_persist(
+        &mut self,
+        tenant: u32,
+        collection: u32,
+        doc_key_hash: [u8; 32],
+        entry: HoldEntry,
+    ) -> Result<LegalHoldRecord, ErasureError> {
+        self.upsert_hold_and_persist_sync(tenant, collection, doc_key_hash, entry)
+    }
+
+    /// Entfernt einen Legal Hold synchron und persistiert atomar; bei Schreibfehler wird der
+    /// Vorzustand vollständig wiederhergestellt.
+    pub(crate) fn remove_hold_and_persist_sync(
         &mut self,
         doc_key_hash: &[u8; 32],
         hold_id: &str,
@@ -339,7 +359,7 @@ impl HoldStore {
         } else {
             None
         };
-        if let Err(err) = self.persist().await {
+        if let Err(err) = self.persist_sync() {
             self.docs.insert(*doc_key_hash, backup);
             return Err(err);
         }
@@ -348,8 +368,19 @@ impl HoldStore {
         }))
     }
 
-    /// Markiert ein gehaltenes Dokument dauerhaft als `restricted = true` und persistiert atomar.
-    pub(crate) async fn mark_restricted_and_persist(
+    /// Entfernt einen Legal Hold und persistiert atomar; bei Schreibfehler wird der Vorzustand
+    /// vollständig wiederhergestellt.
+    pub(crate) async fn remove_hold_and_persist(
+        &mut self,
+        doc_key_hash: &[u8; 32],
+        hold_id: &str,
+    ) -> Result<Option<HoldRemoveResult>, ErasureError> {
+        self.remove_hold_and_persist_sync(doc_key_hash, hold_id)
+    }
+
+    /// Markiert ein gehaltenes Dokument synchron dauerhaft als `restricted = true` und persistiert
+    /// atomar.
+    pub(crate) fn mark_restricted_and_persist_sync(
         &mut self,
         doc_key_hash: &[u8; 32],
         erasure_id: Option<ErasureId>,
@@ -365,16 +396,26 @@ impl HoldStore {
                 doc.erasure_id = erasure_id;
             }
         }
-        if let Err(err) = self.persist().await {
+        if let Err(err) = self.persist_sync() {
             self.docs.insert(*doc_key_hash, backup);
             return Err(err);
         }
         Ok(true)
     }
 
-    /// Entfernt den Eintrag eines gesperrten Dokuments ohne verbleibende Holds und persistiert
-    /// atomar. Liefert den entfernten Eintrag.
-    pub(crate) async fn end_restriction_and_persist(
+    /// Markiert ein gehaltenes Dokument dauerhaft als `restricted = true` und persistiert atomar.
+    pub(crate) async fn mark_restricted_and_persist(
+        &mut self,
+        doc_key_hash: &[u8; 32],
+        erasure_id: Option<ErasureId>,
+        keys: BTreeSet<Vec<u8>>,
+    ) -> Result<bool, ErasureError> {
+        self.mark_restricted_and_persist_sync(doc_key_hash, erasure_id, keys)
+    }
+
+    /// Entfernt den Eintrag eines gesperrten Dokuments ohne verbleibende Holds synchron und
+    /// persistiert atomar. Liefert den entfernten Eintrag.
+    pub(crate) fn end_restriction_and_persist_sync(
         &mut self,
         doc_key_hash: &[u8; 32],
     ) -> Result<Option<DocHolds>, ErasureError> {
@@ -386,13 +427,22 @@ impl HoldStore {
             return Ok(None);
         }
         let removed = self.docs.remove(doc_key_hash);
-        if let Err(err) = self.persist().await {
+        if let Err(err) = self.persist_sync() {
             if let Some(prev) = removed {
                 self.docs.insert(*doc_key_hash, prev);
             }
             return Err(err);
         }
         Ok(removed)
+    }
+
+    /// Entfernt den Eintrag eines gesperrten Dokuments ohne verbleibende Holds und persistiert
+    /// atomar. Liefert den entfernten Eintrag.
+    pub(crate) async fn end_restriction_and_persist(
+        &mut self,
+        doc_key_hash: &[u8; 32],
+    ) -> Result<Option<DocHolds>, ErasureError> {
+        self.end_restriction_and_persist_sync(doc_key_hash)
     }
 
     /// Ob in der Collection eine aufgeschobene Löschung steht.
@@ -551,15 +601,14 @@ impl HoldStore {
         matched.into_iter().collect()
     }
 
-    async fn persist(&self) -> Result<(), ErasureError> {
+    /// Persistiert den aktuellen Hold-Zustand synchron und atomar auf Platte.
+    pub(crate) fn persist_sync(&self) -> Result<(), ErasureError> {
         self.io
-            .create_dir_all(&self.dir)
-            .await
+            .create_dir_all_sync(&self.dir)
             .map_err(|e| ErasureError::from((ErasureIoStage::Rewrite, &e)))?;
         let encoded = Self::encode_docs(&self.docs, self.file_key.as_deref())?;
         self.io
-            .write_atomic(&self.path, encoded)
-            .await
+            .write_atomic_blocking(&self.path, &encoded)
             .map_err(|e| ErasureError::from((ErasureIoStage::Rewrite, &e)))?;
         Ok(())
     }

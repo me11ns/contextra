@@ -78,19 +78,19 @@ pub(crate) struct DurablePins {
     dir: PathBuf,
     io: StoreIo,
     registry: Arc<SnapshotRegistry>,
-    counts: tokio::sync::Mutex<Counts>,
+    counts: parking_lot::Mutex<Counts>,
 }
 
 impl DurablePins {
-    /// Lädt `PINS` und registriert jeden Pin. Muss vor dem ersten Flush laufen.
-    pub(crate) async fn load(
+    /// Lädt `PINS` synchron und registriert jeden Pin. Muss vor dem ersten Flush laufen.
+    pub(crate) fn load_sync(
         dir: PathBuf,
         io: StoreIo,
         registry: Arc<SnapshotRegistry>,
     ) -> Result<Self> {
         let path = dir.join(FILE_NAME);
-        let counts = if io.exists(&path).await? {
-            decode(&io.read(&path).await?)?
+        let counts = if io.exists_sync(&path)? {
+            decode(&io.read_sync(&path)?)?
         } else {
             Counts::new()
         };
@@ -103,28 +103,36 @@ impl DurablePins {
             dir,
             io,
             registry,
-            counts: tokio::sync::Mutex::new(counts),
+            counts: parking_lot::Mutex::new(counts),
         })
     }
 
-    async fn persist(&self, counts: &Counts) -> Result<()> {
-        self.io
-            .write_atomic(&self.dir.join(FILE_NAME), encode(counts)?)
-            .await?;
-        self.io.sync_dir(&self.dir).await
+    /// Lädt `PINS` und registriert jeden Pin. Muss vor dem ersten Flush laufen.
+    pub(crate) async fn load(
+        dir: PathBuf,
+        io: StoreIo,
+        registry: Arc<SnapshotRegistry>,
+    ) -> Result<Self> {
+        Self::load_sync(dir, io, registry)
     }
 
-    /// Pinnt `seq`. Der Schutz gilt ab sofort und ist bei `Ok` durabel.
-    pub(crate) async fn pin(&self, seq: u64) -> Result<()> {
+    fn persist_sync(&self, counts: &Counts) -> Result<()> {
+        self.io
+            .write_atomic_blocking(&self.dir.join(FILE_NAME), &encode(counts)?)?;
+        self.io.sync_dir_blocking(&self.dir)
+    }
+
+    /// Pinnt `seq` synchron. Der Schutz gilt ab sofort und ist bei `Ok` durabel.
+    pub(crate) fn pin_sync(&self, seq: u64) -> Result<()> {
         let seq = seq & !contextra_types::TOMBSTONE_BIT;
-        let mut counts = self.counts.lock().await;
+        let mut counts = self.counts.lock();
         let mut next = counts.clone();
         let count = next.entry(seq).or_insert(0);
         *count = count
             .checked_add(1)
             .ok_or_else(|| ContextraError::Storage("pin count overflow".into()))?;
         self.registry.pin(seq);
-        if let Err(error) = self.persist(&next).await {
+        if let Err(error) = self.persist_sync(&next) {
             self.registry.unpin(seq);
             return Err(error);
         }
@@ -132,10 +140,15 @@ impl DurablePins {
         Ok(())
     }
 
-    /// Gibt einen Pin auf `seq` frei; ohne Pin ein No-op. Bei `Err` bleibt er bestehen.
-    pub(crate) async fn unpin(&self, seq: u64) -> Result<()> {
+    /// Pinnt `seq`. Der Schutz gilt ab sofort und ist bei `Ok` durabel.
+    pub(crate) async fn pin(&self, seq: u64) -> Result<()> {
+        self.pin_sync(seq)
+    }
+
+    /// Gibt einen Pin auf `seq` synchron frei; ohne Pin ein No-op. Bei `Err` bleibt er bestehen.
+    pub(crate) fn unpin_sync(&self, seq: u64) -> Result<()> {
         let seq = seq & !contextra_types::TOMBSTONE_BIT;
-        let mut counts = self.counts.lock().await;
+        let mut counts = self.counts.lock();
         let mut next = counts.clone();
         match next.get_mut(&seq) {
             Some(count) if *count > 1 => *count -= 1,
@@ -144,10 +157,15 @@ impl DurablePins {
             }
             None => return Ok(()),
         }
-        self.persist(&next).await?;
+        self.persist_sync(&next)?;
         self.registry.unpin(seq);
         *counts = next;
         Ok(())
+    }
+
+    /// Gibt einen Pin auf `seq` frei; ohne Pin ein No-op. Bei `Err` bleibt er bestehen.
+    pub(crate) async fn unpin(&self, seq: u64) -> Result<()> {
+        self.unpin_sync(seq)
     }
 }
 

@@ -108,13 +108,97 @@ fn shown_name(path: &Path) -> String {
     file_name(path).map_or_else(|| path.display().to_string(), str::to_owned)
 }
 
-async fn list(deps: &StoreDeps, dir: &Path) -> Result<Vec<std::path::PathBuf>, ErasureError> {
-    match deps.io.read_dir(dir).await {
+/// Listet die Einträge eines Verzeichnisses synchron über `StoreIo`; ein fehlendes Verzeichnis
+/// gilt als leer.
+pub(crate) fn list_sync(
+    deps: &StoreDeps,
+    dir: &Path,
+) -> Result<Vec<std::path::PathBuf>, ErasureError> {
+    match deps.io.read_dir_sync(dir) {
         Ok(entries) => Ok(entries),
         Err(ContextraError::NotFound(_)) => Ok(Vec::new()),
         Err(ContextraError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(ErasureError::from((ErasureIoStage::Scan, &e))),
     }
+}
+
+/// Synchroner Prüfkern für [`verify`]: verweigert den Nachweis, wenn eine Datei unbekannt oder
+/// unreferenziert ist.
+///
+/// Der Aufrufer muss `flush_mutex` halten und die aktiven sowie gestageten Dateinamen samt
+/// `min_replay_seg_id` vorab erhoben haben (`B-595`).
+///
+/// # Errors
+/// [`ErasureError::Io`] nennt die betroffenen Dateien; der Auftrag bleibt wiederholbar.
+pub(crate) fn verify_sync(
+    deps: &StoreDeps,
+    files: BTreeSet<String>,
+    min_replay_seg_id: u32,
+) -> Result<(), ErasureError> {
+    let referenced = Referenced {
+        files,
+        min_replay_seg_id,
+    };
+
+    let mut rejected = Vec::new();
+    for path in list_sync(deps, &deps.data_dir)? {
+        let Some(name) = file_name(&path) else {
+            rejected.push(path.display().to_string());
+            continue;
+        };
+        let dir = deps.data_dir.join(name);
+        match name {
+            "erasure" => {
+                for p in list_sync(deps, &dir)? {
+                    let inner = shown_name(&p);
+                    if !is_listed_or_temp(&inner, ERASURE_FILES) {
+                        rejected.push(format!("erasure/{inner}"));
+                    }
+                }
+            }
+            "keys" => {
+                for p in list_sync(deps, &dir)? {
+                    let inner = shown_name(&p);
+                    if !is_key_file(&inner) {
+                        rejected.push(format!("keys/{inner}"));
+                    }
+                }
+            }
+            // Nicht veröffentlichte Merge-Reste können gelöschte Daten tragen.
+            "staging" => {
+                for p in list_sync(deps, &dir)? {
+                    rejected.push(format!("staging/{}", shown_name(&p)));
+                }
+            }
+            // Nichts räumt dieses Verzeichnis: Nur die leeren Vermerke sind zulässig.
+            "segment-loss" => {
+                for p in list_sync(deps, &dir)? {
+                    let inner = shown_name(&p);
+                    let empty = deps
+                        .io
+                        .len_sync(&p)
+                        .map_err(|e| ErasureError::from((ErasureIoStage::Scan, &e)))?
+                        == 0;
+                    if !(empty && is_loss_mark(&inner)) {
+                        rejected.push(format!("segment-loss/{inner}"));
+                    }
+                }
+            }
+            _ if GOVERNED_DIRS.contains(&name) || referenced.knows(name) => {}
+            _ => rejected.push(name.to_owned()),
+        }
+    }
+
+    if rejected.is_empty() {
+        return Ok(());
+    }
+    rejected.sort();
+    let total = rejected.len();
+    rejected.truncate(MAX_NAMED);
+    Err(ErasureError::Io(format!(
+        "Siegel verweigert: {total} unbekannte oder unreferenzierte Datei(en) im Datenverzeichnis: {}",
+        rejected.join(", ")
+    )))
 }
 
 /// Verweigert den Nachweis, wenn eine Datei unbekannt oder unreferenziert ist.
@@ -141,71 +225,8 @@ pub(crate) async fn verify(deps: &StoreDeps) -> Result<(), ErasureError> {
             .iter()
             .filter_map(|p| file_name(p).map(str::to_owned)),
     );
-    let referenced = Referenced {
-        files,
-        min_replay_seg_id: deps.wal_anchor.lock().0,
-    };
-
-    let mut rejected = Vec::new();
-    for path in list(deps, &deps.data_dir).await? {
-        let Some(name) = file_name(&path) else {
-            rejected.push(path.display().to_string());
-            continue;
-        };
-        let dir = deps.data_dir.join(name);
-        match name {
-            "erasure" => {
-                for p in list(deps, &dir).await? {
-                    let inner = shown_name(&p);
-                    if !is_listed_or_temp(&inner, ERASURE_FILES) {
-                        rejected.push(format!("erasure/{inner}"));
-                    }
-                }
-            }
-            "keys" => {
-                for p in list(deps, &dir).await? {
-                    let inner = shown_name(&p);
-                    if !is_key_file(&inner) {
-                        rejected.push(format!("keys/{inner}"));
-                    }
-                }
-            }
-            // Nicht veröffentlichte Merge-Reste können gelöschte Daten tragen.
-            "staging" => {
-                for p in list(deps, &dir).await? {
-                    rejected.push(format!("staging/{}", shown_name(&p)));
-                }
-            }
-            // Nichts räumt dieses Verzeichnis: Nur die leeren Vermerke sind zulässig.
-            "segment-loss" => {
-                for p in list(deps, &dir).await? {
-                    let inner = shown_name(&p);
-                    let empty = deps
-                        .io
-                        .len(&p)
-                        .await
-                        .map_err(|e| ErasureError::from((ErasureIoStage::Scan, &e)))?
-                        == 0;
-                    if !(empty && is_loss_mark(&inner)) {
-                        rejected.push(format!("segment-loss/{inner}"));
-                    }
-                }
-            }
-            _ if GOVERNED_DIRS.contains(&name) || referenced.knows(name) => {}
-            _ => rejected.push(name.to_owned()),
-        }
-    }
-
-    if rejected.is_empty() {
-        return Ok(());
-    }
-    rejected.sort();
-    let total = rejected.len();
-    rejected.truncate(MAX_NAMED);
-    Err(ErasureError::Io(format!(
-        "Siegel verweigert: {total} unbekannte oder unreferenzierte Datei(en) im Datenverzeichnis: {}",
-        rejected.join(", ")
-    )))
+    let min_replay_seg_id = deps.wal_anchor.lock().0;
+    verify_sync(deps, files, min_replay_seg_id)
 }
 
 #[cfg(test)]

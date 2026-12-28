@@ -94,25 +94,22 @@ impl PendingDelete {
                 .all(|component| matches!(component, std::path::Component::Normal(_)))
     }
 
-    /// Öffnet oder initialisiert die Pending-Delete-Liste.
-    pub(crate) async fn open(
+    /// Öffnet oder initialisiert die Pending-Delete-Liste synchron auf dem aufrufenden Thread.
+    pub(crate) fn open_sync(
         io: StoreIo,
         erasure_dir: &Path,
         data_dir: PathBuf,
         retry_limit: u32,
     ) -> Result<Self, ErasureError> {
-        io.create_dir_all(erasure_dir)
-            .await
+        io.create_dir_all_sync(erasure_dir)
             .map_err(|e| ErasureError::from((ErasureIoStage::Scan, &e)))?;
         let list_path = erasure_dir.join(PDL_FILE_NAME);
         let (entries, hardlinked) = if io
-            .exists(&list_path)
-            .await
+            .exists_sync(&list_path)
             .map_err(|e| ErasureError::from((ErasureIoStage::Scan, &e)))?
         {
             let bytes = io
-                .read(&list_path)
-                .await
+                .read_sync(&list_path)
                 .map_err(|e| ErasureError::from((ErasureIoStage::Scan, &e)))?;
             Self::decode(&bytes)?
         } else {
@@ -134,6 +131,17 @@ impl PendingDelete {
             hardlinked: Arc::new(AtomicU32::new(hardlinked)),
             sync_failures: Arc::new(AtomicU32::new(0)),
         })
+    }
+
+    /// Öffnet oder initialisiert die Pending-Delete-Liste.
+    pub(crate) async fn open(
+        io: StoreIo,
+        erasure_dir: &Path,
+        data_dir: PathBuf,
+        retry_limit: u32,
+    ) -> Result<Self, ErasureError> {
+        let erasure_dir = erasure_dir.to_path_buf();
+        blocking(move || Self::open_sync(io, &erasure_dir, data_dir, retry_limit)).await
     }
 
     /// Hinterlegt das Manifest für die Tiefenverteidigung in `drain_pending` (P1 Stufe 2).
@@ -162,9 +170,14 @@ impl PendingDelete {
         LockScope::with_root(|root| f(&mut self.state.lock(root))).map_err(lock_error)
     }
 
+    /// Synchroner Schnappschuss der aktuell ausstehenden relativen Pfade.
+    pub(crate) fn snapshot_entries_sync(&self) -> Result<BTreeSet<String>, ErasureError> {
+        self.with_state(|st| st.entries.clone())
+    }
+
     /// Schnappschuss der aktuell ausstehenden relativen Pfade.
     pub(crate) async fn snapshot_entries(&self) -> Result<BTreeSet<String>, ErasureError> {
-        self.with_state(|st| st.entries.clone())
+        self.snapshot_entries_sync()
     }
 
     fn to_absolute(&self, relative: &str) -> PathBuf {
@@ -261,12 +274,7 @@ impl PendingDelete {
         Ok((set, hardlinked))
     }
 
-    /// Fügt Pfade atomar zur Liste hinzu, löscht sie physisch, synchronisiert das Verzeichnis
-    /// und entfernt erledigte Pfade wieder aus der Liste (§8).
-    pub(crate) async fn remove_after_commit(&self, paths: &[PathBuf]) -> Result<u32, ErasureError> {
-        if paths.is_empty() {
-            return Ok(0);
-        }
+    fn collect_relative_paths(&self, paths: &[PathBuf]) -> Result<Vec<String>, ErasureError> {
         let mut relative_paths = Vec::with_capacity(paths.len());
         for path in paths {
             let relative = path.strip_prefix(&self.data_dir).map_err(|_| {
@@ -281,6 +289,26 @@ impl PendingDelete {
             }
             relative_paths.push(relative.to_string_lossy().into_owned());
         }
+        Ok(relative_paths)
+    }
+
+    /// Synchrone Variante von [`Self::remove_after_commit`].
+    pub(crate) fn remove_after_commit_sync(&self, paths: &[PathBuf]) -> Result<u32, ErasureError> {
+        if paths.is_empty() {
+            return Ok(0);
+        }
+        let relative_paths = self.collect_relative_paths(paths)?;
+        self.persist_new(relative_paths)?;
+        self.drain_pending_sync()
+    }
+
+    /// Fügt Pfade atomar zur Liste hinzu, löscht sie physisch, synchronisiert das Verzeichnis
+    /// und entfernt erledigte Pfade wieder aus der Liste (§8).
+    pub(crate) async fn remove_after_commit(&self, paths: &[PathBuf]) -> Result<u32, ErasureError> {
+        if paths.is_empty() {
+            return Ok(0);
+        }
+        let relative_paths = self.collect_relative_paths(paths)?;
         let this = self.clone();
         blocking(move || this.persist_new(relative_paths)).await?;
 
@@ -354,7 +382,11 @@ impl PendingDelete {
         blocking(move || this.acknowledge_external_hardlinks_blocking(count)).await
     }
 
-    fn acknowledge_external_hardlinks_blocking(&self, count: u32) -> Result<(), ErasureError> {
+    /// Blockierende Variante von [`Self::acknowledge_external_hardlinks`] für synchrone Pfade.
+    pub(crate) fn acknowledge_external_hardlinks_blocking(
+        &self,
+        count: u32,
+    ) -> Result<(), ErasureError> {
         LockScope::with_root(|root| {
             let mut io = self.io_lock.lock(root);
             let next = self
@@ -445,14 +477,18 @@ impl PendingDelete {
         u64::from(self.sync_failures.load(Ordering::Acquire))
     }
 
-    /// Ob noch Einträge auf ihre Löschung warten (`seal` verweigert dann, WPS-06).
-    pub(crate) async fn has_outstanding(&self) -> Result<bool, ErasureError> {
+    /// Synchrone Variante von [`Self::has_outstanding`].
+    pub(crate) fn has_outstanding_sync(&self) -> Result<bool, ErasureError> {
         self.with_state(|st| !st.entries.is_empty())
     }
 
-    /// Anzahl der Pfade, die noch in der Liste stehen, also physisch oder per `sync_dir` nicht
-    /// bestätigt entfernt sind (`E-02`).
-    pub(crate) async fn count_outstanding(&self, paths: &[PathBuf]) -> Result<usize, ErasureError> {
+    /// Ob noch Einträge auf ihre Löschung warten (`seal` verweigert dann, WPS-06).
+    pub(crate) async fn has_outstanding(&self) -> Result<bool, ErasureError> {
+        self.has_outstanding_sync()
+    }
+
+    /// Synchrone Variante von [`Self::count_outstanding`].
+    pub(crate) fn count_outstanding_sync(&self, paths: &[PathBuf]) -> Result<usize, ErasureError> {
         self.with_state(|st| {
             paths
                 .iter()
@@ -464,18 +500,29 @@ impl PendingDelete {
         })
     }
 
+    /// Anzahl der Pfade, die noch in der Liste stehen, also physisch oder per `sync_dir` nicht
+    /// bestätigt entfernt sind (`E-02`).
+    pub(crate) async fn count_outstanding(&self, paths: &[PathBuf]) -> Result<usize, ErasureError> {
+        self.count_outstanding_sync(paths)
+    }
+
     /// Ob einer der Pfade noch in der Liste steht, also physisch oder per `sync_dir` nicht
     /// bestätigt entfernt ist.
     #[cfg(test)]
     pub(crate) async fn any_outstanding(&self, paths: &[PathBuf]) -> Result<bool, ErasureError> {
-        Ok(self.count_outstanding(paths).await? > 0)
+        Ok(self.count_outstanding_sync(paths)? > 0)
+    }
+
+    /// Synchrone Variante von [`Self::drain_pending`].
+    pub(crate) fn drain_pending_sync(&self) -> Result<u32, ErasureError> {
+        self.drain_blocking()
     }
 
     /// Versucht, alle aktuell in der Liste stehenden Dateien physisch zu entfernen.
     pub(crate) async fn drain_pending(&self) -> Result<u32, ErasureError> {
         // Erst die Kandidaten, dann das Manifest: So ist jeder Kandidat älter als der Stand,
         // gegen den er geprüft wird, und kein später Eintrag gilt fälschlich als referenziert.
-        let candidates = self.snapshot_entries().await?;
+        let candidates = self.snapshot_entries_sync()?;
         if candidates.is_empty() {
             return Ok(0);
         }
@@ -484,17 +531,24 @@ impl PendingDelete {
         blocking(move || this.drain_candidates(&candidates, referenced.as_ref())).await
     }
 
+    /// Synchrone Variante von [`Self::drain_and_count_left`].
+    pub(crate) fn drain_and_count_left_sync(&self) -> Result<usize, ErasureError> {
+        let candidates = self.snapshot_entries_sync()?;
+        if candidates.is_empty() {
+            return Ok(0);
+        }
+        let referenced = self.manifest.get().map(|m| m.state().file_names());
+        self.drain_candidates(&candidates, referenced.as_ref())?;
+        self.with_state(|st| candidates.intersection(&st.entries).count())
+    }
+
     /// Baut die aktuelle Liste einmal ab und zählt, was davon stehen bleibt (`L-4`).
     ///
     /// Später hinzukommende Einträge zählen nicht: Sie gehören zu einer noch laufenden
     /// Verdichtung, die sie selbst abbaut.
     pub(crate) async fn drain_and_count_left(&self) -> Result<usize, ErasureError> {
-        let candidates = self.snapshot_entries().await?;
-        if candidates.is_empty() {
-            return Ok(0);
-        }
-        self.drain_pending().await?;
-        self.with_state(|st| candidates.intersection(&st.entries).count())
+        let this = self.clone();
+        blocking(move || this.drain_and_count_left_sync()).await
     }
 
     fn drain_blocking(&self) -> Result<u32, ErasureError> {
@@ -672,6 +726,30 @@ fn is_obsolete_artifact(name: &str, keep: &BTreeSet<String>, min_replay_seg_id: 
     stale_artifact || stale_wal
 }
 
+/// Synchrone Variante von [`cleanup_obsolete_artifacts`].
+pub(crate) fn cleanup_obsolete_artifacts_sync(
+    io: &StoreIo,
+    data_dir: &Path,
+    keep: &BTreeSet<String>,
+    min_replay_seg_id: u32,
+    pending_delete: &PendingDelete,
+) -> contextra_types::Result<()> {
+    let obsolete: Vec<PathBuf> = io
+        .read_dir_sync(data_dir)?
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|name| is_obsolete_artifact(name, keep, min_replay_seg_id))
+        })
+        .map(|path| data_dir.join(path.file_name().unwrap_or_default()))
+        .collect();
+    pending_delete
+        .remove_after_commit_sync(&obsolete)
+        .map_err(|e| ContextraError::Storage(format!("artifact cleanup: {e}").into()))?;
+    Ok(())
+}
+
 /// Entfernt überholte abgeleitete Dateien (ST-14) und WAL-Segmente unter dem neuen
 /// Checkpoint (ST-17, auch Reste früherer Läufe). Nur nach durablem Manifest aufrufen.
 ///
@@ -685,22 +763,15 @@ pub(crate) async fn cleanup_obsolete_artifacts(
     min_replay_seg_id: u32,
     pending_delete: &PendingDelete,
 ) -> contextra_types::Result<()> {
-    let obsolete: Vec<PathBuf> = io
-        .read_dir(data_dir)
-        .await?
-        .into_iter()
-        .filter(|path| {
-            path.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|name| is_obsolete_artifact(name, keep, min_replay_seg_id))
-        })
-        .map(|path| data_dir.join(path.file_name().unwrap_or_default()))
-        .collect();
-    pending_delete
-        .remove_after_commit(&obsolete)
-        .await
-        .map_err(|e| ContextraError::Storage(format!("artifact cleanup: {e}").into()))?;
-    Ok(())
+    let io = io.clone();
+    let data_dir = data_dir.to_path_buf();
+    let keep = keep.clone();
+    let pending_delete = pending_delete.clone();
+    tokio::task::spawn_blocking(move || {
+        cleanup_obsolete_artifacts_sync(&io, &data_dir, &keep, min_replay_seg_id, &pending_delete)
+    })
+    .await
+    .map_err(|e| ContextraError::Storage(format!("artifact cleanup task: {e}").into()))?
 }
 
 #[cfg(test)]
