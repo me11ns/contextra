@@ -349,12 +349,14 @@ impl Manifest {
             }
             published?;
             let state = ManifestState::new(store.current().clone())?;
-            #[cfg(any(test, feature = "test-hooks"))]
+            #[cfg(all(not(contextra_loom), any(test, feature = "test-hooks")))]
             let checked = state.clone();
             *inner.state.write() = state;
             drop(store);
-            #[cfg(any(test, feature = "test-hooks"))]
-            inner.io.verify_manifest_files(&checked)?;
+            #[cfg(all(not(contextra_loom), any(test, feature = "test-hooks")))]
+            if let Some(ledger) = inner.io.file_ledger() {
+                ledger.record_and_verify_manifest(inner.io.vfs().as_ref(), &checked)?;
+            }
             Ok(())
         });
         match task.await {

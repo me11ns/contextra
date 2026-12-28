@@ -8,8 +8,8 @@
 //! die Suche fand vorhandene Schlüssel nicht mehr, ohne einen Fehler zu melden.
 
 use super::block_cache::SSTABLE_MAGIC_MFSX;
-use crate::wal::KeyManager;
 use bytes::Bytes;
+use contextra_crypto::crypto::KeyManager;
 use contextra_types::{ContextraError, Result};
 use std::path::Path;
 

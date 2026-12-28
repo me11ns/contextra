@@ -642,18 +642,6 @@ impl StoreIo {
         self.ledger.read().clone()
     }
 
-    /// Prüft einen neuen durablen Manifest-Stand gegen das gebundene Datei-Ledger.
-    #[cfg(all(not(contextra_loom), any(test, feature = "test-hooks")))]
-    pub(crate) fn verify_manifest_files(
-        &self,
-        state: &crate::manifest::ManifestState,
-    ) -> Result<()> {
-        if let Some(ledger) = self.ledger.read().clone() {
-            ledger.record_and_verify_manifest(self.vfs.as_ref(), state)?;
-        }
-        Ok(())
-    }
-
     /// Returns a reference to the inner `Vfs`.
     pub fn vfs(&self) -> &Arc<dyn Vfs> {
         &self.vfs

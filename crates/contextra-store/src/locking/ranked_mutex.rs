@@ -90,6 +90,10 @@ pub const RANK_PENDING_IO: u8 = 38;
 pub const RANK_PENDING_DEL: u8 = 40;
 /// Weck- und Stoppsignal des Aufräum-Arbeiters.
 pub const RANK_PENDING_SIGNAL: u8 = 41;
+/// Shards der In-Memory-MemTable; Blattsperre ohne Datei-I/O.
+pub const RANK_MEMTABLE_SHARDS: u8 = 50;
+/// S3-FIFO-Block-Cache-Shard; Blattsperre ohne Datei-I/O.
+pub const RANK_BLOCK_CACHE: u8 = 52;
 
 #[cfg(not(contextra_loom))]
 std::thread_local! {
@@ -274,6 +278,41 @@ impl<T, const RANK: u8> RankedRwLock<T, RANK> {
             held: Held::new(),
         }
     }
+
+    /// Liest alle Sperren in `locks` in fester Indexreihenfolge unter demselben Rang.
+    ///
+    /// Übersetzt nur bei `RANK > HELD`. Durch die feste Reihenfolge `0..N` (von
+    /// `[T; N]::map` garantiert) entsteht zwischen zwei Sammel-Lesern kein Zyklus;
+    /// Schreiber dürfen niemals mehr als eine Instanz dieses Rangs gleichzeitig halten.
+    pub fn read_all<'m, 's, const N: usize, const HELD: u8>(
+        locks: [&'m Self; N],
+        _scope: &'s mut LockScope<HELD>,
+    ) -> RankedRwLockReadAllGuard<'m, 's, T, N, RANK> {
+        const { assert!(RANK > HELD, "INV-LOCK-1: Rang muss strikt steigen") };
+        // `guards` vor `held`: erst alle Sperren freigeben, dann die Scope-Ausleihe.
+        RankedRwLockReadAllGuard {
+            guards: locks.map(|lock| lock.inner.read()),
+            held: Held::new(),
+        }
+    }
+}
+
+/// Sammel-Lese-Guard für mehrere [`RankedRwLock`] desselben Rangs in fester Indexreihenfolge.
+pub struct RankedRwLockReadAllGuard<'m, 's, T, const N: usize, const RANK: u8> {
+    guards: [RwLockReadGuard<'m, T>; N],
+    held: Held<'s, RANK>,
+}
+
+impl<'m, T, const N: usize, const RANK: u8> RankedRwLockReadAllGuard<'m, '_, T, N, RANK> {
+    /// Die gehaltenen Lese-Guards in Erwerbsreihenfolge.
+    pub fn guards(&self) -> &[RwLockReadGuard<'m, T>; N] {
+        &self.guards
+    }
+
+    /// Scope für das Nehmen höherer Sperren.
+    pub fn scope_mut(&mut self) -> &mut LockScope<RANK> {
+        &mut self.held.scope
+    }
 }
 
 /// Lese-Guard von [`RankedRwLock`].
@@ -365,8 +404,8 @@ pub const LOCK_INVENTORY: &[LockEntry] = &[
     entry("FileLeaseRegistry::active", 42, false),
     entry("StoreIo::ledger", 44, true),
     entry("FileLedger::inner", 46, false),
-    entry("MemTable::shards", 50, false),
-    entry("S3FifoCacheBackend::state", 52, false),
+    entry("MemTable::shards", RANK_MEMTABLE_SHARDS, false),
+    entry("S3FifoCacheBackend::state", RANK_BLOCK_CACHE, false),
     entry("StoreGate::snap", 54, false),
     entry("SnapshotRegistry::active", 56, false),
     entry("SnapshotRegistry::config", 58, false),
@@ -494,5 +533,22 @@ mod tests {
         let nested = LockScope::with_root(|_| LockScope::with_root(|_| ()).is_err());
         assert!(matches!(nested, Ok(true)));
         assert!(LockScope::with_root(|_| ()).is_ok());
+    }
+
+    #[test]
+    fn read_all_liest_gleichen_rang_in_indexreihenfolge_und_gibt_scope_weiter() {
+        let shards: [RankedRwLock<u32, RANK_MEMTABLE_SHARDS>; 3] = [
+            RankedRwLock::new(10),
+            RankedRwLock::new(20),
+            RankedRwLock::new(30),
+        ];
+        let inner = RankedMutex::<u32, RANK_BLOCK_CACHE>::new(42);
+        let result = LockScope::with_root(|root| {
+            let mut guards = RankedRwLock::read_all([&shards[0], &shards[1], &shards[2]], root);
+            let sum: u32 = guards.guards().iter().map(|g| **g).sum();
+            let cache_val = *inner.lock(guards.scope_mut());
+            (sum, cache_val)
+        });
+        assert!(matches!(result, Ok((60, 42))));
     }
 }

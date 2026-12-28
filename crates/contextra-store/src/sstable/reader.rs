@@ -16,8 +16,8 @@ use super::builder::{
 use super::cursor::{decode_entry, SstableCursor};
 use super::io::pread_exact;
 use super::stream::SstableStream;
-use crate::wal::KeyManager;
 use bytes::Bytes;
+use contextra_crypto::crypto::KeyManager;
 use contextra_ports::{Vfs, VfsFile, VfsOpenOptions};
 use contextra_types::{ContextraError, Result};
 use std::path::{Path, PathBuf};
