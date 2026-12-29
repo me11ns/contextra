@@ -168,6 +168,28 @@ class Sicherungen(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertNotIn("GELOEST", r.stdout)
 
+    def test_halber_aufbau_ohne_zustand_wird_nur_leer_abgeraeumt(self):
+        leer = self.d / "target" / "ctxcrash-21"
+        (leer / "mnt").mkdir(parents=True)
+        self.assertEqual(self.bash('cmd_ab "$1"', str(leer)).returncode, 0)
+        self.assertFalse(leer.exists())
+        gefuellt = self.d / "target" / "ctxcrash-22"
+        gefuellt.mkdir(parents=True)
+        (gefuellt / "fremd.txt").write_text("nicht löschen")
+        self.assertNotEqual(self.bash('cmd_ab "$1"', str(gefuellt)).returncode, 0)
+        self.assertTrue((gefuellt / "fremd.txt").exists())
+        fremder_name = self.d / "target" / "fremd-23"
+        fremder_name.mkdir(parents=True)
+        self.assertNotEqual(self.bash('cmd_ab "$1"', str(fremder_name)).returncode, 0)
+        self.assertTrue(fremder_name.exists())
+
+    def test_zielordner_braucht_ganzen_target_bestandteil(self):
+        with tempfile.TemporaryDirectory(dir=CRASH.parents[1]) as wurzel:
+            kein_ziel = Path(wurzel).resolve() / "mytarget"
+            kein_ziel.mkdir()
+            self.assertNotEqual(self.bash('pruefe_basis "$1"', str(kein_ziel)).returncode, 0)
+        self.assertEqual(self.bash('pruefe_basis "$1"', str(self.d)).returncode, 0)
+
     def test_kein_einhaengen_ueber_belegten_punkt_oder_verweis(self):
         stub = 'mountpoint() { return 0; }; mount() { echo GEHAENGT; }; FS=ext4; ZUID=1; ZGID=1\n'
         r = self.bash(stub + 'MNT="$1"; haenge_ein /dev/x', str(self.d))

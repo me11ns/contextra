@@ -117,11 +117,11 @@ cmd_auf() {
     name="ctxcrash-$nr"; a="$basis/$name"
     ! dmsetup info "$name" >/dev/null 2>&1 || stirb "dm-Ziel $name gibt es schon"
     mkdir -- "$a"            # ohne -p: ein vorhandener Ordner wird nie übernommen
-    mkdir -- "$a/mnt"
-    printf 'art=%s\nfs=%s\nuid=%s\ngid=%s\n' "$art" "$fs" "$uid" "$gid" >"$a/zustand"
-    echo "$a"
     AUFBAU="$a"
-    trap 'rc=$?; [ "$rc" -eq 0 ] || cmd_ab "$AUFBAU"' EXIT  # halber Aufbau wird abgeräumt
+    trap 'rc=$?; [ "$rc" -eq 0 ] || cmd_ab "$AUFBAU"' EXIT  # halber Aufbau wird abgeräumt, ab hier vor jedem Schritt
+    printf 'art=%s\nfs=%s\nuid=%s\ngid=%s\n' "$art" "$fs" "$uid" "$gid" >"$a/zustand"
+    mkdir -- "$a/mnt"
+    echo "$a"
     truncate -s "${mib}M" "$a/daten.img"
     dev="$(losetup --find --show "$a/daten.img")"
     echo "loop=$dev" >>"$a/zustand"
@@ -222,6 +222,13 @@ cmd_standab() { lade "$1"; haenge_aus; loese_loops "$A/pruef.img"; }
 
 cmd_ab() { # wiederholbar, auch nach halbem Aufbau
     [ -e "$1" ] || return 0
+    if [ ! -e "$1/zustand" ]; then # Abbruch vor dem Zustand: nur leere Ordner, nie fremden Inhalt
+        pruefe_name "$(basename -- "$1")"
+        [[ -d "$1" && ! -L "$1" ]] && [[ "$1" == */target/* ]] || stirb "ab: '$1' ist kein Prüfstand-Ordner"
+        [ ! -e "$1/mnt" ] || rmdir -- "$1/mnt"
+        rmdir -- "$1"
+        return 0
+    fi
     lade "$1"
     haenge_aus
     if dmsetup info "$NAME" >/dev/null 2>&1; then
@@ -230,7 +237,8 @@ cmd_ab() { # wiederholbar, auch nach halbem Aufbau
     fi
     loese_loops "$A/pruef.img"; loese_loops "$A/daten.img"; loese_loops "$A/log.img"
     rm -f -- "$A/daten.img" "$A/log.img" "$A/replay.img" "$A/replay.pos" "$A/pruef.img" "$A/fsck.log" "$A/zustand"
-    rmdir -- "$A/mnt" "$A"
+    [ ! -e "$A/mnt" ] || rmdir -- "$A/mnt"
+    rmdir -- "$A"
 }
 
 main() {
