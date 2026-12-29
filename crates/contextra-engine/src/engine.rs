@@ -634,7 +634,12 @@ impl Engine {
                     },
                 )));
             }
+            return Ok(self.handle(tenant, col, name, expected_dim));
         }
+        // Unter derselben Sperre wie `drop_collection`: Löschabsicht und Löschmuster hängen am
+        // Namen, eine Neuanlage darf erst nach deren Abschluss entstehen (`B-737i`).
+        let _run = self.erasure.run.lock().await;
+        self.finish_col_intents_named(tenant, &name).await?;
         // Ein einziger Commit: Katalogeintrag und Bindung landen im selben WAL-Frame
         // (`B-55`). Bei `expected_dim == 0` gibt es keine Bindung.
         let bind = expected_dim > 0;
@@ -994,6 +999,35 @@ impl Engine {
             finished = finished.saturating_add(1);
         }
         Ok(finished)
+    }
+
+    /// Schließt offene Löschabsichten einer früheren Collection namens `name` ab. Der Aufrufer
+    /// hält `erasure.run`.
+    async fn finish_col_intents_named(
+        &self,
+        tenant: TenantId,
+        name: &CollectionName,
+    ) -> Result<()> {
+        let prefix = format!("erase-col-intent:{}:", tenant.as_u64());
+        for (intent_k, intent_v) in self.col_intents(prefix.as_bytes()).await? {
+            let (_, pending) = decode_intent(&intent_v)?;
+            if pending.as_str() != name.as_str() {
+                continue;
+            }
+            let finished = self
+                .finish_col_intent_locked(&intent_k, &intent_v)
+                .await
+                .map_err(|e| {
+                    self.erasure.wake.notify_one();
+                    ContextraError::Conflict(
+                        format!("collection name still being erased: {e}").into(),
+                    )
+                })?;
+            if finished.is_some_and(|f| f.need_resume) {
+                self.erasure.wake.notify_one();
+            }
+        }
+        Ok(())
     }
 
     /// Alle offenen Absichten unter `prefix` als `(Schlüssel, Wert)`.
