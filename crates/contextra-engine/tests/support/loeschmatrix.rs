@@ -637,6 +637,7 @@ pub(crate) async fn sichtbar(col: &CollectionHandle, doc: &str) -> bool {
 }
 
 /// Wie [`sichtbar`] für einen anderen Mandanten.
+#[allow(dead_code)] // nur `erase_faults`
 pub(crate) async fn sichtbar_fuer(col: &CollectionHandle, tenant: TenantId, doc: &str) -> bool {
     match col
         .get(
