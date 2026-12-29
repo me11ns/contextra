@@ -101,33 +101,6 @@ pub fn compute_distance_trusted(a: &[f32], b: &[f32], metric: DistanceMetric) ->
     contextra_simd::compute_distance_trusted(a, b, kernel_metric(metric)?).map_err(map_simd_err)
 }
 
-/// Berechnet die Distanz zwischen einem validierten `f32`-Vektor und rohen Little-Endian-`f32`-Bytes
-/// über `contextra-simd`.
-#[inline]
-pub fn compute_distance_f32_bytes_trusted(
-    a: &[f32],
-    b_bytes: &[u8],
-    metric: DistanceMetric,
-) -> Result<f32> {
-    contextra_simd::compute_distance_f32_bytes_trusted(a, b_bytes, kernel_metric(metric)?)
-        .map_err(map_simd_err)
-}
-
-#[inline]
-pub fn cosine_distance(a: &[f32], b: &[f32]) -> Result<f32> {
-    contextra_simd::cosine_distance(a, b).map_err(map_simd_err)
-}
-
-#[inline]
-pub fn dot_product_distance(a: &[f32], b: &[f32]) -> Result<f32> {
-    contextra_simd::dot_product_distance(a, b).map_err(map_simd_err)
-}
-
-#[inline]
-pub fn euclidean_distance(a: &[f32], b: &[f32]) -> Result<f32> {
-    contextra_simd::euclidean_distance(a, b).map_err(map_simd_err)
-}
-
 /// Berechnet das ganzzahlige Skalarprodukt zwischen zwei `u8`-Vektoren (fail-closed).
 #[inline]
 pub(crate) fn try_dot_product_u8(a: &[u8], b: &[u8]) -> Result<u32> {
@@ -222,8 +195,12 @@ mod tests {
 
             for &metric in &metrics {
                 let dist_trusted = compute_distance_trusted(&query, &target, metric).unwrap();
-                let dist_bytes =
-                    compute_distance_f32_bytes_trusted(&query, &target_bytes, metric).unwrap();
+                let dist_bytes = contextra_simd::compute_distance_f32_bytes_trusted(
+                    &query,
+                    &target_bytes,
+                    kernel_metric(metric).unwrap(),
+                )
+                .unwrap();
 
                 let diff = (dist_trusted - dist_bytes).abs();
                 assert!(

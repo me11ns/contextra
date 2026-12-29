@@ -384,7 +384,6 @@ impl HnswIndex {
                     vector: VectorData::Shared(ChunkSlot(slot)),
                     #[cfg(test)]
                     max_layer: top,
-                    committed_tx: 1,
                 });
             }
             hot.entry_point

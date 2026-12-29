@@ -3,10 +3,8 @@
 // FILE-CONTEXT
 // ZWECK: Golden Values Testtabelle und Differentialtests für die öffentliche Distanz-API (WP-VEC-3, INV-SIMD-DETERMINISM-1).
 
-use contextra_vector::distance::{
-    compute_distance, compute_distance_f32_bytes_trusted, compute_distance_trusted,
-    cosine_distance, dot_product_distance, euclidean_distance, validate_vector,
-};
+use contextra_simd::KernelMetric;
+use contextra_vector::distance::{compute_distance, compute_distance_trusted, validate_vector};
 use contextra_vector::DistanceMetric;
 
 struct GoldenMetricEntry {
@@ -75,7 +73,7 @@ fn test_golden_table_values() {
         let b: Vec<f32> = (0..dim).map(|i| ((i + 5) as f32 * 0.23).cos()).collect();
 
         // Cosine
-        let cos = cosine_distance(&a, &b).unwrap();
+        let cos = compute_distance(&a, &b, DistanceMetric::Cosine).unwrap();
         assert!(
             (cos - entry.cosine).abs() < 1e-5,
             "Golden cosine mismatch at dim {dim}: got {cos}, expected {}",
@@ -83,7 +81,7 @@ fn test_golden_table_values() {
         );
 
         // Euclidean
-        let euc = euclidean_distance(&a, &b).unwrap();
+        let euc = compute_distance(&a, &b, DistanceMetric::Euclidean).unwrap();
         assert!(
             (euc - entry.euclidean).abs() < 1e-5,
             "Golden euclidean mismatch at dim {dim}: got {euc}, expected {}",
@@ -91,7 +89,7 @@ fn test_golden_table_values() {
         );
 
         // Dot product
-        let dot = dot_product_distance(&a, &b).unwrap();
+        let dot = compute_distance(&a, &b, DistanceMetric::DotProduct).unwrap();
         assert!(
             (dot - entry.dot_product).abs() < 1e-5,
             "Golden dot_product mismatch at dim {dim}: got {dot}, expected {}",
@@ -112,25 +110,34 @@ fn test_bytes_kernel_equivalence_golden_table() {
             b_bytes.extend_from_slice(&val.to_le_bytes());
         }
 
-        let cos_slice = cosine_distance(&a, &b).unwrap();
+        let cos_slice = compute_distance(&a, &b, DistanceMetric::Cosine).unwrap();
         let cos_bytes =
-            compute_distance_f32_bytes_trusted(&a, &b_bytes, DistanceMetric::Cosine).unwrap();
+            contextra_simd::compute_distance_f32_bytes_trusted(&a, &b_bytes, KernelMetric::Cosine)
+                .unwrap();
         assert!(
             (cos_slice - cos_bytes).abs() < 1e-6,
             "Byte path cosine mismatch at dim {dim}"
         );
 
-        let euc_slice = euclidean_distance(&a, &b).unwrap();
-        let euc_bytes =
-            compute_distance_f32_bytes_trusted(&a, &b_bytes, DistanceMetric::Euclidean).unwrap();
+        let euc_slice = compute_distance(&a, &b, DistanceMetric::Euclidean).unwrap();
+        let euc_bytes = contextra_simd::compute_distance_f32_bytes_trusted(
+            &a,
+            &b_bytes,
+            KernelMetric::Euclidean,
+        )
+        .unwrap();
         assert!(
             (euc_slice - euc_bytes).abs() < 1e-6,
             "Byte path euclidean mismatch at dim {dim}"
         );
 
-        let dot_slice = dot_product_distance(&a, &b).unwrap();
-        let dot_bytes =
-            compute_distance_f32_bytes_trusted(&a, &b_bytes, DistanceMetric::DotProduct).unwrap();
+        let dot_slice = compute_distance(&a, &b, DistanceMetric::DotProduct).unwrap();
+        let dot_bytes = contextra_simd::compute_distance_f32_bytes_trusted(
+            &a,
+            &b_bytes,
+            KernelMetric::DotProduct,
+        )
+        .unwrap();
         assert!(
             (dot_slice - dot_bytes).abs() < 1e-6,
             "Byte path dot product mismatch at dim {dim}"
@@ -148,13 +155,21 @@ fn test_fault_and_edge_cases() {
 
     // 2. Unaligned bytes (INV-SIMD-ALIGN-1)
     let bad_bytes = [1u8, 2, 3];
-    assert!(
-        compute_distance_f32_bytes_trusted(&v2, &bad_bytes, DistanceMetric::Euclidean).is_err()
-    );
+    assert!(contextra_simd::compute_distance_f32_bytes_trusted(
+        &v2,
+        &bad_bytes,
+        KernelMetric::Euclidean
+    )
+    .is_err());
 
     // 3. Byte length dimension mismatch
     let v2_bytes = [0u8; 8];
-    assert!(compute_distance_f32_bytes_trusted(&v3, &v2_bytes, DistanceMetric::Euclidean).is_err());
+    assert!(contextra_simd::compute_distance_f32_bytes_trusted(
+        &v3,
+        &v2_bytes,
+        KernelMetric::Euclidean
+    )
+    .is_err());
 
     // 4. Non-finite values (INV-SIMD-FINITE-1)
     let nan_vec = [1.0, f32::NAN];

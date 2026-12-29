@@ -14,11 +14,11 @@ use std::path::{Path, PathBuf};
 
 use contextra_arch_tests::public_api_ast::{analyze, Report};
 
-// Schranken = gezählter Stand (2026-12-22, während DR2-05 läuft), ohne Spielraum. Senken ist
+// Schranken = gezählter Stand (2026-12-29, nach `B-390`), ohne Spielraum. Senken ist
 // immer richtig, Anheben braucht eine Begründung. Ziel der SPEC-IMPL-DR2 §6.4 (nach `B-356`
 // <= 96) ist erreicht.
 // Opt-in: 6 `rabitq`, 2 `adaptive-ef`.
-const STANDARD_BUDGET: usize = 80;
+const STANDARD_BUDGET: usize = 66;
 const OPT_IN_BUDGET: usize = 8;
 const HIDDEN_BUDGET: usize = 0;
 

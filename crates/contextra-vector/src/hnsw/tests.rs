@@ -137,12 +137,9 @@ fn test_invalid_config_error() {
         m: 10,
         ..test_config(4)
     };
-    #[allow(deprecated)]
-    let index = HnswIndex::new(config);
-    let result = index.insert_sync(ChunkSlot(1u32), &[1.0, 0.0, 0.0, 0.0]);
+    let result = HnswIndex::try_new(config);
     assert!(result.is_err());
-    let err_msg = format!("{}", result.unwrap_err());
-    assert!(err_msg.contains("Invalid index configuration"));
+    let err_msg = format!("{}", result.err().expect("Fehler"));
     assert!(err_msg.contains("ef_construction (5) must be >= m (10)"));
 }
 

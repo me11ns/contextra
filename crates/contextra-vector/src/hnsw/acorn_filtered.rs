@@ -125,7 +125,6 @@ impl HnswIndexCore {
             return Ok(None);
         }
         let slot = match ctx.nodes.get(idx) {
-            Some(node) if node.committed_tx == 0 => return Ok(None),
             Some(node) => node.doc_id,
             None => return Ok(None),
         };

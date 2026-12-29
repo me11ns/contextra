@@ -377,7 +377,6 @@ impl HnswIndexCore {
             vector: prepared.vector_data,
             #[cfg(test)]
             max_layer: prepared.new_layer,
-            committed_tx: 1,
         };
 
         let m = self.cold.config.m;

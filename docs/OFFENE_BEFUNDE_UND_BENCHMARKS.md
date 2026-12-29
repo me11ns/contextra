@@ -169,7 +169,7 @@
 - **Weitere offene Punkte:**
   - **ARM64-Laufzeit ungetestet (`B-250`, `EXP-4`):** Bisher lief nur `cargo clippy --target aarch64-unknown-linux-gnu --lib`. Weder `qemu-aarch64` noch reale ARM64-Hardware haben Tests oder Benchmarks ausgeführt.
   - **Skalare Validierung im Hot-Path (`crates/contextra-vector/src/distance.rs:32, 51, 99`):** `validate_vector`, `validate_index_vector` und `compute_distance` iterieren weiter skalar mit `vec.iter().all(|x| x.is_finite())` statt `contextra_simd::validate_and_norm_sq` zu verwenden. `ValidatedVec` / `validate_and_norm_sq_checked` wird nur im `!store_raw`-Zweig (`flat.rs:388`) genutzt und ist in Produktion bis `B-717` inaktiv.
-  - Seit Commit `4ae26bae6` liegt kein swap-freier `hnsw_bench`-/ `sq8_bench`-/`distance_bench`-Lauf vor.
+  - Seit Commit `4ae26bae6` liegt kein swap-freier `hnsw_bench`-/`distance_bench`-Lauf vor.
 - **Zielkorrektur:** `Avx512`-Dispatch auf AVX2-Fallback (bzw. AVX-512-Kernels) ergänzen; fehlende 3 NEON-Kernels implementieren und verdrahten; `validate_vector`/`validate_index_vector` auf `contextra_simd::validate_and_norm_sq` umstellen; ARM64-Tests unter `qemu-aarch64` und realer Hardware (`EXP-4`) plus swap-freie Benchmarks ausführen.
 
 #### F-10 · Retrieval-Qualität, Fusion & Kalibrierung: starres RRF, unverdrahtete Kalibrierung, null reale Korpora (`P16`)

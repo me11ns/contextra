@@ -163,11 +163,6 @@ impl HnswIndex {
     ) -> Result<(Vec<SlotHit>, AdaptiveEfStats)> {
         policy.validate()?;
 
-        if let Some(ref err) = self.inner.cold.validation_error {
-            return Err(VectorError::InvalidInput(format!(
-                "Invalid index configuration: {err}"
-            )));
-        }
         if query.len() != self.inner.cold.config.dimension {
             return Err(VectorError::InvalidInput(format!(
                 "Expected dimension {}, got {}",
@@ -208,7 +203,6 @@ impl HnswIndex {
         let view = self.inner.read_view();
         let ctx = view.ctx();
         let mut ep = view.entry_points();
-        let nodes = view.nodes();
         let deleted = view.deleted();
 
         let mut filter_eps = Vec::new();
@@ -279,12 +273,6 @@ impl HnswIndex {
                 if deleted.contains(c.index as u64) {
                     continue;
                 }
-                if nodes
-                    .get(c.index)
-                    .is_some_and(|node| node.committed_tx == 0)
-                {
-                    continue;
-                }
                 let doc_id = self.inner.resolve_doc_id(c.index, &ctx)?;
 
                 if let Some(f) = filter {
@@ -340,16 +328,6 @@ impl HnswIndex {
 }
 
 impl HnswIndex {
-    /// Fehler, falls der Index mit ungültiger Konfiguration (veraltetes `HnswIndex::new`) erzeugt wurde.
-    fn ensure_valid_config(&self) -> Result<()> {
-        match self.inner.cold.validation_error {
-            Some(ref err) => Err(VectorError::InvalidInput(format!(
-                "Invalid index configuration: {err}"
-            ))),
-            None => Ok(()),
-        }
-    }
-
     /// Synchroner Insert-Pfad für `VectorIndex` (Ring 0, ohne `.await`).
     ///
     /// Lock-Trennung (`V-02`): `compute_insert` läuft außerhalb von `write_mutex` nur unter
@@ -357,7 +335,6 @@ impl HnswIndex {
     /// Prepare und Apply einen Knoten angehängt, wird unter `write_mutex` einmal neu berechnet.
     #[cfg(test)]
     pub(crate) fn insert_sync(&self, id: ChunkSlot, embedding: &[f32]) -> Result<()> {
-        self.ensure_valid_config()?;
         crate::distance::validate_for_metric(self.inner.cold.config.distance_metric, embedding)?;
         let prepared = self.inner.compute_insert(id, embedding)?;
         let _guard = self.inner.hot.write_mutex.lock();
@@ -382,7 +359,6 @@ impl HnswIndex {
         entries: &[(ChunkSlot, Vec<f32>)],
         executor: &dyn BuildExecutor,
     ) -> Result<()> {
-        self.ensure_valid_config()?;
         if entries.is_empty() {
             return Ok(());
         }
@@ -569,7 +545,6 @@ impl HnswIndex {
     /// verändert einen veröffentlichten Graphen nicht (`VectorWriter::retire`).
     #[cfg(test)]
     pub(crate) fn retire_sync(&self, id: ChunkSlot) -> Result<()> {
-        self.ensure_valid_config()?;
         let _guard = self.inner.hot.write_mutex.lock();
         self.inner.do_delete(id)
     }
@@ -622,7 +597,6 @@ impl HnswIndex {
         out: &mut Vec<(ChunkSlot, f32)>,
     ) -> Result<()> {
         out.clear();
-        self.ensure_valid_config()?;
         if valid.slice.len() != self.inner.cold.config.dimension {
             return Err(VectorError::DimensionMismatch {
                 expected: self.inner.cold.config.dimension,

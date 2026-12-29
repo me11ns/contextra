@@ -41,11 +41,6 @@ impl ReadView<'_> {
         }
     }
 
-    #[cfg(any(test, feature = "adaptive-ef"))]
-    pub(super) fn nodes(&self) -> &[HnswNode] {
-        &self.nodes
-    }
-
     pub(super) fn deleted(&self) -> &RoaringTreemap {
         &self.deleted
     }

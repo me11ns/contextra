@@ -42,7 +42,6 @@ pub(crate) struct HnswNode {
     pub(crate) vector: VectorData,
     #[cfg(test)]
     pub(crate) max_layer: usize,
-    pub(crate) committed_tx: u64,
 }
 
 /// Search candidate.
@@ -170,7 +169,6 @@ impl HnswHotCore {
 
 pub(crate) struct HnswColdCore {
     pub config: HnswConfig,
-    pub validation_error: Option<String>,
     /// SQ8-only: geteilte Seiten des Flat-Index, aus denen alle Distanzen kommen.
     pub(crate) source: Option<crate::flat::FlatIndex>,
     pub deleted_nodes: RwLock<RoaringTreemap>,
@@ -209,7 +207,6 @@ impl HnswIndex {
                 vector: n.vector.clone(),
                 #[cfg(test)]
                 max_layer: n.max_layer,
-                committed_tx: n.committed_tx,
             })
             .collect();
 
@@ -244,7 +241,6 @@ impl HnswIndex {
                 },
                 cold: HnswColdCore {
                     config: self.inner.cold.config.clone(),
-                    validation_error: self.inner.cold.validation_error.clone(),
                     source: self.inner.cold.source.clone(),
                     deleted_nodes: RwLock::new(src_deleted.clone()),
                     rng: std::sync::Arc::clone(&self.inner.cold.rng),
@@ -299,7 +295,6 @@ impl HnswIndex {
                 },
                 cold: HnswColdCore {
                     config,
-                    validation_error: None,
                     source: None,
                     deleted_nodes: RwLock::new(RoaringTreemap::new()),
                     rng,
@@ -318,48 +313,6 @@ impl HnswIndex {
     pub fn try_new(config: HnswConfig) -> Result<Self> {
         let rng = std::sync::Arc::new(crate::types::layer_rng(DEFAULT_LAYER_SEED));
         Self::try_new_with_rng(config, rng)
-    }
-
-    /// Creates a new HNSW index.
-    #[cfg(test)]
-    #[deprecated(
-        note = "Nutze try_new() für sofortige Fehlererkennung — new() versteckt Konfigurationsfehler bis zum ersten insert()/search()"
-    )]
-    pub(crate) fn new(config: HnswConfig) -> Self {
-        let validation_error = config.validate().err().map(|e| e.to_string());
-        let ml = 1.0 / (config.m as f64).ln();
-        let rng: std::sync::Arc<dyn crate::types::Rng> =
-            std::sync::Arc::new(crate::types::layer_rng(DEFAULT_LAYER_SEED));
-        Self {
-            inner: std::sync::Arc::new(HnswIndexCore {
-                hot: HnswHotCore {
-                    nodes: RwLock::new(Vec::new()),
-                    doc_to_node: RwLock::new(super::slot_table::SlotTable::new()),
-                    entry_point: AtomicU32::new(SENTINEL_NO_ENTRY_POINT),
-                    ram_entry_point: AtomicU32::new(SENTINEL_NO_ENTRY_POINT),
-                    max_layer: AtomicU64::new(0),
-                    ml,
-                    #[cfg(any(test, feature = "adaptive-ef"))]
-                    deleted_count: AtomicU64::new(0),
-                    write_mutex: Mutex::new(()),
-                    layout_lock: RwLock::new(()),
-                    #[cfg(test)]
-                    before_traversal_hook: Mutex::new(None),
-                    arena: HnswArena::new(),
-                },
-                cold: HnswColdCore {
-                    config,
-                    validation_error,
-                    source: None,
-                    deleted_nodes: RwLock::new(RoaringTreemap::new()),
-                    rng,
-                    #[cfg(test)]
-                    fault_injection_insert_target: AtomicU64::new(0),
-                    #[cfg(test)]
-                    fault_injection_insert_count: AtomicU64::new(0),
-                },
-            }),
-        }
     }
 }
 
