@@ -32,6 +32,7 @@
 mod acl;
 pub mod builder;
 mod compliance;
+mod disk_check;
 mod erase;
 mod frist;
 mod health;
