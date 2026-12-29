@@ -32,7 +32,7 @@ Der fünfte (`b1003_cli_encrypted_erase_survives_sigkill`) löscht im verschlüs
 
 ## Legal Hold, Collection-Löschung, Löschfrist: `tests/loeschkette.rs` (`L-4`, `L-8`)
 
-Ungelaufen; Befehle, Rot-Proben und Stand in [`BACKLOG.md`](BACKLOG.md). Die Fristtests (nur Linux) stellen die Wanduhr des unveränderten Release-Binaries mit `uhr/uhr.c` per `LD_PRELOAD` und brauchen `cc`. `TMPDIR` darf nicht auf `tmpfs` liegen.
+Befehle, Rot-Proben und Stand in [`BACKLOG.md`](BACKLOG.md). Die Fristtests (nur Linux) stellen die Wanduhr des unveränderten Release-Binaries mit `uhr/uhr.c` per `LD_PRELOAD` und brauchen `cc`. `TMPDIR` darf nicht auf `tmpfs` liegen.
 
 ## Vertrag des Binaries (normativ über SPEC §10.4, `D-143`, `D-147`)
 
