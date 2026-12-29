@@ -67,6 +67,7 @@ Ablauf:
 - **Prozessbaum:** Speicherlimit, Pause und Abbruch gelten für alle Prozesse der Sitzung, auch für Tests unter `cargo nextest`.
 - **Leere Nachweise:** Ein Testfilter ohne Treffer, eine fehlende `storebench`-Größe oder noch lesbare gelöschte Daten sind `FAIL`. Weniger als 3.500 bestätigte Schreibvorgänge gelten nicht als Absturznachweis.
 - **Fortsetzen:** `--resume` verlangt denselben Quellstand und dasselbe Profil. Reine Doku-Commits stören nicht.
+- **Abbruch erkennen:** `--status <Verzeichnis>` meldet `AKTIV`, `BEENDET` oder `ABGEBROCHEN` (Prozess tot, ohne Abschluss) und vermerkt Letzteres in `summary.md`.
 
 ---
 

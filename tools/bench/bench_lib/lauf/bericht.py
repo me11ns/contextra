@@ -5,6 +5,7 @@ import csv
 import datetime as dt
 import json
 import os
+import re
 import sys
 import tarfile
 import time
@@ -177,7 +178,7 @@ def write_reports(ctx: Ctx, steps: list, meta: dict, final: bool = False) -> Non
     repro = not meta.get("dirty") and bool(meta.get("lock_sha256"))
     L = ["# Contextra Benchmark und Belastungstest", ""]
     if not final or meta.get("abbruchgrund") or cnt.get("ABGEBROCHEN", 0) > 0 or cnt.get("PENDING", 0) > 0:
-        reason = meta.get("abbruchgrund") or ("Zwischenstand (Lauf noch aktiv)" if not final else "Schritte nicht abgeschlossen")
+        reason = meta.get("abbruchgrund") or ("Zwischenstand (Lauf laeuft oder wurde hart beendet; pruefen: bench_all.py --status <Verzeichnis>)" if not final else "Schritte nicht abgeschlossen")
         L += [
             f"> **UNVOLLSTAENDIG:** {reason} "
             f"(ABGEBROCHEN: {cnt.get('ABGEBROCHEN', 0)}, PENDING: {cnt.get('PENDING', 0)})",
@@ -478,3 +479,41 @@ def write_final_marker(outdir: Path, *, stop_reason: str, exit_code: int) -> Non
         "exit_code": int(exit_code),
     }
     write_atomic(outdir / "final.json", json.dumps(payload, indent=2, ensure_ascii=False))
+
+
+def _lauf_lebt(pid: int) -> bool:
+    """PID lebt und ist noch `bench_all.py` (PIDs werden nach einem Neustart neu vergeben)."""
+    try:
+        return b"bench_all" in Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return False
+
+
+def pruefe_status(outdir: Path) -> int:
+    """Meldet BEENDET (0), AKTIV (0) oder ABGEBROCHEN (1) und korrigiert dann `summary.md`.
+
+    Nach SIGKILL, OOM oder Stromausfall schreibt niemand mehr; nur ein spaeterer Aufruf kann das feststellen.
+    """
+    if (outdir / "final.json").is_file():
+        print(f"BEENDET: {outdir}/summary.md")
+        return 0
+    try:
+        hb = json.loads((outdir / "heartbeat.json").read_text(encoding="utf-8"))
+        pid, schritt = int(hb["pid"]), str(hb.get("step_name") or "?")
+    except (OSError, ValueError, KeyError) as e:
+        print(f"UNBEKANNT: {outdir}/heartbeat.json nicht lesbar ({e})")
+        return 2
+    if _lauf_lebt(pid):
+        print(f"AKTIV: Prozess {pid}, Schritt {schritt}")
+        return 0
+    grund = f"Lauf abgebrochen (Prozess {pid} beendet ohne Abschluss, letzter Schritt `{schritt}`)"
+    summary = outdir / "summary.md"
+    if summary.is_file():
+        alt = summary.read_text(encoding="utf-8")
+        neu = re.sub(r"(?m)^(> \*\*UNVOLLSTAENDIG:\*\* ).*?( \(ABGEBROCHEN: \d+, PENDING: \d+\))$",
+                     lambda m: m.group(1) + grund + m.group(2), alt, count=1)
+        if neu != alt:
+            write_atomic(summary, neu)
+    print(f"ABGEBROCHEN: {grund}\nFortsetzen (gleicher Quellstand wie der Lauf): "
+          f"python3 tools/bench/bench_all.py --resume {outdir}")
+    return 1

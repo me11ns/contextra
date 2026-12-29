@@ -14,6 +14,7 @@ BENCHMARK_EVIDENCE_ANALYSE_2026-11-28.md / IMPLEMENTIERUNGSPLAN_VERIFIKATION_UND
   python3 bench_all.py --gruppen setup,stress --only store,engine
   python3 bench_all.py --data-dir /mnt/nvme/bench --tune        # echtes Blockgeraet, Governor/Swap
   python3 bench_all.py --resume evidence/bench-...
+  python3 bench_all.py --status evidence/bench-...    # laeuft, beendet oder abgebrochen?
   python3 bench_all.py --vergleich evidence/bench-A evidence/bench-B     # Exit 1 bei Regression
 
 Gruppen (Reihenfolge = Ausfuehrung):
@@ -79,6 +80,7 @@ from bench_lib.lauf.bericht import (  # noqa: E402
     archive_logs,
     compare_runs,
     load_telemetry_rows,
+    pruefe_status,
     write_failures,
     write_final_marker,
     write_heartbeat,
@@ -197,6 +199,7 @@ def main() -> int:
     ap.add_argument("--resume")
     ap.add_argument("--resume-latest", action="store_true", help="Letzten bench-* Lauf in evidence/ fortsetzen")
     ap.add_argument("--retry-failed", action="store_true", help="Bei --resume nur PASS/INFO uebernehmen, rote Schritte neu starten")
+    ap.add_argument("--status", metavar="VERZ", help="Lauf pruefen; ein toter Prozess wird als abgebrochen vermerkt")
     ap.add_argument("--out-dir", help="Explizites Ausgabeverzeichnis")
     ap.add_argument("--vergleich", nargs=2, metavar=("A", "B"))
     ap.add_argument("--root", help="Repo-Wurzel (Standard: das Repo, zu dem dieses Skript gehoert)")
@@ -205,6 +208,8 @@ def main() -> int:
     args = ap.parse_args()
     if args.vergleich:
         return compare_runs(Path(args.vergleich[0]), Path(args.vergleich[1]))
+    if args.status:
+        return pruefe_status(Path(args.status).resolve())
     if sys.version_info < (3, 9):
         sys.exit("Python 3.9+ erforderlich")
     if not args.list:
