@@ -26,13 +26,11 @@ AKTIONEN: dict[str, dict[str, tuple[str, str]]] = {
         "kontext": ("extract/code_context.py", "Typen, Signaturen, Schnittstellen oder ganzer Code als Markdown"),
         "kopplung": ("extract/crate_coupling_report.py", "Kopplung zwischen Crates, Zyklen, API-Lecks"),
         "funktionen": ("extract/generate_function_inventory.py", "Inventar aller Funktionen (CSV + Markdown)"),
-        "crate": ("extract/crate_inspector.py", "ein Crate im Detail"),
         "karte": ("extract/generate_workspace_map.py", "docs/WORKSPACE_MAP.md erzeugen (--check prüft)"),
     },
     "Auditieren": {
         "panics": ("audit/zero_panic_analyzer.py", "unwrap/expect/panic im Code finden"),
         "unsafe": ("audit/unsafe_boundary_auditor.py", "unsafe-Grenzen prüfen"),
-        "unsafe-spur": ("audit/unsafe_boundary_tracer.py", "unsafe-Verwendungen nachverfolgen"),
         "muster": ("audit/pattern_diagnostic.py", "problematische Codemuster"),
         "toter-code": ("audit/dead_code_pruner.py", "Kandidaten für toten Code"),
         "ringe": ("audit/dependency_rings.py", "Abhängigkeiten gegen die Ringe"),
