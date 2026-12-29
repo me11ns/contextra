@@ -525,6 +525,12 @@ Nach `R1–R9` (`414c1b037`, `96ee88a61`) liegt `contextra-store/src` bei **41.4
 
 **Hinweis AP8-E2E (`task-191`, 2026-12-28):** `acceptance_t01_t12` **7/7**, `e2e.rs` **7/7**, `b1003_cli_encrypted_erase_survives_sigkill` **ok**, `b1003_cli_erase_leaves_no_canary` **ok**. `b1003_cli_erase_survives_sigkill` hing > 40 min und wurde abgebrochen (Ursache separat untersuchen!).
 
+## Fail-closed sieht aus wie leer (Befund 2026-12-29)
+
+(Keine freie Kennung in `B-500`–`B-599`.)
+
+- **P1, am Test belegt:** Verwirft das Öffnen die Journal-Historie (`build_fail_closed_kernel`), meldet `Engine::open` Erfolg, `collections()` liefert `[]`, Scans liefern nichts und `OpenReport` nennt nichts. Ein Betreiber hält die Daten für gelöscht, die Reste liegen noch auf der Platte. Gesehen mit dem inzwischen behobenen `SYSTEM`-Planfehler (`erase_faults`, `drop_collection`, Störung an Operation 10). Nächster Schritt: roter Test mit beschädigtem `journal.log`; Öffnen oder jeder Lesezugriff muss den Zustand als Fehler nennen. Grundlage `SPEC §9.2`, `L-5`.
+
 ## Scheintests (Befund 2026-12-28, Zweig `wt/scheintests`)
 
 - `tests/core/crash_kill_durability.rs`: Gegenbeweis suchte `*.log` statt der WAL-Endung. Segmente heißen `wal_<6-stellig>.wal` (`src/lsm/actor/segment.rs`). Suche auf diese Namen umgestellt; fehlt ein Segment, schlägt der Test nun fehl statt leer durchzulaufen. Der erstmals laufende Gegenbeweis war rot, weil er unter der Vorgabe `Quarantine` einen Öffnungsfehler verlangte (vertragsgemäß, `B-589`); er verlangt ihn jetzt unter `Fail` und unter der Vorgabe den ausgewiesenen Verlust.

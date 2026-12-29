@@ -23,6 +23,8 @@ Stand beim Anhalten auf Wunsch des Besitzers. `main` = Code von `f045851f5` plus
 
 **Übernommen auf `wt/integ` (2026-12-29), noch nicht auf `main`:** Nr. 12 `wt/opt-messen`, Nr. 1 `wt/fix-purge` (`B-749a`, `B-749b`), Nr. 2 `wt/fix-ci` samt Fix für `B-770`. Offen bleibt ein CI-Lauf für die Windows-, macOS- und Miri-Schritte. Außerdem übernommen und unter Linux geprüft: `wt/b781` (`B-781` Engine, `B-749d`), `wt/scheintests`, Nr. 9 `wt/opt-fassade` (`B-827`, `B-828`) und `wt/mcp-beleg` (`B-776`, `B-781` Fassade). Die Nummern der übrigen Zweige bleiben; ihre Konfliktfreiheit ist gegen den neuen Stand nicht erneut simuliert.
 
+**Zweite Übernahme auf `wt/integ` (2026-12-29):** Rest von `wt/scheintests` (`B-749c`, `B-737i`, `B-749e`, `erase_faults`) und `wt/e2e-abnahme`. `erase_faults` fand einen P0, der auch auf `main` liegt und hier behoben ist: Das Löschjournal las keinen Plan für `TenantId::SYSTEM`; ein Absturz während `drop_collection`/`erase_tenant` ließ den Store fail-closed öffnen. **Offen vor oder nach der Integration:** Rot-Proben zu `B-749c`, `B-737i`, `B-749e` (Engine, Fassade, `t08_purge_…` am Binary), übrige `loom`/`proc`-Ziele des Stores, `gate.sh arch`; alles auf Anweisung des Besitzers nicht gelaufen.
+
 Simuliert mit `git merge-tree` am 2026-12-28: in dieser Reihenfolge kein Textkonflikt. Ob der gemeinsame Stand übersetzt, ist offen.
 
 | Nr. | Zweig | Inhalt | Zuerst prüfen |
@@ -59,6 +61,8 @@ Simuliert mit `git merge-tree` am 2026-12-28: in dieser Reihenfolge kein Textkon
 - Hilfsdateien (Patches, Baseline, Größenliste, Differenztest ohne den alten Stand) liegen in `../contextra-prompts/uebergabe-2026-12-28/`, die fünf Refaktorisierungspläne in `docs/refactor/` (seit `2f094a2b7` im Repository, vom Besitzer). Sie sind in Teilen überholt und falsch, Hinweis steht jeweils oben; maßgeblich sind die Zweige und Backlogs. Nach der Integration der Zweige kann der Ordner entfallen.
 
 ## Löschkette (oberste Priorität, `D-224`)
+
+**Sichtbar aus dem Store-Backlog:** `B-589` (P3): Ein gekipptes Byte in der WAL-Füllung vor der letzten bestätigten Gruppe verwirft unter `Quarantine` die ganze Gruppe; damit kann auch eine bestätigte Löschung nach dem letzten Flush verloren gehen (gemeldet in `wal_tail_loss`; Folgerung für die Löschung nur statisch). Außerdem dort: fail-closed geöffneter Store sieht leer aus (P1).
 
 Release-Gate ist `SPEC §10` A-9 mit den Kriterien `L-1` bis `L-9` aus `SPEC §9.2.1`: keine Reste, verschlüsselt und unverschlüsselt, auch nach Absturz, und nie Erfolg ohne Nachweis. Reihenfolge nach dem Audit am Stand `a183a5d01`; die Arbeit selbst steht im Backlog des Crates.
 
