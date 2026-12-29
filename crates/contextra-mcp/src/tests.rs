@@ -2651,3 +2651,63 @@ async fn eof_waehrend_erase_fuehrt_den_auftrag_zu_ende_und_schliesst() {
     );
     db.close().await.expect("close"); // expect
 }
+
+/// `D-232`: Der Client wählt nur Labels, die der Server führt; Unsichtbares wird weder
+/// geliefert noch überschrieben.
+#[tokio::test]
+async fn acl_labels_beim_einfuegen_und_lesen() {
+    let dir = TempDir::new().expect("temp dir"); // expect
+    let (base, _tmp) = create_mock_server().await;
+    let serve = |labels: &'static [&'static str]| {
+        let base = base.clone();
+        let path = dir.path().to_path_buf();
+        async move {
+            let db = contextra::builder(path)
+                .with_acl_labels(labels.iter().copied())
+                .build()
+                .await
+                .expect("open db"); // expect
+            McpServer::with_sandbox(Arc::new(db), base.embedder.clone(), base.sandbox.clone())
+        }
+    };
+    let insert = |labels: Value| {
+        make_request(
+            "contextra_insert",
+            json!({"id": "akte", "text": "Gehaltsliste Quartal", "acl_labels": labels}),
+        )
+    };
+    let get = || make_request("contextra_get", json!({"id": "akte"}));
+    let search = || make_request("contextra_search", json!({"query": "Gehaltsliste"}));
+
+    let server = serve(&["hr"]).await;
+    let refused = server.handle(insert(json!(["fremd"]))).await;
+    assert!(refused.error.is_some(), "{refused:?}");
+    tool_json(server.handle(insert(json!(["hr"]))).await);
+    // Ohne Angabe bleibt die Beschränkung.
+    tool_json(
+        server
+            .handle(make_request(
+                "contextra_upsert",
+                json!({"id": "akte", "text": "Gehaltsliste Quartal neu"}),
+            ))
+            .await,
+    );
+    assert!(!tool_json(server.handle(get()).await).is_null());
+    drop(server);
+
+    let server = serve(&[]).await;
+    assert!(tool_json(server.handle(get()).await).is_null());
+    let found = tool_json(server.handle(search()).await);
+    assert!(!found.to_string().contains("Gehaltsliste"), "{found}");
+    let recalled = tool_json(
+        server
+            .handle(make_request(
+                "contextra_recall",
+                json!({"query": "Gehaltsliste"}),
+            ))
+            .await,
+    );
+    assert!(!recalled.to_string().contains("Gehaltsliste"), "{recalled}");
+    let overwrite = server.handle(insert(Value::Null)).await;
+    assert!(overwrite.error.is_some(), "{overwrite:?}");
+}

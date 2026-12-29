@@ -42,6 +42,7 @@ Model Context Protocol (MCP) Server über stdio/JSON-RPC 2.0 für Contextra.
 - `CONTEXTRA_MCP_ALLOW_WRITE`: Steuert Schreibberechtigungen (`1`, `true`, `yes`). Standardmäßig `false` (Nur-Lese-Modus).
 - `CONTEXTRA_MCP_QUARANTINE_POLICY`: `strict` (Standard), `flag_only`, `escalate`; unbekannte Werte gelten als `strict`.
 - Audit-Protokoll (`escalate`): Dokument-IDs stehen weder in der Datei noch auf stderr im Klartext, sondern als schlüsselbasierter MAC (`kb3:…`, BLAKE3 keyed). Der Schlüssel (32 Byte, 0600) entsteht neben dem Log als `<log>.key` oder an `CONTEXTRA_MCP_AUDIT_KEY_FILE`; ist er beschädigt, zu offen oder nicht anlegbar, startet der Server nicht. Ohne Log und Schlüsselpfad steht `withheld` statt der ID. Wer Schlüssel und Log liest, kann vermutete IDs nachrechnen (Pseudonymisierung). Erzeugen lässt sich der Schlüssel nur unter Unix. Einträge früherer Versionen bleiben im Klartext; der Start warnt davor.
+- `CONTEXTRA_MCP_ACL_LABELS` (kommagetrennt, `D-232`): Leserechte des Servers. Ohne sie sind Dokumente mit ACL-Label unsichtbar; `contextra_insert` vergibt mit `acl_labels` nur diese. Lesefilterung, keine Authentifizierung.
 - `CONTEXTRA_MCP_INJECTION_CONFIG` (JSON), `CONTEXTRA_MCP_PATTERNS_FILE` (JSON-Liste), `CONTEXTRA_MCP_SECURITY_LOG`: Ist eine benannte Datei nicht lesbar oder ungültig, startet der Server nicht.
 
 ## Grenzen je Aufruf

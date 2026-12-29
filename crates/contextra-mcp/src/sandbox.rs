@@ -70,7 +70,8 @@ pub const TOOL_REGISTRY: &[ToolDefinition] = &[
                 "id":         { "type": "string" },
                 "text":       { "type": "string" },
                 "collection": { "type": "string", "default": "default" },
-                "metadata":   { "type": "object" }
+                "metadata":   { "type": "object" },
+                "acl_labels": { "type": "array", "items": { "type": "string" } }
             },
             "required": ["id", "text"]
         }),
@@ -121,7 +122,8 @@ pub const TOOL_REGISTRY: &[ToolDefinition] = &[
                 "text":       { "type": "string" },
                 "vector":     { "type": "array", "items": { "type": "number" } },
                 "collection": { "type": "string", "default": "default" },
-                "metadata":   { "type": "object" }
+                "metadata":   { "type": "object" },
+                "acl_labels": { "type": "array", "items": { "type": "string" } }
             },
             "required": ["id"]
         }),

@@ -137,6 +137,16 @@ fn path_env_from(
             found.insert(DATA_DIR_VAR.to_string(), text);
             continue;
         }
+        if name.as_os_str() == runtime_helpers::ACL_LABELS_VAR {
+            let text = value.into_string().map_err(|_| {
+                ServerExit::failure(format!(
+                    "{} ist kein gültiges UTF-8",
+                    runtime_helpers::ACL_LABELS_VAR
+                ))
+            })?;
+            found.insert(runtime_helpers::ACL_LABELS_VAR.to_string(), text);
+            continue;
+        }
         if name.as_os_str() == PROFILE_VAR {
             // Verlustbehaftet statt verworfen: Nicht-UTF-8 ist so ein unbekanntes Profil.
             found.insert(
@@ -279,9 +289,12 @@ async fn run() -> Result<(), ServerExit> {
             .map_err(ServerExit::from_display)?;
     }
     key_source::create_data_dir(&data_dir).map_err(ServerExit::from_display)?;
-    let db = runtime_helpers::open_store(&data_dir, &key_env, profile, |builder| builder)
-        .await
-        .map_err(ServerExit::from_display)?;
+    let labels = runtime_helpers::acl_labels(&path_env);
+    let db = runtime_helpers::open_store(&data_dir, &key_env, profile, |builder| {
+        builder.with_acl_labels(labels)
+    })
+    .await
+    .map_err(ServerExit::from_display)?;
 
     // D-48: ohne Provider degradiert starten; ein unbekannter Name bleibt ein Fehler.
     let embedder = if config.provider_opt().is_some() {

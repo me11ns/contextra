@@ -507,10 +507,8 @@ impl McpServer {
             }
             EraseScopeTarget::Collection(col_name) => match self.find_collection(col_name).await? {
                 Some(col) => {
-                    let docs = col
-                        .sources(&self.principal())
-                        .map_err(McpError::from)?
-                        .len();
+                    // Gezählt wird, was gelöscht würde, auch Beschränktes (`D-232`).
+                    let docs = col.source_keys().map_err(McpError::from)?.len();
                     Ok(json!({
                         "dry_run": true,
                         "scope": "collection",
@@ -529,12 +527,11 @@ impl McpServer {
             },
             EraseScopeTarget::Tenant => {
                 let names = self.db.collections().await.map_err(McpError::from)?;
-                let principal = self.principal();
                 let mut total_docs = 0usize;
                 let mut col_names = Vec::with_capacity(names.len());
                 for name in names {
                     let col = self.db.collection(&name).await.map_err(McpError::from)?;
-                    let count = col.sources(&principal).map_err(McpError::from)?.len();
+                    let count = col.source_keys().map_err(McpError::from)?.len();
                     total_docs = total_docs.saturating_add(count);
                     col_names.push(name.as_str().to_string());
                 }

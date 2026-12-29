@@ -959,18 +959,46 @@ impl CollectionHandle {
     /// Alle für `principal` sichtbaren Dokumente mit ihrer Herkunft, nach Schlüssel sortiert.
     pub fn sources(&self, principal: &Principal) -> Result<Vec<(DocKey, ManifestSource)>> {
         self.ensure_open()?;
+        self.check_tenant(principal)?;
+        Ok(self
+            .source_keys()?
+            .into_iter()
+            .filter(|(_, _, labels)| principal.allows(labels))
+            .map(|(key, source, _)| (key, source))
+            .collect())
+    }
+
+    /// Alle lebenden Dokumente mit Herkunft und ACL-Labels, **ohne** ACL-Filter (`D-232`).
+    ///
+    /// Nur für Verwaltung (Löschen, Nachweis, Neueinlesen, Nachholen): Sie muss auch
+    /// beschränkte Dokumente vollständig erfassen (`B-773`). Kein Leseweg für Aufrufer.
+    pub fn source_keys(&self) -> Result<Vec<(DocKey, ManifestSource, BTreeSet<String>)>> {
+        self.ensure_open()?;
         // Nur für die Zulassung: Gefiltert wird gegen den neuesten Stand, denn die Manifeste
         // der Sicht können dem Pin voraus sein.
-        let scope = self.build_scope(principal, ScopeOpts::default())?;
+        let own = Principal::for_tenant(self.tenant);
+        let scope = self.build_scope(&own, ScopeOpts::default())?;
         let view = &scope.view;
         let state = view.state.read();
         Ok(state
             .manifests
             .iter()
-            .filter(|(_, m)| principal.allows(&m.acl_labels))
             .filter(|(_, m)| m.chunk_slots.iter().any(|&s| !view.vis.is_retired(s)))
-            .map(|(key, m)| (key.clone(), m.source.clone()))
+            .map(|(key, m)| (key.clone(), m.source.clone(), m.acl_labels.clone()))
             .collect())
+    }
+
+    /// ACL-Labels des gespeicherten Dokuments, **ohne** ACL-Filter (`D-232`); `None`, wenn es
+    /// keines gibt. Damit ein Schreiber ein beschränktes Dokument nicht unbemerkt freigibt.
+    ///
+    /// # Fehler
+    /// Store-Fehler beim Lesen; `Closed` nach dem Schließen.
+    pub async fn stored_acl_labels(&self, doc_key: &DocKey) -> Result<Option<BTreeSet<String>>> {
+        self.ensure_open()?;
+        Ok(self
+            .read_existing_manifest_under_pin(doc_key)
+            .await?
+            .map(|m| m.acl_labels))
     }
 
     /// Für `principal` sichtbare Dokumente mit mindestens einem lebenden Chunk ohne Vektor

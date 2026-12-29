@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::protocol::McpError;
 use crate::server::McpServer;
 use crate::store_access::{
@@ -121,6 +123,7 @@ impl McpServer {
             return Ok(json!({ "results": [] }));
         };
         let mut search = SearchQuery::new(self.db.tenant(), k);
+        search.principal = self.principal();
         search.text = Some(query.to_string());
         search.vector.clone_from(&vector);
         let response = col.search(search).await.map_err(McpError::from)?;
@@ -224,6 +227,8 @@ impl McpServer {
             }
         };
 
+        let requested_labels = self.labels_arg(args)?;
+
         if vector_opt.is_some() && !self.has_embedder() {
             return Err(McpError::invalid_params(
                 "'vector' ist ohne konfigurierten Embedder nicht zulässig",
@@ -243,7 +248,20 @@ impl McpServer {
         let mut meta = base_metadata;
         meta.insert("source_id".to_string(), json!(id));
         let col = self.open_or_create_collection(col_name).await?;
-        let write = chunked_write(
+        // `D-232`: Ein unsichtbares Dokument wird nicht überschrieben, und ohne Angabe
+        // behält die neue Fassung die Labels der alten.
+        let existing = col
+            .stored_acl_labels(&doc_key(id)?)
+            .await
+            .map_err(McpError::from)?;
+        if let Some(labels) = &existing {
+            if !self.principal().allows(labels) {
+                return Err(McpError::invalid_params(
+                    "Dokument ist für diesen Server nicht zugänglich; nicht überschrieben",
+                ));
+            }
+        }
+        let mut write = chunked_write(
             collection_name(col_name)?,
             doc_key(id)?,
             id,
@@ -254,6 +272,13 @@ impl McpServer {
             metadata_from_json(&meta),
             self.fingerprint_bytes(),
         );
+        write.acl_labels = requested_labels.unwrap_or_else(|| {
+            existing
+                .into_iter()
+                .flatten()
+                .map(String::into_boxed_str)
+                .collect()
+        });
         let chunks_inserted = write.chunks.len();
         let chunk_ids: Vec<String> = if chunks_inserted <= 1 {
             vec![id.to_string()]
@@ -275,6 +300,29 @@ impl McpServer {
             }
         }
         Ok(reply)
+    }
+
+    /// Argument `acl_labels` (`D-232`): nur Labels, die der Server selbst führt.
+    fn labels_arg(&self, args: &Value) -> Result<Option<BTreeSet<Box<str>>>, McpError> {
+        let list = match args.get("acl_labels") {
+            None | Some(Value::Null) => return Ok(None),
+            Some(Value::Array(list)) => list,
+            Some(_) => {
+                return Err(McpError::invalid_params(
+                    "Invalid params: 'acl_labels' must be an array of strings",
+                ))
+            }
+        };
+        let held = self.principal().labels;
+        list.iter()
+            .map(|v| match v.as_str().and_then(|label| held.get(label)) {
+                Some(label) => Ok(label.clone()),
+                None => Err(McpError::invalid_params(
+                    "'acl_labels': nur Labels des Servers (CONTEXTRA_MCP_ACL_LABELS)",
+                )),
+            })
+            .collect::<Result<_, _>>()
+            .map(Some)
     }
 
     async fn handle_get(&self, args: &Value) -> Result<Value, McpError> {

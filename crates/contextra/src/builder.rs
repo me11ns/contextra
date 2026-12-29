@@ -7,6 +7,7 @@
 //! `http-embeddings`) die Provider-Konfiguration. Alles Weitere liegt in der Engine
 //! bzw. in der Provider-Fabrik von `contextra-infer-http`.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -36,6 +37,7 @@ pub struct ContextraBuilder {
     erasure: ErasureConfig,
     erase_reserve: bool,
     tenant: TenantId,
+    acl_labels: BTreeSet<Box<str>>,
     clock: Option<Arc<dyn Clock>>,
     #[cfg(feature = "http-embeddings")]
     provider: Option<ProviderConfig>,
@@ -69,6 +71,7 @@ impl ContextraBuilder {
             erasure: ErasureConfig::default(),
             erase_reserve: false,
             tenant: TenantId::SYSTEM,
+            acl_labels: BTreeSet::new(),
             clock: None,
             #[cfg(feature = "http-embeddings")]
             provider: None,
@@ -138,6 +141,16 @@ impl ContextraBuilder {
         self
     }
 
+    /// ACL-Labels, die der Aufrufer dieser Instanz führt (`D-54`, `D-232`). Ohne Aufruf sieht
+    /// sie nur Dokumente ohne Label. Die Labels vergibt der Host; geprüft wird nichts.
+    pub fn with_acl_labels(
+        mut self,
+        labels: impl IntoIterator<Item = impl Into<Box<str>>>,
+    ) -> Self {
+        self.acl_labels = labels.into_iter().map(Into::into).collect();
+        self
+    }
+
     /// Embedding-Provider über die Fabrik (`D-138`); ohne Aufruf nur Volltextsuche.
     #[cfg(feature = "http-embeddings")]
     pub fn with_provider(mut self, config: ProviderConfig) -> Self {
@@ -201,6 +214,7 @@ impl ContextraBuilder {
         Ok(Contextra {
             engine,
             tenant: self.tenant,
+            acl_labels: self.acl_labels,
             provider,
             data_dir,
             encrypted,

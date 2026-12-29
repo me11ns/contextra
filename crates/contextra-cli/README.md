@@ -68,6 +68,7 @@ Argumente gehen der Umgebung vor.
 | `CONTEXTRA_EMBEDDING_BASE_URL`, `CONTEXTRA_EMBEDDING_MODEL` | Endpunkt und Modell |
 | `CONTEXTRA_ALLOW_REMOTE_ENDPOINT` | `1`, `true` oder `yes` erlaubt einen entfernten Endpunkt |
 | `CONTEXTRA_MCP_QUARANTINE_POLICY` | Nur `mcp`: `flag_only`, `escalate`, sonst streng |
+| `CONTEXTRA_MCP_ACL_LABELS` | Nur `mcp`: ACL-Labels des Servers, kommagetrennt (`D-232`) |
 | `CONTEXTRA_MCP_SECURITY_LOG` | Nur `mcp`: Datei für das Sicherheitsprotokoll |
 | `CONTEXTRA_MCP_AUDIT_KEY_FILE` | Nur `mcp`: Schlüsseldatei für den MAC der Dokument-IDs im Audit-Log (Standard `<log>.key`, Rechte `0600`) |
 | `CONTEXTRA_MCP_INJECTION_CONFIG`, `CONTEXTRA_MCP_PATTERNS_FILE` | Nur `mcp`: Konfiguration und zusätzliche Muster gegen Prompt-Injection |

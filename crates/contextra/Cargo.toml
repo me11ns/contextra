@@ -82,3 +82,7 @@ path = "tests/reingest_nach_loeschung.rs"
 [[test]]
 name = "legal_hold"
 path = "tests/legal_hold.rs"
+
+[[test]]
+name = "ps_acl"
+path = "tests/ps_acl.rs"

@@ -29,6 +29,7 @@
 
 #![forbid(unsafe_code)]
 
+mod acl;
 pub mod builder;
 mod compliance;
 mod erase;
@@ -43,6 +44,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub use acl::{ingest_path_with_labels, maintenance_principal, principal};
 pub use builder::ContextraBuilder;
 pub use compliance::{compliance, ComplianceHandle};
 use contextra_engine::Engine;
@@ -145,6 +147,8 @@ pub struct Contextra {
     data_dir: PathBuf,
     encrypted: bool,
     same_device: SameDevicePolicy,
+    /// Leserechte dieser Instanz (`D-232`).
+    acl_labels: BTreeSet<Box<str>>,
 }
 
 impl Contextra {
@@ -211,36 +215,7 @@ impl Contextra {
         collection: &CollectionName,
         root: impl AsRef<Path>,
     ) -> Result<IngestReport, ContextraError> {
-        let handle = match self.collection(collection).await {
-            Err(ContextraError::NotFound(_)) => {
-                let (dim, fingerprint) = match &self.provider {
-                    ProviderStatus::Ready {
-                        dim, fingerprint, ..
-                    } => (*dim, fingerprint.as_slice()),
-                    ProviderStatus::Disabled => (0, &[][..]),
-                    ProviderStatus::Unreachable(_) => {
-                        return Err(ContextraError::Overloaded {
-                            retry_after_ms: 1000,
-                        });
-                    }
-                };
-                let dim = u32::try_from(dim).map_err(|_| {
-                    ContextraError::InvalidInput("embedding dimension too large".into())
-                })?;
-                match self
-                    .create_collection(collection.clone(), dim, fingerprint)
-                    .await
-                {
-                    Ok(handle) => handle,
-                    Err(ContextraError::Conflict(_) | ContextraError::AlreadyLocked { .. }) => {
-                        self.collection(collection).await?
-                    }
-                    Err(err) => return Err(err),
-                }
-            }
-            found => found?,
-        };
-        ingest::run(&handle, &self.provider, &self.data_dir, root.as_ref()).await
+        ingest::into_collection(self, collection, root.as_ref(), None).await
     }
 
     /// Sucht mit reinem Text. Mit Embedding-Provider läuft die Suche hybrid; scheitert die
@@ -278,6 +253,7 @@ impl Contextra {
         k: usize,
     ) -> (SearchQuery, bool) {
         let mut search = SearchQuery::new(self.tenant, k);
+        search.principal = acl::principal(self);
         search.text = Some(query.to_string());
         let mut degraded = false;
         if let Some((embedder, _)) = self.provider.ready().filter(|_| handle.dimension() > 0) {
@@ -465,9 +441,9 @@ impl Contextra {
         let lost_vector_segments = health.lost_vector_segments;
         let mut documents_without_vector = 0usize;
         if lost_vector_segments > 0 {
-            let principal = Principal::for_tenant(self.tenant);
             for name in &names {
                 let handle = self.collection(name).await?;
+                let principal = acl::maintenance_principal(&handle)?;
                 documents_without_vector = documents_without_vector
                     .saturating_add(handle.documents_without_vector(&principal)?.len());
             }

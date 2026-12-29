@@ -52,6 +52,7 @@ Eine Datei je Entscheidung unter `docs/entscheidungen/`. Kennung suchen: `tools/
 | [`D-229`](entscheidungen/D-229-dek-je-dokument.md) | Ein DEK je Dokument; höchstens 519.178 Dokumente je Store | gilt, präzisiert |
 | [`D-230`](entscheidungen/D-230-exit-codes.md) | Exit-Codes folgen der Fehlerklasse; `erase`/`delete` melden Erfolg nur bei erreichter Zielstufe | gilt |
 | [`D-231`](entscheidungen/D-231-legal-hold.md) | Legal Hold je Dokument: gesperrt statt gelöscht, danach nachgeholt | gilt, präzisiert |
+| [`D-232`](entscheidungen/D-232-acl-labels-an-den-oberflaechen.md) | ACL-Labels an Fassade und MCP: Host vergibt die Leserechte, neue Fassungen behalten Labels, Löschen und Nachweis sehen alles; keine Authentifizierung | gilt |
 | [`D-240`](entscheidungen/D-240-produkt-contextra-server.md) | **Produkt: Contextra Server** — Zielkunde, Erlös, Nicht-Ziele, Stufen mit Abbruchregeln | führend |
 | [`D-241`](entscheidungen/D-241-speicherkern-einfrieren.md) | Speicherkern einfrieren, einmal abnehmen, sonst SQLite | gilt |
 | [`D-242`](entscheidungen/D-242-loeschniveau.md) | Löschniveau: Pflicht, hilfreich, Überbau | gilt |

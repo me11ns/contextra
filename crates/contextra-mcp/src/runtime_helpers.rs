@@ -58,6 +58,21 @@ pub fn resolve_profile(
     }
 }
 
+/// Labels, die der Betreiber dem Server gibt (`D-232`), kommagetrennt.
+pub const ACL_LABELS_VAR: &str = "CONTEXTRA_MCP_ACL_LABELS";
+
+/// Labels aus [`ACL_LABELS_VAR`]; leere Einträge zählen nicht.
+#[must_use]
+pub fn acl_labels(env: &BTreeMap<String, String>) -> Vec<Box<str>> {
+    env.get(ACL_LABELS_VAR)
+        .into_iter()
+        .flat_map(|list| list.split(','))
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .map(Box::from)
+        .collect()
+}
+
 /// Öffnet den Store für ein Binary: Platz-Reserve (`B-811`, `INV-ENOSPC-1`), Betriebsprofil
 /// und Schlüsselquelle der Umgebung; `configure` ergänzt, was nur ein Aufrufer setzt.
 ///

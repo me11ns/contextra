@@ -11,7 +11,7 @@ use contextra_types::{CollectionName, CommitSeq, DocKey, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Maximal zulässige Anzahl an ACL-Labels je Dokument (`SPEC §5.1`, `D-54`).
-pub(crate) const MAX_ACL_LABELS: usize = 32;
+pub const MAX_ACL_LABELS: usize = 32;
 
 /// Einzelner vorbereiteter Chunk eines Dokuments (ohne Slot-Vergabe).
 #[derive(Debug, Clone, PartialEq)]

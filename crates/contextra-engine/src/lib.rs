@@ -53,7 +53,7 @@ pub use collection::{
     open_for_scan, BulkOutcome, CollectionHandle, ErasureMarks, ExplainResponse, LoadedDocument,
     RetiredBacklog, SearchQuery, SearchResponse, MAX_BATCH_DOCS, MAX_ERASE_BATCH_DOCS,
 };
-pub use commit::{DocumentWrite, ExpectedVersion, IngestChunk, WriteOutcome};
+pub use commit::{DocumentWrite, ExpectedVersion, IngestChunk, WriteOutcome, MAX_ACL_LABELS};
 pub use contextra_crypto::{
     CallbackKeyProvider, CredentialFileProvider, KeyProvider, KeyResolveContext,
     PassphraseProvider, SameDevicePolicy, SecretString,

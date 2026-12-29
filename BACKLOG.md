@@ -20,7 +20,7 @@ Was jetzt begonnen werden kann: `python3 tools/backlog.py` (ein Crate: `python3 
 
 | Stufe | Aufträge | Fertig, wenn | Abbruch |
 | --- | --- | --- | --- |
-| **0 Fundament** | alle P0, `B-773`, `B-1215`, `B-782`, `B-1213`, `B-1210`, `B-1200` | Rechte wirken an CLI und MCP, kein Store sieht nach einem Fehler leer aus, Löschungen überstehen eine Rücksicherung, CI grün | — |
+| **0 Fundament** | alle P0, `B-876`, `B-1215`, `B-782`, `B-1213`, `B-1210`, `B-1200` | Rechte wirken an CLI und MCP, kein Store sieht nach einem Fehler leer aus, Löschungen überstehen eine Rücksicherung, CI grün | — |
 | **1 Pilotfassung** | `B-1202`, `B-1201`, `B-1203`, `B-1204`, `B-766`, `B-1069`, `B-1205` | Pilot-Gate `SPEC §10.2` grün | kein weiterer Konnektor vor dem ersten Pilotvertrag |
 | **2 Bezahlte Piloten** | `B-1206`, `B-1207`, `B-1208`, `B-1209`, `B-1216`, `B-1217`, `B-1218` | drei Piloten laufen, zwei verlängern | bis 2027-03-31 weniger als 10 Gespräche und 3 schriftliche Zusagen: Funktionsarbeit hält an |
 | **3 Version 1.0** | `B-539`, `B-1003`, `B-1219` | Gate A `SPEC §10.2` grün | Kernabnahme verfehlt oder nach 2027-03-31 offen: `B-1214` |
@@ -33,7 +33,7 @@ Die Kundengespräche (`B-1220`) beginnen **jetzt**, nicht erst nach Stufe 1.
 | --- | --- | --- | --- | --- |
 | Mehrbenutzer-Server | fehlt | bauen auf verbreiteter HTTP-Bibliothek | `B-1202` | 1 |
 | Anmeldung, Gruppen | fehlt | einbinden (OIDC) | `B-1201` | 1 |
-| Rechte je Dokument | Labels im Kern, Oberflächen in Arbeit | bauen | `B-773`, `B-1201` | 0, 1 |
+| Rechte je Dokument | Labels in Kern, Fassade und MCP (`D-232`); CLI offen | bauen | `B-876`, `B-1201` | 0, 1 |
 | REST, MCP über HTTP | nur stdio | bauen, `rmcp` prüfen | `B-1203` | 1 |
 | Dateifreigabe mit Lösch- und Rechteabgleich | nur einmaliges Einlesen | bauen | `B-1204` | 1 |
 | Rücksicherung ohne Wiederkehr gelöschter Daten | fehlt | bauen | `B-782` | 0 |
@@ -60,7 +60,7 @@ Die Kundengespräche (`B-1220`) beginnen **jetzt**, nicht erst nach Stufe 1.
 | `B-1211` | P2 | Profile `Micro` und `Edge` entfernen (types, engine, store, cli). Eine alte Angabe endet mit klarer Meldung, nicht mit stillem Ersatz. | — | `D-192` | Soll |
 | `B-1212` | P1 | Befristete Ausnahme `E29` in `deny.toml` in eine dauerhafte mit Begründung umwandeln, sonst wird die CI am 2027-04-30 rot. | — | `D-241` Nr. 2 | Statisch geprüft |
 | `B-1200` | P1 | **`CSG2` entfernen** (store, engine, text, vector): `B-536`, `B-537`, `B-557`. Fertig, wenn kein Produktionscode es mehr liest oder schreibt und alle Löschtests grün sind. Danach `docs/SPEC-IMPL-8R.md` löschen. | `B-537`, `B-557` | `D-241` Nr. 3 | Soll |
-| `B-1202` | P1 | **Crate `contextra-server`** (Ring 4): ein Prozess als einziger Besitzer der Stores, Konfigurationsdatei, TLS, geordnetes Ende, Zustandsabfrage, eigener Takt für Löschfristen (`B-761`), Grenzen je Anfrage (`B-45f`). Zuerst nur Suche und Zustand, damit der Weg früh steht. Im selben Commit `Cargo.toml`, `capabilities.toml`, Workspace-Karte und eigene Backlogdatei. | `B-773` | `D-243` Nr. 1 | Soll |
+| `B-1202` | P1 | **Crate `contextra-server`** (Ring 4): ein Prozess als einziger Besitzer der Stores, Konfigurationsdatei, TLS, geordnetes Ende, Zustandsabfrage, eigener Takt für Löschfristen (`B-761`), Grenzen je Anfrage (`B-45f`). Zuerst nur Suche und Zustand, damit der Weg früh steht. Im selben Commit `Cargo.toml`, `capabilities.toml`, Workspace-Karte und eigene Backlogdatei. | — | `D-243` Nr. 1 | Soll |
 | `B-1201` | P1 | **Anmeldung und Rechte im Server:** OIDC, Zugriffsschlüssel nur gehasht, Gruppen auf Labels, „ohne Recht unsichtbar“, vier Rollen. Rechtematrix als Test über jede Oberfläche, auch Zähler und Fehlertexte (`INV-ACL-1`); mit Rot-Probe. | `B-1202` | `D-243` Nr. 3 | Soll |
 | `B-1203` | P1 | **REST `/v1` mit OpenAPI 3.1 und MCP über Streamable HTTP**, zuerst nur Lesewerkzeuge. Derselbe Suchfall liefert über beide Wege dieselben Fundstellen. Eigenbau gegen `rmcp` nach geprüftem Aufwand entscheiden. | `B-1202` | `D-243` Nr. 2 | Soll |
 | `B-1204` | P1 | **Abgleich einer Dateifreigabe:** neu, geändert, umbenannt, gelöscht, Rechte geändert; dauerhafter Fortschritt; Ausfall oder leer eingehängtes Verzeichnis löscht nichts (`INV-SYNC-1`), ungewöhnlich viele Löschungen warten auf Bestätigung. Rechte zuerst aus einer Zuordnungsdatei. | `B-1202` | `D-243` Nr. 4, `SPEC §10.2` P-3 | Soll |

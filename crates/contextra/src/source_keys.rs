@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use contextra_engine::{CollectionHandle, ErasureEvidence, Principal};
+use contextra_engine::{CollectionHandle, ErasureEvidence};
 use contextra_types::{ContextraError, DocKey};
 
 /// Schema der Quellen-URI für Dokumente, deren Schlüssel der Aufrufer selbst wählt (MCP).
@@ -65,12 +65,11 @@ pub(crate) async fn candidates(
         .await?
         .into_iter()
         .collect();
-    let principal = Principal::for_tenant(col.tenant());
     keys.extend(
-        col.sources(&principal)?
+        col.source_keys()?
             .into_iter()
-            .filter(|(_, s)| s.uri == source || s.uri == path)
-            .map(|(key, _)| key),
+            .filter(|(_, s, _)| s.uri == source || s.uri == path)
+            .map(|(key, _, _)| key),
     );
     Ok(keys.into_iter().collect())
 }
@@ -89,9 +88,8 @@ async fn absolute_path(source: &str) -> Result<String, ContextraError> {
 pub(crate) fn keys_by_uri(
     col: &CollectionHandle,
 ) -> Result<BTreeMap<String, Vec<DocKey>>, ContextraError> {
-    let principal = Principal::for_tenant(col.tenant());
     let mut by_uri: BTreeMap<String, Vec<DocKey>> = BTreeMap::new();
-    for (key, source) in col.sources(&principal)? {
+    for (key, source, _) in col.source_keys()? {
         by_uri.entry(source.uri).or_default().push(key);
     }
     Ok(by_uri)

@@ -192,7 +192,7 @@ pub(crate) fn chunked_write(
 
 impl McpServer {
     pub(crate) fn principal(&self) -> Principal {
-        Principal::for_tenant(self.db.tenant())
+        contextra::principal(&self.db)
     }
 
     /// Fingerprint der Collection-Bindung: konfiguriert oder aus Provider und Dimension.

@@ -845,17 +845,20 @@ async fn hide_batch(
 
 /// Blendet ein Dokument aus (`Retired`) und liefert die Zahl seiner Abschnitte.
 async fn delete_logically(col: &CollectionHandle, key: &DocKey) -> Result<usize, ContextraError> {
+    // Löschen ist Verwaltung: gezählt wird mit den Labels des Dokuments selbst (`D-232`).
+    let mut principal = Principal::for_tenant(col.tenant());
+    if let Some(labels) = col.stored_acl_labels(key).await? {
+        principal.labels = labels.into_iter().map(String::into_boxed_str).collect();
+    }
     let found = col
         .get(
             key,
-            &Principal::for_tenant(col.tenant()),
+            &principal,
             contextra_engine::ScopeOpts {
                 exclude_tainted: false,
             },
         )
         .await;
-    // `NotFound` trifft auch ein Dokument mit ACL-Label: Ob es eines gibt, entscheidet `delete`.
-    // Seine Abschnitte bleiben ungezählt (`B-773`).
     let chunks = match found {
         Ok(document) => document.chunks.len(),
         Err(ContextraError::NotFound(_)) => 0,

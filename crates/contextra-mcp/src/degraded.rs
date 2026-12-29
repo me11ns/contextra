@@ -156,10 +156,11 @@ impl McpServer {
             }
             state.breaker_open_until_ns = None;
         }
-        let principal = self.principal();
         let mut total = 0;
         for name in self.db.collections().await? {
             let col = self.db.collection(&name).await?;
+            // Nachholen ist Verwaltung: auch beschränkte Dokumente (`D-232`).
+            let principal = contextra::maintenance_principal(&col)?;
             let pending = col.documents_without_vector(&principal)?;
             if pending.is_empty() {
                 continue;

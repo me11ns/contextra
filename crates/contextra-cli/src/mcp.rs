@@ -38,8 +38,9 @@ pub async fn serve(
     // Die Dimension bindet jede Collection beim Anlegen selbst (`D-141`). Ein Abgleich
     // gegen bereits gebundene Fingerprints beim Start fehlt, bis die Engine ihn
     // offenlegt (`FA-02`).
+    let labels = runtime_helpers::acl_labels(&env);
     let db = runtime_helpers::open_store(data_dir, &env, profile, |builder| {
-        builder.with_provider(provider)
+        builder.with_provider(provider).with_acl_labels(labels)
     })
     .await
     .map_err(|e| CliError::from_contextra(&e))?;

@@ -73,6 +73,7 @@ impl McpServer {
             }));
         };
         let mut search = SearchQuery::new(self.db.tenant(), opts.candidate_k);
+        search.principal = self.principal();
         search.text = Some(query.to_string());
         search.vector.clone_from(&vector);
         let recall = col.recall(search, opts).await.map_err(McpError::from)?;

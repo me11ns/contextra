@@ -27,9 +27,9 @@ use contextra_ingest::limits::{ExtractPolicy, IngestLimits, MAX_INGEST_DOC_BYTES
 use contextra_ingest::registry::ExtractorRegistry;
 use contextra_ingest::sections::{sections, Section, MIN_CHARS};
 use contextra_ingest::IngestError;
-use contextra_types::{ContextraError, DocKey, ErrorClass};
+use contextra_types::{CollectionName, ContextraError, DocKey, ErrorClass};
 
-use crate::ProviderStatus;
+use crate::{Contextra, ProviderStatus};
 
 /// Version der Zerlegung; eine Erhöhung liest alle Quellen neu ein.
 pub const CHUNKER_VERSION: u32 = 4;
@@ -119,19 +119,61 @@ struct Extracted {
     warnings: Vec<String>,
 }
 
+/// Legt die Collection bei Bedarf an und liest `root` ein; `labels` siehe [`run`].
+pub(crate) async fn into_collection(
+    db: &Contextra,
+    collection: &CollectionName,
+    root: &Path,
+    labels: Option<&BTreeSet<Box<str>>>,
+) -> Result<IngestReport, ContextraError> {
+    let handle = match db.collection(collection).await {
+        Err(ContextraError::NotFound(_)) => {
+            let (dim, fingerprint) = match &db.provider {
+                ProviderStatus::Ready {
+                    dim, fingerprint, ..
+                } => (*dim, fingerprint.as_slice()),
+                ProviderStatus::Disabled => (0, &[][..]),
+                ProviderStatus::Unreachable(_) => {
+                    return Err(ContextraError::Overloaded {
+                        retry_after_ms: 1000,
+                    });
+                }
+            };
+            let dim = u32::try_from(dim).map_err(|_| {
+                ContextraError::InvalidInput("embedding dimension too large".into())
+            })?;
+            match db
+                .create_collection(collection.clone(), dim, fingerprint)
+                .await
+            {
+                Ok(handle) => handle,
+                Err(ContextraError::Conflict(_) | ContextraError::AlreadyLocked { .. }) => {
+                    db.collection(collection).await?
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        found => found?,
+    };
+    run(&handle, &db.provider, &db.data_dir, root, labels).await
+}
+
 pub(crate) async fn run(
     col: &CollectionHandle,
     provider: &ProviderStatus,
     data_dir: &Path,
     root: &Path,
+    labels: Option<&BTreeSet<Box<str>>>,
 ) -> Result<IngestReport, ContextraError> {
+    // `None`: Vorhandene Labels bleiben, neue Dokumente sind unbeschränkt (`D-232`).
+    let labels: Option<BTreeSet<String>> =
+        labels.map(|set| set.iter().map(ToString::to_string).collect());
     let (root, data_dir) = (root.to_path_buf(), data_dir.to_path_buf());
     let listing = blocking(move || list(&root, &data_dir)).await??;
 
-    let principal = Principal::for_tenant(col.tenant());
     // Mehrere Dokumente können dieselbe URI tragen (`B-778`).
     let mut known: BTreeMap<String, Vec<DocKey>> = BTreeMap::new();
-    for (key, source) in col.sources(&principal)? {
+    for (key, source, _) in col.source_keys()? {
         known.entry(source.uri).or_default().push(key);
     }
 
@@ -161,6 +203,14 @@ pub(crate) async fn run(
             }
             None => None,
         };
+        let key = match &previous {
+            Some(key) => key.clone(),
+            None => doc_key_for(col, &uri)?,
+        };
+        let existing = col.stored_acl_labels(&key).await?;
+        let wanted = labels
+            .clone()
+            .unwrap_or_else(|| existing.clone().unwrap_or_default());
         let read = {
             let path = path.clone();
             blocking(move || read_limited(&path)).await?
@@ -182,11 +232,12 @@ pub(crate) async fn run(
         // Geändert: Der Bestand ist veraltet, gleich warum die Datei abgewiesen wird.
         let mut stale = None;
         if let Some(key) = &previous {
-            let stored = stored_hash(col, key, &principal).await?;
-            if stored.as_deref() == Some(hash.as_str()) {
+            let stored = stored_hash(col, key, existing.as_ref()).await?;
+            if stored.as_deref() == Some(hash.as_str()) && existing.as_ref() == Some(&wanted) {
                 report.unchanged += 1;
                 continue;
             }
+            // Nur Labels geändert: Der Inhalt ist nicht veraltet.
             if stored.as_deref().map(content_hash) != Some(content_hash(&hash)) {
                 stale = Some(key);
             }
@@ -225,12 +276,11 @@ pub(crate) async fn run(
             }
             continue;
         }
-        let key = match &previous {
-            Some(key) => key.clone(),
-            None => doc_key_for(col, &uri)?,
-        };
         let write = match document(col, provider, key, uri, extracted, &hash).await {
-            Ok(write) => write,
+            Ok(mut write) => {
+                write.acl_labels = wanted.into_iter().map(String::into_boxed_str).collect();
+                write
+            }
             Err(mut reason) => {
                 note_kept(&mut reason, previous.as_ref(), stale);
                 report.skipped.push(skipped(&path, &reason));
@@ -460,13 +510,20 @@ pub(crate) fn doc_key(uri: &str) -> Result<DocKey, ContextraError> {
 async fn stored_hash(
     col: &CollectionHandle,
     key: &DocKey,
-    principal: &Principal,
+    labels: Option<&BTreeSet<String>>,
 ) -> Result<Option<String>, ContextraError> {
+    // Wartung: liest mit den Labels des Dokuments selbst (`D-232`).
+    let mut principal = Principal::for_tenant(col.tenant());
+    principal.labels = labels
+        .into_iter()
+        .flatten()
+        .map(|l| l.as_str().into())
+        .collect();
     // Auch als verdächtig markierte Abschnitte zählen zum Dokument.
     let opts = ScopeOpts {
         exclude_tainted: false,
     };
-    let document = col.get(key, principal, opts).await?;
+    let document = col.get(key, &principal, opts).await?;
     Ok(document
         .chunks
         .first()
