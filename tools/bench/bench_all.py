@@ -81,6 +81,7 @@ except ImportError:
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_lib import hygiene, testparse  # noqa: E402
+from bench_lib.testparse import RUNNING, parse_failures, parse_tests  # noqa: E402
 from bench_lib.hardware import FAST_FS_TYPES, FSYNC_MIN_US  # noqa: E402
 from bench_lib.proc import SignalAbort as _SignalAbort, install_signal_handlers  # noqa: E402
 from bench_lib.stats import (FSYNC_TRACE_LINE, NOISY_CV, aggregate_criterion_rows, comparability_conflict,  # noqa: E402,F401
@@ -308,34 +309,6 @@ def parse_kv_lines(text: str) -> dict:
         key = re.sub(r"[^A-Za-z0-9]+", "_", m.group(1).replace("@", " at ")).strip("_").lower()
         out[key + (f"_{m.group(3)}" if m.group(3) else "")] = float(m.group(2))
     return out
-
-
-def parse_tests(text: str):
-    tests, bins, cur, open_ = [], [], "?", None
-    for line in text.splitlines():
-        m = RUNNING.match(line)
-        if m:
-            cur, open_ = m.group(1), None
-            continue
-        m = TEST_LINE.match(line)
-        if m:
-            tests.append((cur, m.group(1), "ignored" if m.group(2).startswith("ignored") else m.group(2)))
-            open_ = None
-            continue
-        m = TEST_OPEN.match(line)
-        if m:
-            open_ = (cur, m.group(1))
-            continue
-        m = TEST_TAIL.match(line) if open_ else None
-        if m:
-            tests.append(open_ + ("ignored" if m.group(1).startswith("ignored") else m.group(1),))
-            open_ = None
-            continue
-        m = RESULT.match(line)
-        if m:
-            bins.append((cur, int(m.group(1)), int(m.group(2)), int(m.group(3)), float(m.group(4))))
-            open_ = None
-    return tests, bins, open_
 
 
 def privileged(cmd: list) -> Optional[list]:
@@ -839,40 +812,6 @@ class Step:
         self.t0 = 0.0
         self.medium: Optional[Path] = None   # Verzeichnis, auf das der Schritt schreibt (None = ctx.data_dir)
         self.retrying = False                # Wiederholung nach Thermik-Abbruch: Teilfortschritt uebernehmen
-
-
-# ---------------------------------------------------------------------------------------------
-# Parser
-# ---------------------------------------------------------------------------------------------
-
-TEST_LINE = re.compile(r"^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED|ignored(?:, .*)?)\s*$")
-# Testausgabe (oder Miri-"error: …") kann zwischen Name und Ergebnis stehen; dann folgt das Ergebnis allein
-TEST_OPEN = re.compile(r"^test (\S+)(?: - should panic)? \.\.\. ")
-TEST_TAIL = re.compile(r"^(ok|FAILED|ignored(?:, .*)?)\s*$")
-RUNNING = re.compile(r"^\s+Running (?:unittests )?(.+?) \(([^)]+)\)\s*$")
-RESULT = re.compile(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored;.*?finished in ([\d.]+)s")
-FAIL_HDR = re.compile(r"^---- (\S+) stdout ----$")
-
-
-def parse_failures(text: str) -> dict:
-    """Test -> erste Zeilen der Panikmeldung ('---- name stdout ----'-Bloecke)."""
-    out: dict = {}
-    cur, buf = None, []
-    for line in text.splitlines():
-        m = FAIL_HDR.match(line)
-        if m:
-            if cur:
-                out[cur] = " / ".join(buf[:3])
-            cur, buf = m.group(1), []
-        elif cur is not None:
-            if line.startswith("failures:") or line.startswith("test result:"):
-                out[cur] = " / ".join(buf[:3])
-                cur = None
-            elif line.strip():
-                buf.append(line.strip()[:200])
-    if cur:
-        out[cur] = " / ".join(buf[:3])
-    return out
 
 
 # ---------------------------------------------------------------------------------------------
@@ -2715,11 +2654,8 @@ def make_loom(crate: str) -> Callable:
 # ---------------------------------------------------------------------------------------------
 
 # Miri-Partition aus P3: Tests mit diesem Namenspraefix. Hook vorbereitet, Verdrahtung erst nach P3-Bericht.
-MIRI_PARTITION_PREFIX = "miri_"
-
-
 def make_miri(crate: str, mode: str, test: Optional[str] = None, name_filter: Optional[str] = None) -> Callable:
-    """name_filter (z. B. MIRI_PARTITION_PREFIX) beschraenkt Miri auf passende Testnamen; None = alle."""
+    """name_filter beschraenkt Miri auf passende Testnamen; None = alle."""
     def fn(ctx: Ctx, step: Step):
         pkg = ctx.pkgs[crate]
         env = dynamic_cargo_env(ctx)
@@ -4355,48 +4291,6 @@ def write_final_marker(outdir: Path, *, stop_reason: str, exit_code: int) -> Non
         "exit_code": int(exit_code),
     }
     write_atomic(outdir / "final.json", json.dumps(payload, indent=2, ensure_ascii=False))
-
-
-def _pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-
-def classify_run_state(
-    outdir: Path,
-    *,
-    max_age_sec: float = 120.0,
-    now_epoch: Optional[float] = None,
-) -> str:
-    """Unterscheidet 'finished', 'running' und 'dead' anhand final.json und heartbeat.json."""
-    if (outdir / "final.json").is_file():
-        return "finished"
-    hb_path = outdir / "heartbeat.json"
-    if not hb_path.is_file():
-        return "dead"
-    try:
-        hb = json.loads(hb_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return "dead"
-    if hb.get("final"):
-        return "finished"
-    now_ts = time.time() if now_epoch is None else float(now_epoch)
-    updated_epoch = hb.get("epoch")
-    if updated_epoch is None:
-        return "dead"
-    age = now_ts - float(updated_epoch)
-    if age > max_age_sec:
-        return "dead"
-    pid = int(hb.get("pid") or 0)
-    return "running" if _pid_alive(pid) else "dead"
 
 
 def build_memory_scope_cmd(argv: list[str], memory_max: str, swap_max: str = "0") -> list[str]:

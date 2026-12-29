@@ -25,30 +25,16 @@ from bench_lib import hardware, proc, testparse  # noqa: E402
 
 
 class HeartbeatAndFinalMarkerTest(unittest.TestCase):
-    def test_classify_run_state_distinguishes_running_dead_and_finished(self):
+    def test_heartbeat_und_final_marker_halten_den_laufzustand_fest(self):
         with tempfile.TemporaryDirectory() as td:
             outdir = Path(td)
-            self.assertEqual(runner.classify_run_state(outdir), "dead")
-
             runner.write_heartbeat(outdir, step_idx=2, step_name="stress__store", status="RUNNING", final=False)
-            self.assertEqual(runner.classify_run_state(outdir, max_age_sec=60.0), "running")
+            hb = json.loads((outdir / "heartbeat.json").read_text(encoding="utf-8"))
+            self.assertEqual((hb["step_idx"], hb["step_name"], hb["status"], hb["final"], hb["pid"]),
+                             (2, "stress__store", "RUNNING", False, os.getpid()))
 
-            # Stale heartbeat -> dead
-            hb_path = outdir / "heartbeat.json"
-            hb = json.loads(hb_path.read_text())
-            hb["epoch"] = time.time() - 300.0
-            hb_path.write_text(json.dumps(hb))
-            self.assertEqual(runner.classify_run_state(outdir, max_age_sec=60.0), "dead")
-
-            # Fresh heartbeat with dead PID -> dead
-            hb["epoch"] = time.time()
-            hb["pid"] = 999_999_999
-            hb_path.write_text(json.dumps(hb))
-            self.assertEqual(runner.classify_run_state(outdir, max_age_sec=60.0), "dead")
-
-            # final.json -> finished
             runner.write_final_marker(outdir, stop_reason="", exit_code=0)
-            self.assertEqual(runner.classify_run_state(outdir), "finished")
+            self.assertEqual(json.loads((outdir / "final.json").read_text(encoding="utf-8"))["exit_code"], 0)
 
 
 class MemoryAndPsiTelemetryTest(unittest.TestCase):

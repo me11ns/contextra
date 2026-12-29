@@ -259,3 +259,62 @@ def parse_recall_lines(text: str) -> list:
             rows.append(dict(label=label.group(1) if label else line.strip()[:80],
                              k=int(m.group(1)), recall=float(m.group(2))))
     return rows
+
+
+# Ausgabe von libtest (cargo test)
+TEST_LINE = re.compile(r"^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED|ignored(?:, .*)?)\s*$")
+# Testausgabe (oder Miri-"error: …") kann zwischen Name und Ergebnis stehen; dann folgt das Ergebnis allein
+TEST_OPEN = re.compile(r"^test (\S+)(?: - should panic)? \.\.\. ")
+TEST_TAIL = re.compile(r"^(ok|FAILED|ignored(?:, .*)?)\s*$")
+RUNNING = re.compile(r"^\s+Running (?:unittests )?(.+?) \(([^)]+)\)\s*$")
+RESULT = re.compile(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored;.*?finished in ([\d.]+)s")
+FAIL_HDR = re.compile(r"^---- (\S+) stdout ----$")
+
+
+def parse_tests(text: str):
+    tests, bins, cur, open_ = [], [], "?", None
+    for line in text.splitlines():
+        m = RUNNING.match(line)
+        if m:
+            cur, open_ = m.group(1), None
+            continue
+        m = TEST_LINE.match(line)
+        if m:
+            tests.append((cur, m.group(1), "ignored" if m.group(2).startswith("ignored") else m.group(2)))
+            open_ = None
+            continue
+        m = TEST_OPEN.match(line)
+        if m:
+            open_ = (cur, m.group(1))
+            continue
+        m = TEST_TAIL.match(line) if open_ else None
+        if m:
+            tests.append(open_ + ("ignored" if m.group(1).startswith("ignored") else m.group(1),))
+            open_ = None
+            continue
+        m = RESULT.match(line)
+        if m:
+            bins.append((cur, int(m.group(1)), int(m.group(2)), int(m.group(3)), float(m.group(4))))
+            open_ = None
+    return tests, bins, open_
+
+
+def parse_failures(text: str) -> dict:
+    """Test -> erste Zeilen der Panikmeldung ('---- name stdout ----'-Bloecke)."""
+    out: dict = {}
+    cur, buf = None, []
+    for line in text.splitlines():
+        m = FAIL_HDR.match(line)
+        if m:
+            if cur:
+                out[cur] = " / ".join(buf[:3])
+            cur, buf = m.group(1), []
+        elif cur is not None:
+            if line.startswith("failures:") or line.startswith("test result:"):
+                out[cur] = " / ".join(buf[:3])
+                cur = None
+            elif line.strip():
+                buf.append(line.strip()[:200])
+    if cur:
+        out[cur] = " / ".join(buf[:3])
+    return out
