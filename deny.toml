@@ -50,6 +50,9 @@ confidence-threshold = 0.8
 multiple-versions = "warn"
 wildcards = "allow"
 highlight = "all"
+# Dauerhaft (D-241 Nr. 2, früher befristet als E29): Der Umbau ohne tokio ist gestrichen.
+# contextra-store braucht tokio im Produktionscode; contextra-crypto, -ports und -vector führen
+# es nur als Dev-Dependency für async-Tests.
 deny = [
     { crate = "tokio", wrappers = [
         "criterion",
@@ -60,14 +63,14 @@ deny = [
         "contextra-bench",
         "contextra-cli",
         "contextra-infer-http",
-        "contextra-crypto", # TRANSITION E29, bis 2027-04-30, REQ-ASYNC-1
+        "contextra-crypto",
         "contextra-engine",
         "contextra-mcp",
-        "contextra-ports", # TRANSITION E29, bis 2027-04-30, REQ-ASYNC-1
-        "contextra-store", # TRANSITION E29, bis 2027-04-30, REQ-ASYNC-1
+        "contextra-ports",
+        "contextra-store",
         "contextra-testkit",
         "storebench",
-        "contextra-vector", # TRANSITION E29, bis 2027-04-30, REQ-ASYNC-1
+        "contextra-vector",
         "reqwest",
         "tokio-rustls",
         "tokio-util",
