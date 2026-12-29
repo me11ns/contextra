@@ -65,6 +65,9 @@ PROFILES = {
 STRESS_FEATURES = ("fault-injection", "test-hooks", "inspect")  # zusaetzlich zu required-features der Test-Ziele
 MIN_FREE_GB = 8.0
 TEST_TIMEOUT = 3600
+# Testbuild eines Crates, keine Testgrenze: Thin-LTO mit codegen-units=1 linkt jedes Testziel einzeln
+# (engine: 28 Ziele, auf 8 CPUs ueber 3600 s; ingest mit 17 Zielen 29 min).
+BUILD_TIMEOUT = 4 * TEST_TIMEOUT
 # Zeitbudgets je Bench-Ziel (Plan C3). timeout_min gilt je Lauf; args ersetzen Criterion-Flags (nicht im Profil smoke).
 BUDGET_DEFAULT_MIN = 20
 BUDGETS = {

@@ -25,7 +25,7 @@ from bench_lib.lauf.basis import (
     test_features,
     test_targets,
 )
-from bench_lib.lauf.konstanten import CORE_STRESS, TEST_TIMEOUT
+from bench_lib.lauf.konstanten import BUILD_TIMEOUT, CORE_STRESS, TEST_TIMEOUT
 from bench_lib.testparse import RUNNING, parse_failures, parse_tests
 
 
@@ -78,6 +78,7 @@ def make_stress(crate: str) -> Callable:
                     return ("TIMEOUT" if rb.timeout else "FAIL"), f"Build des Binaries contextra fehlgeschlagen (rc={rb.rc}); e2e nicht ausgefuehrt"
                 s_env["CONTEXTRA_BIN"] = str(e2e_bin_path(Path(s_env.get("CARGO_TARGET_DIR", ctx.target_dir))))
             # 1) Kompilierung mit Isolierung kaputter Test-Ziele und Feature-Fallback
+            build_timeout = int(BUILD_TIMEOUT * ctx.args.timeout_faktor)
             for _ in range(8):
                 sel = test_targets(pkg, excluded)
                 if not sel:
@@ -86,7 +87,7 @@ def make_stress(crate: str) -> Callable:
                 fh.write(f"\n$ {' '.join(cmd_build)}\n")
                 fh.flush()
                 pos = fh.tell()
-                r = run_proc(cmd_build, ctx.root, s_env, fh, int(TEST_TIMEOUT * ctx.args.timeout_faktor))
+                r = run_proc(cmd_build, ctx.root, s_env, fh, build_timeout)
                 step.cpu_user += r.user
                 step.cpu_sys += r.sys
                 step.rss_mb = max(step.rss_mb, r.rss_mb)
@@ -109,7 +110,8 @@ def make_stress(crate: str) -> Callable:
                     excluded |= {t["name"] for t in pkg["targets"] if "test" in t["kind"] and t.get("req")}
                     continue
                 if r.timeout or not (bad - excluded):
-                    grund = (first_errors(chunk) or "Timeout/unbekannt") + \
+                    grund = (first_errors(chunk) or (f"Zeitgrenze {build_timeout} s ueberschritten" if r.timeout
+                                                     else "unbekannt")) + \
                         (f" | {diagnose(chunk, r.rc)}" if diagnose(chunk, r.rc) else "")
                     if ursache:
                         grund = f"{ursache} (Rueckfall auf Default-Features ebenfalls rot, siehe Log)"
@@ -310,6 +312,7 @@ def make_stress_build(crate: str) -> Callable:
                     return ("TIMEOUT" if rb.timeout else "FAIL"), f"Build des Binaries contextra fehlgeschlagen (rc={rb.rc}); e2e nicht ausgefuehrt"
                 tdir = Path(s_env.get("CARGO_TARGET_DIR", ctx.target_dir))
                 s_env["CONTEXTRA_BIN"] = str(e2e_bin_path(tdir))
+            build_timeout = int(BUILD_TIMEOUT * ctx.args.timeout_faktor)
             for _ in range(8):
                 sel = test_targets(pkg, excluded)
                 if not sel:
@@ -319,7 +322,7 @@ def make_stress_build(crate: str) -> Callable:
                 fh.flush()
                 pos = fh.tell()
                 r = _invoke_run_proc(
-                    ctx, cmd_build, ctx.root, s_env, fh, int(TEST_TIMEOUT * ctx.args.timeout_faktor),
+                    ctx, cmd_build, ctx.root, s_env, fh, build_timeout,
                     sample_sensors=True, allow_thermal_pause=True,
                 )
                 step.cpu_user += r.user
@@ -345,7 +348,8 @@ def make_stress_build(crate: str) -> Callable:
                     excluded |= {t["name"] for t in pkg["targets"] if "test" in t["kind"] and t.get("req")}
                     continue
                 if r.timeout or not (bad - excluded):
-                    grund = (first_errors(chunk) or "Timeout/unbekannt") + \
+                    grund = (first_errors(chunk) or (f"Zeitgrenze {build_timeout} s ueberschritten" if r.timeout
+                                                     else "unbekannt")) + \
                         (f" | {diagnose(chunk, r.rc)}" if diagnose(chunk, r.rc) else "")
                     if ursache:
                         grund = f"{ursache} (Rueckfall auf Default-Features ebenfalls rot, siehe Log)"
