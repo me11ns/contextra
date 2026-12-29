@@ -34,11 +34,12 @@ Befunde aus dieser Welle, für `main` offen:
 
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
-| `B-1006` | P1 | **Abnahme in der CI, Rest.** Job `e2e-acceptance` in `.github/workflows/ci.yml` (`bf5a8266d`): Release-Binary, dann Abnahme mit `--test-threads=1`. Der Lauf auf GitHub ist ungeprüft. Offen: `tools/cc/gate.sh:mode_e2e` übergibt kein `--test-threads=1`. | Koordinator (`tools/`) | `L-9`, `R-12` | Statisch geprüft |
-| `B-1007` | P1 | **`L-8` ohne Abnahme:** `LegalHold` (`T-08`) hat keine Schnittstelle in CLI/MCP; `drop_collection` und Mandantenlöschung (`T-07`) melden dort "nicht unterstützt". Getestet ist nur, dass `drop_collection` nie ohne Wirkung Erfolg meldet (`t07_drop_collection_nie_erfolg_ohne_wirkung`). Nächster Schritt: nach `AP4`/`AP7` `T-07`/`T-08` vervollständigen. | `AP4`, `AP7` (`contextra-cli`, `contextra-mcp`) | `L-8` | Statisch geprüft |
-| `B-1008` | P1 | **`L-4` ohne E2E-Abnahme (`T-09`):** Das Binary hat keine Uhr, die ein Test stellen kann. `t09_regulated_profile_und_doctor_exit_7` kann nicht rot werden, wenn `--profile regulated` ignoriert wird (Exit 7 kommt vom beschädigten WAL, wie in `T-12`). Nachweis der Frist nur in Fassade/Store und `contextra-cli` (`b598_*`). Nächster Schritt: Besitzer entscheidet über stellbare Uhr (z. B. versteckter Schalter ohne Testfeature) oder Nachweis unterhalb des Binaries. | Entscheidung des Besitzers | `L-4`, `R-11` | Statisch geprüft |
+| `B-1006` | P2 | **Abnahme in der CI, Rest.** Job `e2e-acceptance` lief auf GitHub grün: Lauf `52364536516` (`2f094a2b7`, 2026-12-28; `acceptance_t01_t12` 7, `e2e` 7, `erasure` 6 bestanden; `erasure` allein 5970 s bei `timeout-minutes: 180`). `tests/loeschkette.rs` läuft dort erst nach der Integration; der Job braucht `cc` (auf `ubuntu-latest` vorhanden). Offen: `tools/cc/gate.sh:mode_e2e` übergibt kein `--test-threads=1`. | Koordinator (`tools/`) | `L-9`, `R-12` | Verifiziert (CI), Rest statisch |
+| `B-1007` | P1 | **`L-8`, Abnahme geschrieben, ungelaufen** (`tests/loeschkette.rs`, `t07_*`, `t08_*`, verschlüsselt und im Klartext): Hold über CLI und MCP gegen `delete`, `erase` (retired, purged), `purge`, neues und fehlendes Dokument beim `ingest`, `drop-collection`, `contextra_drop_collection`, `erase-tenant`; Aufheben holt die Löschung nach; Collection- und Mandantenlöschung ohne Rest. Offen: Rust-Fassade, `SIGKILL` unter Hold, Sicherung mit neuem Schlüsselmedium (`L-7`) für `drop-collection`. Nächster Schritt: Abnahmelauf und Rot-Proben (unten). | Prüf-Token | `L-8` | Ungeprüft |
+| `B-1008` | P1 | **`L-4`, Abnahme geschrieben, ungelaufen** (`tests/loeschkette.rs`, Modul `frist`, nur Linux): Die Wanduhr des unveränderten Release-Binaries stellt `uhr/uhr.c` per `LD_PRELOAD`; keine Entscheidung zu einem Testschalter nötig. Geprüft werden `doctor` je Profil (auch Uhr zurück), Fristlauf beim nächsten Aufruf, ruhender MCP-Server, Altfassungen. `t09_regulated_profile_und_doctor_exit_7` bleibt als WAL-Befund-Test, belegt das Profil aber nicht. Offen: der stündliche Takt des laufenden Servers (monotone Uhr, geprüft wird nur der Lauf beim Start), ruhender Server verschlüsselt, Ablauf der Löschbelege, Windows/macOS. Nächster Schritt: Abnahmelauf und Rot-Proben. | Prüf-Token | `L-4`, `R-11` | Ungeprüft |
 | `B-1009` | P2 | **Lücken in `L-2`/`L-3`:** `SIGKILL` nach Zeitanteil statt an jeder Schreib- und Entfernungsstelle (`T-04` verlangt 6 Phasenübergänge). `SIGKILL` während `erase --resume` ist nur für die unverschlüsselte CLI-Matrix geschrieben. Ableitungen lassen sich über CLI/MCP nicht anlegen, `T-06` prüft `--cascade`/`--keep-derived` deshalb ohne Ableitung (`derived_kept == 0` ist trivial), `Reject` fehlt. CLI/MCP bieten keinen haltbaren Lese-Snapshot (`T-01`). `T-11` (Restore-Abgleich) hat keinen Produktbefehl. Nächster Schritt: Fault-Matrix in der Engine; Schnittstellen `derived_from` und Restore anfordern. | `contextra-engine`, `contextra-cli`, `contextra-mcp` | `L-2`, `L-3` | Statisch geprüft |
-| `B-1010` | P2 | **Phase 1 (2026-12-26), ungeprüft:** Scanner in `src/forensik.rs` mit Selbsttests (auch Verzeichnisnamen); Binary-Aktualität über `contextra.d`, `CARGO_TARGET_DIR`; `SIGKILL`-Matrizen rot, wenn kein Abbruch eine angenommene Löschung trifft; Positivkontrollen in `T-06`; Klartext-Vorprobe in `T-04` und im verschlüsselten Lauf; `T-05(a)` ohne Rückfall-`erase`; `T-10` prüft den Beleg auf PII; neu `T-03` (`L-7`) und `T-07`; `e2e_3` verlangt 20 WAL-Frames und eine sichtbare Stichprobe; `acceptance_t01_t12` hat `required-features`. Nächster Schritt: Selbsttests, Binary bauen, Abnahme, Clippy, `fmt`, committen, auf `main` rebasen. | Prüf-Token | `R-12` | Ungeprüft |
+| `B-1010` | P2 | **Phase 1 aus Tag `sicherung/prod-e2e`, Rest:** Übernommen ist nur `src/forensik.rs` (genutzt von `loeschkette.rs`; die älteren Testdateien tragen noch eigene Scanner). Nicht übernommen: Aktualitätsprüfung des Binaries über `contextra.d`, `SIGKILL`-Matrizen rot ohne getroffene Löschung, Positivkontrollen in `T-06`, Klartext-Vorprobe in `T-04`, `T-03` (`L-7`), strengere `e2e_3`. Nächster Schritt: je Teil gegen die heutige API anpassen und die doppelten Scanner löschen. | Prüf-Token | `R-12` | Statisch geprüft |
+| `B-1013` | P0 | **`purge` meldet `Purged` (Exit 0), während eine verlangte Löschung unter Legal Hold zurücksteht** (verschlüsselt und im Klartext; `verify-erased` sagt gleichzeitig `restricted`). Ursache statisch am HEAD: `purge_retired_inner` zählt `held` nur über `documents`; gesperrte Datensätze kommen als `ScannedRecord::Revoked` und fehlen dort (`contextra-engine/src/collection/purge.rs`). `t08_purge_meldet_bei_zurueckgestellter_loeschung_nie_purged` ist deshalb voraussichtlich rot und bleibt so, bis die Engine es behebt. | `contextra-engine` | `L-8`, `L-5` | Verifiziert am Binary vom 2026-12-28 05:47, am HEAD statisch |
 
 ## Abnahmelauf 2026-12-26 (`wt/cc-ap3`, Linux, Release-Binary am Stand `344568512`)
 
@@ -51,3 +52,25 @@ Befunde aus dieser Welle, für `main` offen:
 | --- | --- | --- | --- | --- | --- |
 | `B-1011` | P0 | **`erase <Schlüssel>` findet selbst gewählte Dokumentschlüssel nicht** (`t01` rot). Ein über MCP angelegtes Dokument `m1` meldet bei `erase m1 --stage purged` `NotFound` (Exit 3), nur `mcp://m1` trifft. Nach MCP `contextra_erase` mit `await: gated` melden `erase m1` **und** `erase mcp://m1` `NotFound`, `erase --resume` findet nichts Offenes, `verify-erased m1` meldet `retired` mit 1 Rest; erst `purge` entfernt ihn. Ursache statisch: `resolve` in `crates/contextra/src/erase.rs` prüft den rohen Schlüssel (`ingest::doc_key(source)`, `B-763`) nicht, anders als `candidates` für `verify_erased`, und `keys_by_uri` kennt nur lebende Dokumente. | `contextra` (Fassade) | `L-2`, `B-763`, `B-778` | Verifiziert |
 | `B-1012` | P2 | **`doctor --json` ohne Bericht bei nicht öffenbarem Store:** Exit 7, Grund nur auf stderr. Wer die Ausgabe maschinell liest, braucht zusätzlich `wal inspect --json`. Entscheiden, ob `doctor` den Befund selbst als JSON ausgeben soll. | `contextra-cli` | `D-230` | Verifiziert |
+
+## Löschfrist und Legal Hold (`loeschkette.rs`, 2026-12-29)
+
+Prüfen (`TMPDIR` auf eine echte Platte: Der Store lehnt `tmpfs` mit Exit 2 ab, dann ist jeder Test rot):
+
+```sh
+tools/cc/iso.sh cargo build --release --locked -p contextra-cli
+TMPDIR="$PWD/target" tools/cc/iso.sh cargo test -p contextra-e2e --features acceptance --locked --test loeschkette
+tools/cc/iso.sh cargo test -p contextra-e2e --locked            # Selbsttests des Scanners
+tools/cc/iso.sh cargo clippy -p contextra-e2e --all-targets --features acceptance --locked -- -D warnings
+```
+
+Stand: nur `rustfmt`, nie übersetzt. Die Abläufe und Exit-Codes sind von Hand (Shell) am Release-Binary vom 2026-12-28 05:47 nachgestellt, also vor dem HEAD: passend bis auf `B-1013` und `contextra_erase_status` unter Hold (dort Fehler, am HEAD laut Code behoben).
+
+Rot-Proben (offen, `R-12`), jeweils `CONTEXTRA_BIN` auf ein Hüllskript vor dem echten Binary:
+
+| Skript verfälscht | Muss rot werden |
+| --- | --- |
+| entfernt `--profile <p>` | `frist::t09_doctor_*`, `frist::t09_naechster_aufruf_*`, `frist::t09_ruhender_*` |
+| entfernt `LD_PRELOAD` | alle `frist::*` |
+| `hold set` endet mit 0 ohne Aufruf | `t08_cli_*`, `t08_erase_*` |
+| `drop-collection` gibt `{"stage":"Purged"}` ohne Aufruf aus | `t07_*` |

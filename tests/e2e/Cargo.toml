@@ -26,5 +26,10 @@ name = "erasure"
 path = "tests/erasure.rs"
 required-features = ["acceptance"]
 
+[[test]]
+name = "loeschkette"
+path = "tests/loeschkette.rs"
+required-features = ["acceptance"]
+
 [lints]
 workspace = true

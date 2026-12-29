@@ -30,6 +30,10 @@ Der fünfte (`b1003_cli_encrypted_erase_survives_sigkill`) löscht im verschlüs
 
 **Was er nicht beweist.** Vektoren (Lauf ohne Embedder), abgeleitete Dokumente (`cascade`/`keep`), Löschung über die Rust-Fassade (dort `contextra/tests/ps_loeschen.rs`), verschlüsselte Stores über MCP, Windows und macOS, Reste außerhalb der aktiven Dateien (`SPEC §9.2` Nr. 7: Flash, Swap, Sicherungen). Die Abbruchstellen sind Zeitpunkte, nicht jede einzelne Schreib- und Entfernungsstelle; die vollständige Matrix gehört in die Engine (`contextra-engine/tests/erase_crash.rs`). Eine umkodierte oder gehashte Spur fände die Bytesuche nicht.
 
+## Legal Hold, Collection-Löschung, Löschfrist: `tests/loeschkette.rs` (`L-4`, `L-8`)
+
+Ungelaufen; Befehle, Rot-Proben und Stand in [`BACKLOG.md`](BACKLOG.md). Die Fristtests (nur Linux) stellen die Wanduhr des unveränderten Release-Binaries mit `uhr/uhr.c` per `LD_PRELOAD` und brauchen `cc`. `TMPDIR` darf nicht auf `tmpfs` liegen.
+
 ## Vertrag des Binaries (normativ über SPEC §10.4, `D-143`, `D-147`)
 
 Die Tests setzen voraus:

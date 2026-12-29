@@ -3,6 +3,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod forensik;
+#[cfg(target_os = "linux")]
+pub mod uhr;
+
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
