@@ -17,7 +17,7 @@ struct FlatTrieNode {
 /// ausgehenden Kanten sortiert nach `(parent, byte)` in einem `Vec<(u8, u32)>`.
 /// Ermöglicht inkrementelles Präfix-Stepping (`step(node, byte)`) in O(1) ohne Allokationen.
 #[derive(Clone, Debug)]
-pub struct FlatTrie {
+pub(crate) struct FlatTrie {
     nodes: Vec<FlatTrieNode>,
     edges: Vec<(u8, u32)>,
 }
@@ -37,7 +37,7 @@ fn to_u32(value: usize) -> u32 {
 
 impl FlatTrie {
     /// Baut einen kompakten [`FlatTrie`] aus einem Iterator über Wörter (UTF-8-Bytes).
-    pub fn from_words<I, S>(words: I) -> Self
+    pub(crate) fn from_words<I, S>(words: I) -> Self
     where
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
@@ -121,13 +121,13 @@ impl FlatTrie {
 
     /// Liefert den Wurzel-Knotenindex (`0`).
     #[inline]
-    pub const fn root(&self) -> u32 {
+    pub(crate) const fn root(&self) -> u32 {
         0
     }
 
     /// Prüft, ob der angegebene Knoten ein terminales Wörterbuch-Wort markiert.
     #[inline]
-    pub fn is_terminal(&self, node: u32) -> bool {
+    pub(crate) fn is_terminal(&self, node: u32) -> bool {
         self.nodes
             .get(node as usize)
             .map(|n| n.is_terminal)
@@ -138,7 +138,7 @@ impl FlatTrie {
     ///
     /// Verwendet lineare Suche bei `<= 8` Kanten (cache-optimal) und binäre Suche darüber.
     #[inline]
-    pub fn step(&self, node: u32, byte: u8) -> Option<u32> {
+    pub(crate) fn step(&self, node: u32, byte: u8) -> Option<u32> {
         let n = *self.nodes.get(node as usize)?;
         let start = n.edges_start as usize;
         let len = usize::from(n.edges_len);
