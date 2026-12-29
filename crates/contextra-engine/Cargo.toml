@@ -144,6 +144,10 @@ path = "tests/pending_delete_worker.rs"
 required-features = ["test-utils"]
 
 [[test]]
+name = "erase_faults"
+path = "tests/erase_faults.rs"
+
+[[test]]
 name = "erase_recovery"
 path = "tests/erase_recovery.rs"
 required-features = ["test-utils"]
