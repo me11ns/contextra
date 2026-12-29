@@ -76,6 +76,7 @@ impl BatchReader {
     /// # Fehler
     /// Ungültiger Schlüssel, `SnapshotExpired` oder Lesefehler einer SSTable.
     pub fn get_many(&self, keys: &[&[u8]]) -> Result<Vec<Option<Bytes>>> {
+        self.gate.ensure_readable()?;
         for key in keys {
             validate_key(key)?;
         }

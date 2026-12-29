@@ -247,6 +247,7 @@ impl LsmStorage {
             has_more: false,
         };
         let gate = self.erasure.gate_ref();
+        gate.ensure_readable()?;
         let gate_active = gate.is_active();
 
         let prefix_end;
@@ -375,6 +376,7 @@ impl LsmStorage {
         end: Bound<&[u8]>,
         max_seq: u64,
     ) -> Result<BorrowingScan> {
+        self.erasure.gate_ref().ensure_readable()?;
         let (active_memtable, mut mems, ssts, vis) = {
             let state = self.state.read().await;
             let sstables = self.sstables.read().await;

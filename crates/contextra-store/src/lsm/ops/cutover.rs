@@ -388,10 +388,8 @@ fn ensure_not_erasing(
     tenant: TenantId,
     col: CatalogColId,
 ) -> Result<()> {
-    if gate.is_fail_closed() {
-        // Kein laufender Auftrag, sondern ein unlesbares Journal: Wiederholen hilft nicht.
-        return Err(ContextraError::Storage("erasure journal unreadable".into()));
-    }
+    // Kein laufender Auftrag, sondern ein unlesbares Journal: Wiederholen hilft nicht.
+    gate.ensure_readable()?;
     match gate.check_prefix(&crate::lsm::actor::col_prefix(tenant, col)) {
         RangeGate::EntirelyOpen => Ok(()),
         _ => Err(ContextraError::Overloaded {

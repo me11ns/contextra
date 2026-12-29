@@ -514,7 +514,7 @@ Nach `R1–R9` (`414c1b037`, `96ee88a61`) liegt `contextra-store/src` bei **41.4
 
 (Keine freie Kennung in `B-500`–`B-599`.)
 
-- **P1, am Test belegt:** Verwirft das Öffnen die Journal-Historie (`build_fail_closed_kernel`), meldet `Engine::open` Erfolg, `collections()` liefert `[]`, Scans liefern nichts und `OpenReport` nennt nichts. Ein Betreiber hält die Daten für gelöscht, die Reste liegen noch auf der Platte. Gesehen mit dem inzwischen behobenen `SYSTEM`-Planfehler (`erase_faults`, `drop_collection`, Störung an Operation 10). Nächster Schritt: roter Test mit beschädigtem `journal.log`; Öffnen oder jeder Lesezugriff muss den Zustand als Fehler nennen. Grundlage `SPEC §9.2`, `L-5`.
+- **Erledigt 2026-12-29:** Im Fail-closed-Modus liefert jeder Lesezugriff (`get`, `get_at_seq`, Scans, Cursor, `BatchReader`) `ContextraError::Storage` statt leer (`StoreGate::ensure_readable`); `Engine::open` scheitert damit. `LsmStorage::open` selbst gelingt, `erasure_boot_report().fail_closed` bleibt abfragbar. Belege mit Rot-Probe: `tests/core/journal_fail_closed.rs`, Engine `tests/open_report.rs`. Offen: `OpenReport` nennt den Zustand weiterhin nicht.
 
 ## Scheintests (Befund 2026-12-28, Zweig `wt/scheintests`)
 

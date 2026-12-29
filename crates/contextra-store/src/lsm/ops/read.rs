@@ -98,6 +98,7 @@ pub(super) async fn get_at_seq(
     let snapshot_tx = visible;
     let view = Arc::clone(&storage.read_view.read());
     let gate = storage.erasure.gate_ref();
+    gate.ensure_readable()?;
 
     if let Some((val, seq, _tx)) = view.active.get_at_seq(key, eff_seq, snapshot_tx) {
         return Ok(visible_value(gate, key, val, seq));

@@ -73,3 +73,20 @@ async fn gekuerztes_wal_ende_wird_herausgegeben() {
     assert!(verlust, "gekürztes WAL-Ende nicht gemeldet: {report:?}");
     engine.close().await.unwrap();
 }
+
+/// `L-5`: Ein unlesbares Löschjournal darf nicht wie ein leerer Bestand aussehen.
+#[tokio::test]
+async fn beschaedigtes_loeschjournal_laesst_das_oeffnen_scheitern() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, col) = open_with(disk_cfg(dir.path())).await;
+    col.upsert(write("d1", "eins", 2, ExpectedVersion::Any))
+        .await
+        .unwrap();
+    drop(col);
+    engine.close().await.unwrap();
+
+    std::fs::create_dir_all(dir.path().join("erasure")).unwrap();
+    std::fs::write(dir.path().join("erasure/journal.log"), [0xA5_u8; 4096]).unwrap();
+
+    assert!(Engine::open(disk_cfg(dir.path())).await.is_err());
+}

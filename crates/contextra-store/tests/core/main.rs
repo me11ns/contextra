@@ -87,6 +87,7 @@ mod memtable_shard_prefix_distribution;
 mod metrics_sink_test;
 mod model_based_mvcc_flush;
 mod no_direct_fs_in_production;
+mod journal_fail_closed;
 mod no_encryption_feature;
 mod no_test_hooks_in_release_api;
 mod no_untracked_spawn;

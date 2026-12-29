@@ -605,6 +605,20 @@ impl StoreGate {
         self.fail_closed.load(Ordering::Acquire)
     }
 
+    /// Jeder Lesezugriff prüft das zuerst: Im Fail-Closed-Modus sperrt das Gate jeden
+    /// Schlüssel, und ein leeres Ergebnis sähe wie eine vollzogene Löschung aus (`L-5`).
+    ///
+    /// # Errors
+    /// [`ContextraError::Storage`], solange Journal oder Sperrregister unlesbar sind.
+    pub(crate) fn ensure_readable(&self) -> contextra_types::Result<()> {
+        if self.is_fail_closed() {
+            return Err(contextra_types::ContextraError::Storage(
+                "erasure journal or hold register unreadable: store is fail-closed".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Liest den aktuellen Snapshot unter bereits gehaltenem [`LockScope`].
     pub(crate) fn snapshot_with<const HELD: u8>(
         &self,
