@@ -1,0 +1,95 @@
+crate,binary,test,ergebnisse_je_lauf,art,meldung
+contextra-crypto,contextra-crypto::integration,subject_keys::absturz_nach_jedem_schritt_des_widerrufs,par#1:ok;t1#2:ok;t2n#3:ok;par#4:ok;t1#5:ok;t2n#6:FAILED;ign:ok,flaky,t2n#6: TIMEOUT
+contextra-crypto,,,t2n#6: TIMEOUT contextra-crypto::integration::subject_keys::absturz_nach_jedem_schritt_des_widerrufs,hang,
+contextra-crypto,,,t2n#6: TIMEOUT contextra-crypto::integration::subject_keys::absturz_nach_jedem_schritt_des_widerrufs,hang,
+contextra-store,contextra-store,lsm::tests::merge_restart_tests::b40_reopen_after_close_during_merge_keeps_referenced_files_20_seeds,ign:FAILED;par#1:MISSING;t2n#3:MISSING;par#4:MISSING;t2n#6:MISSING,flaky,ign: TIMEOUT
+contextra-store,contextra-store,lsm::tests::sim_tests::s07_deterministic_sim_10k_seeds_nightly,ign:FAILED;par#1:MISSING;t2n#3:MISSING;par#4:MISSING;t2n#6:MISSING,flaky,ign: TIMEOUT
+contextra-store,contextra-store::core,crash_kill_durability::child_writer,ign:ok;par#1:MISSING;t2n#3:MISSING;par#4:MISSING;t2n#6:MISSING,flaky,
+contextra-store,contextra-store::core,crash_prefix_enumeration::p6_full_aead,ign:FAILED;par#1:MISSING;t2n#3:MISSING;par#4:MISSING;t2n#6:MISSING,flaky,ign: TIMEOUT
+contextra-store,contextra-store::core,crash_prefix_enumeration::p6_full_batch,ign:FAILED;par#1:MISSING;t2n#3:MISSING;par#4:MISSING;t2n#6:MISSING,flaky,ign: TIMEOUT
+contextra-store,contextra-store::core,crash_prefix_enumeration::p6_full_group_commit,ign:FAILED;par#1:MISSING;t2n#3:MISSING;par#4:MISSING;t2n#6:MISSING,flaky,ign: TIMEOUT
+contextra-store,contextra-store::core,crash_prefix_enumeration::p6_full_segment_rollover,ign:FAILED;par#1:MISSING;t2n#3:MISSING;par#4:MISSING;t2n#6:MISSING,flaky,ign: TIMEOUT
+contextra-store,contextra-store::core,crash_prefix_enumeration::p6_full_single_op,ign:FAILED;par#1:MISSING;t2n#3:MISSING;par#4:MISSING;t2n#6:MISSING,flaky,ign: TIMEOUT
+contextra-store,contextra-store::core,format_golden_compat::csg2_golden_generate_missing,ign:ok;par#1:MISSING;t2n#3:MISSING;par#4:MISSING;t2n#6:MISSING,flaky,
+contextra-store,contextra-store::core,format_golden_compat::sst_golden_generate_missing,ign:ok;par#1:MISSING;t2n#3:MISSING;par#4:MISSING;t2n#6:MISSING,flaky,
+contextra-store,contextra-store::core,loeschfrist::b599_frist_entfernt_alte_generation_buffered,par#1:ok;t1#2:ok;t2n#3:FAILED;par#4:ok;t1#5:ok;t2n#6:FAILED;ign:ok,flaky,t2n#3: crates/contextra-store/tests/core/loeschfrist.rs:494:18: Snapshot vor Cutover muss Bereinigung von g:0 aufschieben: () | stack backtrace:
+contextra-store,contextra-store::core,loeschfrist::b599_frist_entfernt_alte_generation_nach_compact_cutover,par#1:ok;t1#2:ok;t2n#3:FAILED;par#4:ok;t1#5:ok;t2n#6:FAILED;ign:ok,flaky,t2n#3: crates/contextra-store/tests/core/loeschfrist.rs:494:18: Snapshot vor Cutover muss Bereinigung von g:0 aufschieben: () | stack backtrace:
+contextra-store,contextra-store::differential,campaign_prop_lsm_ops::prop_campaign_lsm_differential_simulation,par#1:ok;t1#2:ok;t2n#3:FAILED;par#4:ok;t1#5:ok;t2n#6:FAILED;ign:ok,flaky,t2n#3: TIMEOUT
+contextra-store,contextra-store::differential,redb_operation_sequence::differential_lsm_vs_redb,par#1:ok;t1#2:ok;t2n#3:FAILED;par#4:ok;t1#5:ok;t2n#6:ok;ign:ok,flaky,t2n#3: TIMEOUT
+contextra-store,contextra-store::fault,b528_absturzzyklen::b528_absturzzyklen_gegen_lsm_storage,par#1:ok;t1#2:ok;t2n#3:FAILED;par#4:ok;t1#5:ok;t2n#6:FAILED;ign:ok,flaky,t2n#3: TIMEOUT
+contextra-store,contextra-store::fault,create_collection_atomic::p6_ingest_create_collection_matrix_positive_control,par#1:ok;t1#2:ok;t2n#3:FAILED;par#4:ok;t1#5:ok;t2n#6:ok;ign:ok,flaky,t2n#3: TIMEOUT
+contextra-store,contextra-store::fault,create_collection_atomic::p6_ingest_create_collection_prefix_matrix,par#1:ok;t1#2:ok;t2n#3:FAILED;par#4:ok;t1#5:ok;t2n#6:ok;ign:ok,flaky,t2n#3: TIMEOUT
+contextra-store,contextra-store::fault,fault_kinds::loeschjournal_bleibt_nach_vielen_auftraegen_beschraenkt,par#1:ok;t1#2:ok;t2n#3:FAILED;par#4:ok;t1#5:ok;t2n#6:ok;ign:ok,flaky,t2n#3: TIMEOUT
+contextra-store,contextra-store::fault,legal_hold::absturz_an_jeder_stelle_haelt_den_quittierten_hold_verschluesselt,par#1:ok;t1#2:ok;t2n#3:FAILED;par#4:ok;t1#5:ok;t2n#6:FAILED;ign:ok,flaky,t2n#3: TIMEOUT
+contextra-store,contextra-store::fault,loeschkette_reste::crash_at_every_step_of_encrypted_purge_stays_resumable,par#1:FAILED;t1#2:ok;t2n#3:FAILED;par#4:FAILED;t1#5:ok;t2n#6:FAILED;ign:ok,flaky,par#1: TIMEOUT
+contextra-store,contextra-store::fault,loeschkette_reste::crash_at_every_step_of_purge_leaves_no_residue,par#1:ok;t1#2:ok;t2n#3:FAILED;par#4:ok;t1#5:ok;t2n#6:ok;ign:ok,flaky,t2n#3: TIMEOUT
+contextra-store,contextra-store::fault,loeschkette_reste::second_crash_during_encrypted_recovery_leaves_no_residue,par#1:ok;t1#2:ok;t2n#3:FAILED;par#4:ok;t1#5:ok;t2n#6:FAILED;ign:ok,flaky,t2n#3: TIMEOUT
+contextra-store,contextra-store::fault,schluessel_absturz::absturz_bei_der_uebernahme_eines_v1_bestands,par#1:ok;t1#2:ok;t2n#3:FAILED;par#4:ok;t1#5:ok;t2n#6:FAILED;ign:ok,flaky,t2n#3: TIMEOUT
+contextra-store,contextra-store::fault,schluessel_absturz::absturz_beim_anlegen_der_registratur,par#1:ok;t1#2:ok;t2n#3:FAILED;par#4:ok;t1#5:ok;t2n#6:FAILED;ign:ok,flaky,t2n#3: TIMEOUT
+contextra-store,contextra-store::proc_resource_leaks,t_replay_rss_1_child,ign:ok;par#1:MISSING;t2n#3:MISSING;par#4:MISSING;t2n#6:MISSING,flaky,
+contextra-store,contextra-store::stress,amplification_benchmark::run_amplification_benchmark,ign:FAILED;par#1:MISSING;t2n#3:MISSING;par#4:MISSING;t2n#6:MISSING,flaky,ign: TIMEOUT
+contextra-store,contextra-store::stress,chaos_matrix::test_chaos_matrix_bitflip_and_crash_recovery,ign:ok;par#1:MISSING;t2n#3:MISSING;par#4:MISSING;t2n#6:MISSING,flaky,
+contextra-store,contextra-store::stress,chaos_matrix::test_chaos_matrix_full_combos,ign:ok;par#1:MISSING;t2n#3:MISSING;par#4:MISSING;t2n#6:MISSING,flaky,
+contextra-store,contextra-store::stress,chaos_matrix::test_chaos_matrix_task_massacre_and_memory_pressure,ign:ok;par#1:MISSING;t2n#3:MISSING;par#4:MISSING;t2n#6:MISSING,flaky,
+contextra-store,,,par#1: TIMEOUT contextra-store::fault::loeschkette_reste::crash_at_every_step_of_encrypted_purge_stays_resumable,hang,
+contextra-store,,,par#1: TIMEOUT contextra-store::fault::loeschkette_reste::crash_at_every_step_of_encrypted_purge_stays_resumable,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::differential::redb_operation_sequence::differential_lsm_vs_redb,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::differential::campaign_prop_lsm_ops::prop_campaign_lsm_differential_simulation,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::fault::create_collection_atomic::p6_ingest_create_collection_prefix_matrix,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::fault::b528_absturzzyklen::b528_absturzzyklen_gegen_lsm_storage,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::fault::create_collection_atomic::p6_ingest_create_collection_matrix_positive_control,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::fault::fault_kinds::loeschjournal_bleibt_nach_vielen_auftraegen_beschraenkt,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::fault::loeschkette_reste::crash_at_every_step_of_purge_leaves_no_residue,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::fault::legal_hold::absturz_an_jeder_stelle_haelt_den_quittierten_hold_verschluesselt,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::fault::loeschkette_reste::crash_at_every_step_of_encrypted_purge_stays_resumable,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::fault::loeschkette_reste::second_crash_during_encrypted_recovery_leaves_no_residue,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::fault::schluessel_absturz::absturz_bei_der_uebernahme_eines_v1_bestands,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::fault::schluessel_absturz::absturz_beim_anlegen_der_registratur,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::differential::redb_operation_sequence::differential_lsm_vs_redb,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::differential::campaign_prop_lsm_ops::prop_campaign_lsm_differential_simulation,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::fault::create_collection_atomic::p6_ingest_create_collection_prefix_matrix,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::fault::b528_absturzzyklen::b528_absturzzyklen_gegen_lsm_storage,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::fault::create_collection_atomic::p6_ingest_create_collection_matrix_positive_control,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::fault::fault_kinds::loeschjournal_bleibt_nach_vielen_auftraegen_beschraenkt,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::fault::loeschkette_reste::crash_at_every_step_of_purge_leaves_no_residue,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::fault::legal_hold::absturz_an_jeder_stelle_haelt_den_quittierten_hold_verschluesselt,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::fault::loeschkette_reste::crash_at_every_step_of_encrypted_purge_stays_resumable,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::fault::loeschkette_reste::second_crash_during_encrypted_recovery_leaves_no_residue,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::fault::schluessel_absturz::absturz_bei_der_uebernahme_eines_v1_bestands,hang,
+contextra-store,,,t2n#3: TIMEOUT contextra-store::fault::schluessel_absturz::absturz_beim_anlegen_der_registratur,hang,
+contextra-store,,,par#4: TIMEOUT contextra-store::fault::loeschkette_reste::crash_at_every_step_of_encrypted_purge_stays_resumable,hang,
+contextra-store,,,par#4: TIMEOUT contextra-store::fault::loeschkette_reste::crash_at_every_step_of_encrypted_purge_stays_resumable,hang,
+contextra-store,,,t2n#6: TIMEOUT contextra-store::differential::campaign_prop_lsm_ops::prop_campaign_lsm_differential_simulation,hang,
+contextra-store,,,t2n#6: TIMEOUT contextra-store::fault::b528_absturzzyklen::b528_absturzzyklen_gegen_lsm_storage,hang,
+contextra-store,,,t2n#6: TIMEOUT contextra-store::fault::legal_hold::absturz_an_jeder_stelle_haelt_den_quittierten_hold_verschluesselt,hang,
+contextra-store,,,t2n#6: TIMEOUT contextra-store::fault::loeschkette_reste::second_crash_during_encrypted_recovery_leaves_no_residue,hang,
+contextra-store,,,t2n#6: TIMEOUT contextra-store::fault::loeschkette_reste::crash_at_every_step_of_encrypted_purge_stays_resumable,hang,
+contextra-store,,,t2n#6: TIMEOUT contextra-store::fault::schluessel_absturz::absturz_bei_der_uebernahme_eines_v1_bestands,hang,
+contextra-store,,,t2n#6: TIMEOUT contextra-store::fault::schluessel_absturz::absturz_beim_anlegen_der_registratur,hang,
+contextra-store,,,t2n#6: TIMEOUT contextra-store::differential::campaign_prop_lsm_ops::prop_campaign_lsm_differential_simulation,hang,
+contextra-store,,,t2n#6: TIMEOUT contextra-store::fault::b528_absturzzyklen::b528_absturzzyklen_gegen_lsm_storage,hang,
+contextra-store,,,t2n#6: TIMEOUT contextra-store::fault::legal_hold::absturz_an_jeder_stelle_haelt_den_quittierten_hold_verschluesselt,hang,
+contextra-store,,,t2n#6: TIMEOUT contextra-store::fault::loeschkette_reste::second_crash_during_encrypted_recovery_leaves_no_residue,hang,
+contextra-store,,,t2n#6: TIMEOUT contextra-store::fault::loeschkette_reste::crash_at_every_step_of_encrypted_purge_stays_resumable,hang,
+contextra-store,,,t2n#6: TIMEOUT contextra-store::fault::schluessel_absturz::absturz_bei_der_uebernahme_eines_v1_bestands,hang,
+contextra-store,,,t2n#6: TIMEOUT contextra-store::fault::schluessel_absturz::absturz_beim_anlegen_der_registratur,hang,
+contextra-store,,,ign: TIMEOUT contextra-store::lsm::tests::merge_restart_tests::b40_reopen_after_close_during_merge_keeps_referenced_files_20_seeds,hang,
+contextra-store,,,ign: TIMEOUT contextra-store::lsm::tests::sim_tests::s07_deterministic_sim_10k_seeds_nightly,hang,
+contextra-store,,,ign: TIMEOUT contextra-store::core::crash_prefix_enumeration::p6_full_aead,hang,
+contextra-store,,,ign: TIMEOUT contextra-store::core::crash_prefix_enumeration::p6_full_batch,hang,
+contextra-store,,,ign: TIMEOUT contextra-store::core::crash_prefix_enumeration::p6_full_group_commit,hang,
+contextra-store,,,ign: TIMEOUT contextra-store::core::crash_prefix_enumeration::p6_full_segment_rollover,hang,
+contextra-store,,,ign: TIMEOUT contextra-store::core::crash_prefix_enumeration::p6_full_single_op,hang,
+contextra-store,,,ign: TIMEOUT contextra-store::stress::amplification_benchmark::run_amplification_benchmark,hang,
+contextra-store,,,ign: TIMEOUT contextra-store::lsm::tests::merge_restart_tests::b40_reopen_after_close_during_merge_keeps_referenced_files_20_seeds,hang,
+contextra-store,,,ign: TIMEOUT contextra-store::lsm::tests::sim_tests::s07_deterministic_sim_10k_seeds_nightly,hang,
+contextra-store,,,ign: TIMEOUT contextra-store::core::crash_prefix_enumeration::p6_full_aead,hang,
+contextra-store,,,ign: TIMEOUT contextra-store::core::crash_prefix_enumeration::p6_full_batch,hang,
+contextra-store,,,ign: TIMEOUT contextra-store::core::crash_prefix_enumeration::p6_full_group_commit,hang,
+contextra-store,,,ign: TIMEOUT contextra-store::core::crash_prefix_enumeration::p6_full_segment_rollover,hang,
+contextra-store,,,ign: TIMEOUT contextra-store::core::crash_prefix_enumeration::p6_full_single_op,hang,
+contextra-store,,,ign: TIMEOUT contextra-store::stress::amplification_benchmark::run_amplification_benchmark,hang,
+contextra-vector,contextra-vector,segmented_hnsw::tests::settle_30k_unter_10s,ign:FAILED,rot,ign: crates/contextra-vector/src/segmented_hnsw.rs:510:9: settle_30k_unter_10s verfehlt: 22.91s > 10.0s | stack backtrace:
+contextra-vector,contextra-vector::hnsw_recall_probe,f08_matrix,ign:FAILED,rot,ign: TIMEOUT
+contextra-vector,,,ign: TIMEOUT contextra-vector::hnsw_recall_probe::f08_matrix,hang,
+contextra-vector,,,ign: TIMEOUT contextra-vector::hnsw_recall_probe::f08_matrix,hang,

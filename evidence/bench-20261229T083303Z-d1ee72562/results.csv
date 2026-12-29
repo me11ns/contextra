@@ -1,0 +1,266 @@
+nr,gruppe,schritt,status,rc,sekunden,cpu_user_s,cpu_sys_s,rss_mb,quality,quality_reasons,detail,validitaet,log,befehl,hinweis
+0,setup,system_deps,PASS,,0.0,0.0,0.0,0.0,,[],"cc, git, curl, make vorhanden",,logs/000_system_deps.log,,
+1,setup,rust_toolchain,PASS,,0.1,0.0,0.0,0.0,,[],cargo 1.89.0 (c24e10642 2025-06-23) | Pin 1.89.0,,logs/001_rust_toolchain.log,,
+2,setup,workspace_metadata,PASS,,0.2,0.0,0.0,0.0,,[],"19 Workspace-Crates, 19 ausgewaehlt, target=<REPO>/target",,logs/002_workspace_metadata.log,,
+3,setup,cargo_fetch,PASS,,0.9,0.0,0.0,0.0,,[],Abhaengigkeiten offline im Cache vorhanden,,logs/003_cargo_fetch.log,,
+4,setup,messumgebung,INFO,,2.7,0.0,0.0,0.0,,[],MemorySwapMax=max (erwartet 0; Start via setup_bench_env.sh); RLIMIT_MEMLOCK hard=8192 KiB: mlock(FailClosed) in sys_bench/Compliance-Profil scheitert wahrscheinlich (limits.conf / `ulimit -Hl unlimited`),,logs/004_messumgebung.log,,
+5,build,build__bench__competitive_kv,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-bench --bench competitive_kv --locked --no-run,
+6,build,build__bench__engine_core_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-bench --bench engine_core_bench --locked --no-run,
+7,build,build__bench__erasure_chain,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-bench --bench erasure_chain --locked --no-run,
+8,build,build__bench__ingest_e2e,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-bench --bench ingest_e2e --locked --no-run,
+9,build,build__bench__recovery_sigkill,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-bench --bench recovery_sigkill --locked --no-run,
+10,build,build__crypto__crypto_benchmarks,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-crypto --bench crypto_benchmarks --locked --no-run,
+11,build,build__infer-http__ollama_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-infer-http --bench ollama_bench --locked --no-run,
+12,build,build__ingest__bm_ingest,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-ingest --bench bm_ingest --locked --no-run,
+13,build,build__simd__simd_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-simd --bench simd_bench --locked --no-run,
+14,build,build__store__block_cache_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-store --bench block_cache_bench --locked --no-run,
+15,build,build__store__lsm_commit_probe_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-store --bench lsm_commit_probe_bench --locked --no-run,
+16,build,build__store__lsm_concurrency_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-store --bench lsm_concurrency_bench --locked --no-run,
+17,build,build__store__memtable_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-store --bench memtable_bench --locked --no-run,
+18,build,build__store__redb_comparative_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-store --bench redb_comparative_bench --locked --no-run,
+19,build,build__store__sstable_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-store --bench sstable_bench --locked --no-run,
+20,build,build__store__txn_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-store --bench txn_bench --locked --no-run,
+21,build,build__store__wal_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-store --bench wal_bench --locked --no-run,
+22,build,build__sys__sys_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-sys --bench sys_bench --locked --no-run,
+23,build,build__testkit__testkit_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-testkit --bench testkit_bench --locked --no-run,
+24,build,build__text__text_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-text --bench text_bench --locked --no-run,
+25,build,build__types__types_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-types --bench types_bench --locked --no-run,
+26,build,build__vector__distance_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-vector --bench distance_bench --locked --no-run,
+27,build,build__vector__hnsw_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-vector --bench hnsw_bench --locked --no-run,
+28,build,build__vector__hnsw_insert_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-vector --bench hnsw_insert_bench --locked --no-run,
+29,check,unsafe_inventar,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+30,check,panic_flaeche,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+31,check,fmt,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo fmt --all -- --check,
+32,check,clippy,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+33,check,check_tooling,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+34,check,deny,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo deny check,
+35,check,audit,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo audit,
+36,check,zero_panic_clippy,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Zero-Panic-Gate Produktionscode je Crate (SPEC R-1, D-85)"
+37,check,arch_gate,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo test -p contextra-arch-tests --locked,"Ring-, Unsafe- und Kanten-Gate (tests/arch)"
+38,check,gate_erasure_gates,PENDING,,0.0,0.0,0.0,0.0,,[],,,,bash -c python3 tools/checks/erasure_gates.py --self-test && python3 tools/checks/erasure_gates.py,Repo-Gate aus ci.yml
+39,check,gate_no_global_faults,PENDING,,0.0,0.0,0.0,0.0,,[],,,,bash -c python3 tools/checks/check_no_global_faults.py --self-test && python3 tools/checks/check_no_global_faults.py,Repo-Gate aus ci.yml
+40,check,gate_bench_inventory,PENDING,,0.0,0.0,0.0,0.0,,[],,,,bash -c python3 tools/checks/bench_inventory_gate.py --self-test,Repo-Gate aus ci.yml
+41,check,gate_toml_syntax,PENDING,,0.0,0.0,0.0,0.0,,[],,,,bash -c python3 tools/checks/check_toml_syntax.py,Repo-Gate aus ci.yml
+42,check,gate_docs_consistency,PENDING,,0.0,0.0,0.0,0.0,,[],,,,bash -c python3 tools/checks/docs_consistency.py --self-test && python3 tools/checks/docs_consistency.py,Repo-Gate aus ci.yml
+43,check,gate_workspace_map,PENDING,,0.0,0.0,0.0,0.0,,[],,,,bash -c python3 tools/extract/generate_workspace_map.py --check,Repo-Gate aus ci.yml
+44,check,gate_git_hygiene,PENDING,,0.0,0.0,0.0,0.0,,[],,,,bash -c tools/checks/check_git_hygiene.sh --self-test && tools/checks/check_git_hygiene.sh,Repo-Gate aus ci.yml
+45,check,gate_release_ohne_fault,PENDING,,0.0,0.0,0.0,0.0,,[],,,,bash -c tools/checks/check_release_without_fault_code.sh,Repo-Gate aus ci.yml
+46,check,store_fault_injection,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo test -p contextra-store --features fault-injection --test fault --locked,Fault-Injection-Test des Stores
+47,check,fsync_syscall_check,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+48,stress,stress_build__store,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Test-Build (--no-run, feingranular)"
+49,stress,stress__store__par_1,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#1, Release"
+50,stress,stress__store__t1_2,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#2, Release"
+51,stress,stress__store__t2n_3,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#3, Release"
+52,stress,stress__store__par_4,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#4, Release"
+53,stress,stress__store__t1_5,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#5, Release"
+54,stress,stress__store__t2n_6,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#6, Release"
+55,stress,stress_doc__store,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,Doctests Release
+56,stress,stress_build__engine,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Test-Build (--no-run, feingranular)"
+57,stress,stress__engine__par_1,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#1, Release"
+58,stress,stress__engine__t1_2,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#2, Release"
+59,stress,stress__engine__t2n_3,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#3, Release"
+60,stress,stress__engine__par_4,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#4, Release"
+61,stress,stress__engine__t1_5,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#5, Release"
+62,stress,stress__engine__t2n_6,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#6, Release"
+63,stress,stress_doc__engine,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,Doctests Release
+64,stress,stress_build__vector,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Test-Build (--no-run, feingranular)"
+65,stress,stress__vector__par_1,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#1, Release"
+66,stress,stress__vector__t1_2,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#2, Release"
+67,stress,stress__vector__t2n_3,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#3, Release"
+68,stress,stress__vector__par_4,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#4, Release"
+69,stress,stress__vector__t1_5,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#5, Release"
+70,stress,stress__vector__t2n_6,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#6, Release"
+71,stress,stress_doc__vector,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,Doctests Release
+72,stress,stress_build__simd,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Test-Build (--no-run, feingranular)"
+73,stress,stress__simd__par_1,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#1, Release"
+74,stress,stress__simd__t1_2,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#2, Release"
+75,stress,stress__simd__t2n_3,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#3, Release"
+76,stress,stress__simd__par_4,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#4, Release"
+77,stress,stress__simd__t1_5,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#5, Release"
+78,stress,stress__simd__t2n_6,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#6, Release"
+79,stress,stress_doc__simd,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,Doctests Release
+80,stress,stress_build__sys,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Test-Build (--no-run, feingranular)"
+81,stress,stress__sys__par_1,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#1, Release"
+82,stress,stress__sys__t1_2,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#2, Release"
+83,stress,stress__sys__t2n_3,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#3, Release"
+84,stress,stress__sys__par_4,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#4, Release"
+85,stress,stress__sys__t1_5,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#5, Release"
+86,stress,stress__sys__t2n_6,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#6, Release"
+87,stress,stress_doc__sys,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,Doctests Release
+88,stress,stress_build__text,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Test-Build (--no-run, feingranular)"
+89,stress,stress__text__par_1,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#1, Release"
+90,stress,stress__text__t1_2,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#2, Release"
+91,stress,stress__text__t2n_3,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#3, Release"
+92,stress,stress__text__par_4,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#4, Release"
+93,stress,stress__text__t1_5,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#5, Release"
+94,stress,stress__text__t2n_6,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#6, Release"
+95,stress,stress_doc__text,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,Doctests Release
+96,stress,stress_build__types,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Test-Build (--no-run, feingranular)"
+97,stress,stress__types__par_1,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#1, Release"
+98,stress,stress__types__t1_2,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#2, Release"
+99,stress,stress__types__t2n_3,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#3, Release"
+100,stress,stress__types__par_4,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#4, Release"
+101,stress,stress__types__t1_5,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#5, Release"
+102,stress,stress__types__t2n_6,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#6, Release"
+103,stress,stress_doc__types,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,Doctests Release
+104,stress,stress_build__ports,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Test-Build (--no-run, feingranular)"
+105,stress,stress__ports__par_1,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#1, Release"
+106,stress,stress__ports__t1_2,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#2, Release"
+107,stress,stress__ports__t2n_3,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#3, Release"
+108,stress,stress__ports__par_4,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#4, Release"
+109,stress,stress__ports__t1_5,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#5, Release"
+110,stress,stress__ports__t2n_6,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#6, Release"
+111,stress,stress_doc__ports,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,Doctests Release
+112,stress,stress_build__crypto,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Test-Build (--no-run, feingranular)"
+113,stress,stress__crypto__par_1,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#1, Release"
+114,stress,stress__crypto__t1_2,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#2, Release"
+115,stress,stress__crypto__t2n_3,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#3, Release"
+116,stress,stress__crypto__par_4,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#4, Release"
+117,stress,stress__crypto__t1_5,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#5, Release"
+118,stress,stress__crypto__t2n_6,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#6, Release"
+119,stress,stress_doc__crypto,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,Doctests Release
+120,stress,stress_build__ingest,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Test-Build (--no-run, feingranular)"
+121,stress,stress__ingest__par_1,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#1, Release"
+122,stress,stress__ingest__t1_2,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#2, Release"
+123,stress,stress__ingest__t2n_3,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#3, Release"
+124,stress,stress__ingest__par_4,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#4, Release"
+125,stress,stress__ingest__t1_5,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#5, Release"
+126,stress,stress__ingest__t2n_6,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#6, Release"
+127,stress,stress_doc__ingest,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,Doctests Release
+128,stress,stress_build__mcp,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Test-Build (--no-run, feingranular)"
+129,stress,stress__mcp__par_1,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#1, Release"
+130,stress,stress__mcp__t1_2,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#2, Release"
+131,stress,stress__mcp__t2n_3,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#3, Release"
+132,stress,stress__mcp__par_4,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#4, Release"
+133,stress,stress__mcp__t1_5,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#5, Release"
+134,stress,stress__mcp__t2n_6,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#6, Release"
+135,stress,stress_doc__mcp,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,Doctests Release
+136,stress,stress_build__cli,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Test-Build (--no-run, feingranular)"
+137,stress,stress__cli__par_1,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#1, Release"
+138,stress,stress__cli__t1_2,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#2, Release"
+139,stress,stress__cli__t2n_3,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#3, Release"
+140,stress,stress_doc__cli,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,Doctests Release
+141,stress,stress_build__testkit,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Test-Build (--no-run, feingranular)"
+142,stress,stress__testkit__par_1,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#1, Release"
+143,stress,stress__testkit__t1_2,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#2, Release"
+144,stress,stress__testkit__t2n_3,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#3, Release"
+145,stress,stress_doc__testkit,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,Doctests Release
+146,stress,stress_build__infer-http,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Test-Build (--no-run, feingranular)"
+147,stress,stress__infer-http__par_1,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#1, Release"
+148,stress,stress__infer-http__t1_2,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#2, Release"
+149,stress,stress__infer-http__t2n_3,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#3, Release"
+150,stress,stress_doc__infer-http,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,Doctests Release
+151,stress,stress_build__contextra,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Test-Build (--no-run, feingranular)"
+152,stress,stress__contextra__par_1,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#1, Release"
+153,stress,stress__contextra__t1_2,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#2, Release"
+154,stress,stress__contextra__t2n_3,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#3, Release"
+155,stress,stress_doc__contextra,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,Doctests Release
+156,stress,stress_build__arch-tests,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Test-Build (--no-run, feingranular)"
+157,stress,stress__arch-tests__par_1,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#1, Release"
+158,stress,stress__arch-tests__t1_2,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#2, Release"
+159,stress,stress__arch-tests__t2n_3,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#3, Release"
+160,stress,stress_doc__arch-tests,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,Doctests Release
+161,stress,stress_build__bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Test-Build (--no-run, feingranular)"
+162,stress,stress__bench__par_1,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#1, Release"
+163,stress,stress__bench__t1_2,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#2, Release"
+164,stress,stress__bench__t2n_3,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#3, Release"
+165,stress,stress_doc__bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,Doctests Release
+166,stress,stress_build__e2e,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Test-Build (--no-run, feingranular)"
+167,stress,stress__e2e__par_1,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#1, Release"
+168,stress,stress__e2e__t1_2,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#2, Release"
+169,stress,stress__e2e__t2n_3,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#3, Release"
+170,stress,stress_doc__e2e,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,Doctests Release
+171,stress,stress_build__storebench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Test-Build (--no-run, feingranular)"
+172,stress,stress__storebench__par_1,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf par#1, Release"
+173,stress,stress__storebench__t1_2,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t1#2, Release"
+174,stress,stress__storebench__t2n_3,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,"Stress-Einzellauf t2n#3, Release"
+175,stress,stress_doc__storebench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,Doctests Release
+176,bench,bench__bench__competitive_kv,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-bench --bench competitive_kv --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 30 min/Gruppe"
+177,bench,bench__bench__engine_core_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-bench --bench engine_core_bench --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 20 min/Gruppe"
+178,bench,bench__bench__erasure_chain,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-bench --bench erasure_chain --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 10 min/Gruppe"
+179,bench,bench__bench__ingest_e2e,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-bench --bench ingest_e2e --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 20 min/Gruppe"
+180,bench,bench__bench__recovery_sigkill,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-bench --bench recovery_sigkill --locked,eigenes main: Binary direkt mit Guards + Metrik-Extraktion
+181,bench,bench__crypto__crypto_benchmarks,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-crypto --bench crypto_benchmarks --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 20 min/Gruppe"
+182,bench,bench__infer-http__ollama_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-infer-http --bench ollama_bench --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 20 min/Gruppe"
+183,bench,bench__ingest__bm_ingest,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-ingest --bench bm_ingest --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 20 min/Gruppe"
+184,bench,bench__simd__simd_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-simd --bench simd_bench --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 20 min/Gruppe"
+185,bench,bench__store__block_cache_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-store --bench block_cache_bench --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 20 min/Gruppe"
+186,bench,bench__store__lsm_commit_probe_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-store --bench lsm_commit_probe_bench --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 20 min/Gruppe"
+187,bench,bench__store__lsm_concurrency_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-store --bench lsm_concurrency_bench --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 25 min/Gruppe"
+188,bench,bench__store__memtable_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-store --bench memtable_bench --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 20 min/Gruppe"
+189,bench,bench__store__redb_comparative_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-store --bench redb_comparative_bench --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 20 min/Gruppe"
+190,bench,bench__store__sstable_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-store --bench sstable_bench --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 20 min/Gruppe"
+191,bench,bench__store__txn_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-store --bench txn_bench --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 20 min/Gruppe"
+192,bench,bench__store__wal_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-store --bench wal_bench --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 20 min/Gruppe"
+193,bench,bench__sys__sys_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-sys --bench sys_bench --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 20 min/Gruppe"
+194,bench,bench__testkit__testkit_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-testkit --bench testkit_bench --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 20 min/Gruppe"
+195,bench,bench__text__text_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-text --bench text_bench --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 20 min/Gruppe"
+196,bench,bench__types__types_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-types --bench types_bench --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 20 min/Gruppe"
+197,bench,bench__vector__distance_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-vector --bench distance_bench --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 20 min/Gruppe"
+198,bench,bench__vector__hnsw_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-vector --bench hnsw_bench --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 20 min/Gruppe"
+199,bench,bench__vector__hnsw_insert_bench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo bench -p contextra-vector --bench hnsw_insert_bench --locked -- --warm-up-time 0.5 --measurement-time 1.5 --sample-size 25 --noplot,"Criterion feingranular, Budget 20 min/Gruppe"
+200,harness,harness_build,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo build --release -p contextra-bench --bins --features external-benchmarks --locked,
+201,harness,harness_cli_probe,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+202,harness,harness_synthetisch,PENDING,,0.0,0.0,0.0,0.0,,[],,,,<REPO>/target/release/contextra-bench,Szenario A/B; validiert Fixture/n/Reranking (schreibt benchmarks/results im Arbeitsverzeichnis)
+203,harness,harness_bm25_de_mini,PENDING,,0.0,0.0,0.0,0.0,,[],,,,<REPO>/target/release/contextra-bench --de-mini <REPO>/benchmarks/data/de_mini,BM25 auf de_mini; kein Hybrid-Vergleich
+204,harness,harness_ann_synthetisch,PENDING,,0.0,0.0,0.0,0.0,,[],,,,<REPO>/target/release/contextra-bench --ann,Zufallsvektoren (Diagnose): Recall@10 und QPS je ef_search
+205,harness,harness_scale__2000,PENDING,,0.0,0.0,0.0,0.0,,[],,,,<REPO>/target/release/scale-100k --docs 2000 --step 1000 --dim 128 --seed 42 --out <REPO>/evidence/bench-20261229T083303Z-d1ee72562/harness/scale__2000.json,"Einfuegerate, Such-Perzentile und RSS bis 2000 Dok., dim 128, Speicherlimit"
+206,harness,harness_scale__10000,PENDING,,0.0,0.0,0.0,0.0,,[],,,,<REPO>/target/release/scale-100k --docs 10000 --step 2000 --dim 128 --seed 42 --out <REPO>/evidence/bench-20261229T083303Z-d1ee72562/harness/scale__10000.json,"Einfuegerate, Such-Perzentile und RSS bis 10000 Dok., dim 128, Speicherlimit"
+207,harness,harness_scale__30000,PENDING,,0.0,0.0,0.0,0.0,,[],,,,<REPO>/target/release/scale-100k --docs 30000 --step 10000 --dim 128 --seed 42 --out <REPO>/evidence/bench-20261229T083303Z-d1ee72562/harness/scale__30000.json,"Einfuegerate, Such-Perzentile und RSS bis 30000 Dok., dim 128, Speicherlimit"
+208,harness,harness_r1_measure,PENDING,,0.0,0.0,0.0,0.0,,[],,,,<REPO>/target/release/r1-measure --phase all --docs 10000 --queries 500 --data-dir <REPO>/evidence/bench-20261229T083303Z-d1ee72562/harness/work_r1_clean --out <REPO>/evidence/bench-20261229T083303Z-d1ee72562/harness/r1_measure.json --stufen,"r1-measure (sauberes Schliessen, docs=10000)"
+209,harness,harness_r1_measure_wal_rest,PENDING,,0.0,0.0,0.0,0.0,,[],,,,<REPO>/target/release/r1-measure --phase all --docs 10000 --queries 500 --mit-wal-rest --data-dir <REPO>/evidence/bench-20261229T083303Z-d1ee72562/harness/work_r1_wal --out <REPO>/evidence/bench-20261229T083303Z-d1ee72562/harness/r1_measure_wal_rest.json --stufen,"r1-measure (--mit-wal-rest, docs=10000)"
+210,harness,storebench_build,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo build --release --locked -p storebench,
+211,harness,harness_storebench,PENDING,,0.0,0.0,0.0,0.0,,[],,,,<REPO>/target/release/storebench all --count 10000 --repeats 5 --settle-secs 0 --write-docs 500 --crash-cycles 50 --crash-acks 200 --out <REPO>/evidence/bench-20261229T083303Z-d1ee72562/harness/storebench.json --entscheidung <REPO>/evidence/bench-20261229T083303Z-d1ee72562/harness/storebench_ENTSCHEIDUNG.md --stages --allow-short,"storebench (SQLite-Vergleich, search_under_load, count=10000)"
+212,deep,loom__engine,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+213,deep,loom__store,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+214,deep,loom__testkit,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+215,deep,loom__vector,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+216,deep,nightly_tooling,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+217,deep,miri__simd__sb,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+218,deep,miri__simd__tb,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+219,deep,miri__store__sb,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+220,deep,miri__store__tb,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+221,deep,miri__sys__sb,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+222,deep,miri__sys__tb,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+223,deep,san__asan__simd,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+224,deep,san__asan__store,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+225,deep,san__asan__sys,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+226,deep,san__asan__vector,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+227,deep,san__tsan__engine,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+228,deep,san__tsan__store,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+229,deep,san__tsan__vector,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+230,deep,fuzz_tooling,PENDING,,0.0,0.0,0.0,0.0,,[],,,,,
+231,deep,fuzz__crypto__decrypt_fuzz,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run decrypt_fuzz -- -max_total_time=45 -rss_limit_mb=2048,
+232,deep,fuzz__ingest__fuzz_detect,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_detect -- -max_total_time=45 -rss_limit_mb=2048,
+233,deep,fuzz__ingest__fuzz_docx,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_docx -- -max_total_time=45 -rss_limit_mb=2048,
+234,deep,fuzz__ingest__fuzz_email,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_email -- -max_total_time=45 -rss_limit_mb=2048,
+235,deep,fuzz__ingest__fuzz_pdf,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_pdf -- -max_total_time=45 -rss_limit_mb=2048,
+236,deep,fuzz__ingest__fuzz_pipeline,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_pipeline -- -max_total_time=45 -rss_limit_mb=2048,
+237,deep,fuzz__ingest__fuzz_safe_archive,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_safe_archive -- -max_total_time=45 -rss_limit_mb=2048,
+238,deep,fuzz__ingest__fuzz_safe_xml,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_safe_xml -- -max_total_time=45 -rss_limit_mb=2048,
+239,deep,fuzz__ingest__fuzz_text,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_text -- -max_total_time=45 -rss_limit_mb=2048,
+240,deep,fuzz__mcp__fuzz_jsonrpc_parsing,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_jsonrpc_parsing -- -max_total_time=45 -rss_limit_mb=2048,
+241,deep,fuzz__mcp__fuzz_prompt_injection_guard,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_prompt_injection_guard -- -max_total_time=45 -rss_limit_mb=2048,
+242,deep,fuzz__store__fuzz_compaction_interleave,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_compaction_interleave -- -max_total_time=45 -rss_limit_mb=2048,
+243,deep,fuzz__store__fuzz_csg2_decode,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_csg2_decode -- -max_total_time=45 -rss_limit_mb=2048,
+244,deep,fuzz__store__fuzz_inspect_frame_slice,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_inspect_frame_slice -- -max_total_time=45 -rss_limit_mb=2048,
+245,deep,fuzz__store__fuzz_manifest_load,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_manifest_load -- -max_total_time=45 -rss_limit_mb=2048,
+246,deep,fuzz__store__fuzz_memtable_concurrent,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_memtable_concurrent -- -max_total_time=45 -rss_limit_mb=2048,
+247,deep,fuzz__store__fuzz_recovery_arbitrary_state,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_recovery_arbitrary_state -- -max_total_time=45 -rss_limit_mb=2048,
+248,deep,fuzz__store__fuzz_sstable_binary_search,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_sstable_binary_search -- -max_total_time=45 -rss_limit_mb=2048,
+249,deep,fuzz__store__fuzz_sstable_block_footer,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_sstable_block_footer -- -max_total_time=45 -rss_limit_mb=2048,
+250,deep,fuzz__store__fuzz_tenant_codec,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_tenant_codec -- -max_total_time=45 -rss_limit_mb=2048,
+251,deep,fuzz__store__fuzz_wal_replay,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_wal_replay -- -max_total_time=45 -rss_limit_mb=2048,
+252,deep,fuzz__store__wal_mutation_chaos,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run wal_mutation_chaos -- -max_total_time=45 -rss_limit_mb=2048,
+253,deep,fuzz__store__wal_roundtrip,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run wal_roundtrip -- -max_total_time=45 -rss_limit_mb=2048,
+254,deep,fuzz__text__fuzz_bm25_tokenize,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_bm25_tokenize -- -max_total_time=45 -rss_limit_mb=2048,
+255,deep,fuzz__types__fuzz_byte_reader,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run fuzz_byte_reader -- -max_total_time=45 -rss_limit_mb=2048,
+256,deep,fuzz__vector__hnsw_insert_search,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo +nightly fuzz run hnsw_insert_search -- -max_total_time=45 -rss_limit_mb=2048,
+257,deep,loom_gate,PENDING,,0.0,0.0,0.0,0.0,,[],,,,"bash -c RUSTFLAGS=""--cfg contextra_loom"" cargo test -p contextra-store --locked --release --test loom_gate",Loom-Gate loom_gate (store)
+258,deep,power_loss__p6_full_single_op,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo test --release -p contextra-store --locked --test core -- --ignored p6_full_single_op,Stromausfall-Gate D-183 (p6_full_single_op)
+259,deep,power_loss__p6_full_batch,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo test --release -p contextra-store --locked --test core -- --ignored p6_full_batch,Stromausfall-Gate D-183 (p6_full_batch)
+260,deep,power_loss__p6_full_segment_rollover,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo test --release -p contextra-store --locked --test core -- --ignored p6_full_segment_rollover,Stromausfall-Gate D-183 (p6_full_segment_rollover)
+261,deep,power_loss__p6_full_group_commit,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo test --release -p contextra-store --locked --test core -- --ignored p6_full_group_commit,Stromausfall-Gate D-183 (p6_full_group_commit)
+262,deep,power_loss__p6_full_aead,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo test --release -p contextra-store --locked --test core -- --ignored p6_full_aead,Stromausfall-Gate D-183 (p6_full_aead)
+263,deep,e2e_release_build,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo build --release --locked -p contextra-cli,Release-Binary für E2E
+264,deep,e2e_acceptance,PENDING,,0.0,0.0,0.0,0.0,,[],,,,cargo test -p contextra-e2e --features acceptance --locked,E2E-0 bis E2E-3 (tests/e2e/README.md)

@@ -1,0 +1,13 @@
+{
+  "pid": 4628,
+  "updated_at": "2026-12-29T16:00:27+00:00",
+  "epoch": 1798560027.13,
+  "step_idx": 58,
+  "step_name": "stress__mcp",
+  "status": "RUNNING",
+  "final": false,
+  "stop_reason": "",
+  "mem_available_mb": 6483.8,
+  "swap_used_mb": 916.1,
+  "psi_memory": null
+}

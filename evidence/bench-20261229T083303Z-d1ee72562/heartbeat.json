@@ -1,0 +1,13 @@
+{
+  "pid": 4070,
+  "updated_at": "2026-12-29T08:33:29+00:00",
+  "epoch": 1798533209.877,
+  "step_idx": 5,
+  "step_name": "build__bench__competitive_kv",
+  "status": "RUNNING",
+  "final": false,
+  "stop_reason": "",
+  "mem_available_mb": 6542.7,
+  "swap_used_mb": 0.0,
+  "psi_memory": null
+}
