@@ -3,8 +3,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use contextra::{
-    compliance, open, CollectionName, ContextraError, DocKey, DocumentWrite, EraseStage,
-    ErasureEvidence, ExpectedVersion, IngestChunk, ManifestSource, RecordFlags, SourceEraseOptions,
+    compliance, erase_tenant, open, CollectionName, ContextraError, DocKey, DocumentWrite,
+    EraseStage, ErasureEvidence, ExpectedVersion, IngestChunk, ManifestSource, RecordFlags,
+    SourceEraseOptions,
 };
 
 const COL: &str = "notizen";
@@ -208,5 +209,39 @@ async fn set_hold_erfasst_auch_das_ausgeblendete_geschwister() {
         matches!(unbekannt, Err(ContextraError::NotFound(_))),
         "{unbekannt:?}"
     );
+    db.close().await.unwrap();
+}
+
+/// `B-749e`: `purge` und `erase_tenant` melden keinen Löscherfolg, solange eine verlangte
+/// Löschung unter Hold zurücksteht.
+#[tokio::test]
+async fn purge_unter_hold_meldet_restricted() {
+    let data = tempfile::tempdir().unwrap();
+    let docs = tempfile::tempdir().unwrap();
+    let source = write_source(
+        docs.path(),
+        "purge.txt",
+        "Akte unter Hold mit eindeutiger Marke purge-hold-gamma-17.",
+    );
+
+    let db = open(data.path()).await.unwrap();
+    db.ingest_path(&col_name(), &source).await.unwrap();
+    compliance(&db)
+        .set_hold(COL, &source, "h1", "Pruefung")
+        .await
+        .unwrap();
+    db.delete_source(&col_name(), &source, false).await.unwrap();
+
+    let report = db.purge().await.unwrap();
+    assert_eq!(report.stage, Some(EraseStage::Restricted), "{report:?}");
+    let tenant = erase_tenant(&db, false).await;
+    assert!(tenant.is_err(), "erase_tenant umgeht den Hold: {tenant:?}");
+
+    compliance(&db)
+        .release_hold(COL, &source, "h1")
+        .await
+        .unwrap();
+    let report = db.purge().await.unwrap();
+    assert_eq!(report.stage, Some(EraseStage::Purged), "{report:?}");
     db.close().await.unwrap();
 }

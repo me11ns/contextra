@@ -9,12 +9,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use contextra_engine::{
-    CollectionHandle, Engine, EngineConfig, EraseStage, EraseTarget, ErasureEvidence,
+    CollectionHandle, Engine, EngineConfig, EraseOptions, EraseStage, EraseTarget, ErasureEvidence,
     ExpectedVersion, SecretString,
 };
 use contextra_store::LsmConfig;
 use contextra_testkit::crash_vfs::{CrashPolicy, CrashVfs};
-use contextra_types::{AwaitLevel, ContextraError, DeploymentProfile};
+use contextra_types::{AwaitLevel, ContextraError, DeploymentProfile, TenantId};
 use support::*;
 
 const CANARY: &str = "zzhaltemich4711";
@@ -224,6 +224,58 @@ async fn ausgeblendetes_dokument_laesst_sich_halten_klartext() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ausgeblendetes_dokument_laesst_sich_halten_verschluesselt() {
     hold_on_hidden(true).await;
+}
+
+/// `B-749e`: Ein lebend gehaltenes Dokument mit verlangter Löschung ist nur gesperrt, nie
+/// ausgeblendet. `purge_retired` darf trotzdem nie `Purged` melden, auch nicht nach Neustart
+/// oder neben anderer, ausführbarer Arbeit.
+async fn purge_on_restricted(encrypted: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, col) = setup(dir.path(), encrypted).await;
+    col.set_hold(&key("a"), "az-1", "az").await.unwrap();
+    assert_eq!(erase(&col, "a").await.unwrap(), EraseStage::Restricted);
+    assert_eq!(
+        col.purge_retired().await.unwrap().stage,
+        EraseStage::Restricted,
+        "ohne andere Arbeit"
+    );
+    col.delete(&key("b"), ExpectedVersion::Any).await.unwrap();
+    assert_eq!(
+        col.purge_retired().await.unwrap().stage,
+        EraseStage::Restricted,
+        "neben anderer Arbeit"
+    );
+    drop(col);
+    engine.close().await.unwrap();
+
+    let (engine, col) = reopen(cfg(dir.path(), encrypted)).await;
+    assert_eq!(
+        col.purge_retired().await.unwrap().stage,
+        EraseStage::Restricted,
+        "nach Neustart"
+    );
+    let tenant = engine
+        .erase_tenant(TenantId::SYSTEM, &EraseOptions::default())
+        .await;
+    assert!(tenant.is_err(), "erase_tenant umgeht den Hold: {tenant:?}");
+    assert_hidden_and_restricted(&col, "nach abgelehntem erase_tenant").await;
+    if !encrypted {
+        assert!(holds_bytes(dir.path(), CANARY), "gehaltene Daten fehlen");
+    }
+    col.release_hold(&key("a"), "az-1").await.unwrap();
+    assert_eq!(col.purge_retired().await.unwrap().stage, EraseStage::Purged);
+    drop(col);
+    engine.close().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn purge_retired_meldet_gesperrte_loeschung_nie_purged_klartext() {
+    purge_on_restricted(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn purge_retired_meldet_gesperrte_loeschung_nie_purged_verschluesselt() {
+    purge_on_restricted(true).await;
 }
 
 /// Fail-closed: Ist `holds.bin` beschädigt, wird nichts als gelöscht gemeldet und nichts
