@@ -52,14 +52,14 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
   - `src/runtime_helpers.rs` (237 L, re-exportiert in `src/lib.rs`): bündelt `APP_DIR`/`LEGACY_DIR`/`DATA_DIR_VAR`/`Platform`/`DataDirError`/`default_data_dir`/`resolve_data_dir`, `shutdown_signal`, `EXIT_FINDING`/`close_conflict_message` sowie Lösch-Label-Helfer (`disk_check_label`, `stage_label`, `has_legal_hold`, `held_stage`, `shown_stage`, `exception_labels`, `report_exceptions`).
   - `src/validation.rs::validate_collection_name`: delegiert nach expliziter Prüfung von `\0`, `:`, `/` an `contextra_types::CollectionName::try_new` (1..=64 ASCII, kein führendes `_`/`__`; Test `validate_collection_name_delegates_to_collection_name_rules`).
 
-## Stand 2026-12-28 (OPT-Fassade, ohne Cargo, nur statisch geprüft)
+## Stand 2026-12-29 (OPT-Fassade, geprüft)
 
-- **`B-827` (behoben, Test noch nicht gelaufen):** `contextra_erase_status` brach bei einem Dokument unter Sperre (`ErasureEvidence::Restricted`) mit „unbekannter Löschbeleg“ ab. Jetzt `state: "restricted"`, `purged: false`. Test: `tests.rs::d231_hold_zyklus_set_restricted_state_release_purged`.
+- **`B-827` (behoben, Test ohne Fix rot, mit Fix grün):** `contextra_erase_status` brach bei einem Dokument unter Sperre (`ErasureEvidence::Restricted`) mit „unbekannter Löschbeleg“ ab. Jetzt `state: "restricted"`, `purged: false`. Test: `tests.rs::d231_hold_zyklus_set_restricted_state_release_purged`.
 - `runtime_helpers::{open_store, serve_until_closed, ServeError}` sind Öffnen und Lauf von `contextra mcp` und `contextra-mcp-server`; neue Abbau- oder Abschlussschritte nur dort. Kein Wechsel auf `rmcp`: Transport und Dispatch bleiben eigen.
 - Parse-Fehler, Zeilengrenze und EOF während `erase` prüfen Tests über `run_io` bzw. `serve_io_until_closed` (`src/tests.rs`); sie ersetzen zwei Tests, die ihre Antwort selbst bauten.
 - Nachholen (`backfill_pending`) fehlt in `contextra-mcp-server` ohne Wirkung: Im Release baut es keinen Embedding-Provider (nur `mock` unter `test-utils`).
 - Löschfreigabe prüfen nur `require_erase_enabled`/`require_confirmed_erase`; `query`-Grenzen nur `validation::query_arg`.
 - `LlmConfig`, `create_llm_text_generator` und `MockLlmGenerator` haben keinen Aufrufer außerhalb ihrer Tests und bleiben: `D-225` führt das als offen, Stufe 2 ist für 1.2 geplant.
-- **`B-828` (behoben, Tests noch nicht gelaufen):** `contextra-mcp-server` wertet `CONTEXTRA_PROFILE` wie `contextra mcp` aus (`runtime_helpers::resolve_profile`, `open_store`, `serve_until_closed`); ein unbekannter oder nicht lesbarer Wert bricht den Start ab. Tests: `b828_profil_der_umgebung_bestimmt_die_loeschfrist` (Binary) und `mcp_test.rs::b828_ungueltiges_profil_bricht_den_start_ab`.
+- **`B-828` (behoben, Tests ohne Fix rot, mit Fix grün):** `contextra-mcp-server` wertet `CONTEXTRA_PROFILE` wie `contextra mcp` aus (`runtime_helpers::resolve_profile`, `open_store`, `serve_until_closed`); ein unbekannter oder nicht lesbarer Wert bricht den Start ab. Tests: `b828_profil_der_umgebung_bestimmt_die_loeschfrist` (Binary) und `mcp_test.rs::b828_ungueltiges_profil_bricht_den_start_ab`.
 - **Embedding-Fingerprint im zweiten Binary (kein Anschluss nötig):** Im Release hat es keinen Provider und schreibt keine Vektoren (`vector` wird abgewiesen). Die Engine vergleicht bei jedem Schreiben mit Vektoren den gebundenen Fingerprint und meldet `ModelMismatch` (`contextra-engine/src/collection/mod.rs`, `upsert_once`). Unter `test-utils` bindet `mock` `mock:768` und scheitert an fremden Collections.
 
