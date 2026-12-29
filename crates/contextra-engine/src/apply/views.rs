@@ -322,7 +322,12 @@ impl TextView {
         analysis: &Analysis,
     ) -> contextra_text::LocalResult<()> {
         // Der Tail kennt die Segmente nicht; ein Slot in beiden zählte doppelt (B-420).
-        if self.segments.as_ref().and_then(|s| s.doc_len(slot)).is_some() {
+        if self
+            .segments
+            .as_ref()
+            .and_then(|s| s.doc_len(slot))
+            .is_some()
+        {
             return Err(contextra_text::TextError::StateConflict(slot.0));
         }
         self.tail.insert(slot, analysis)?;
