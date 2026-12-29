@@ -142,6 +142,7 @@ fn bench_relations_pathrag(c: &mut Criterion) {
     let principal = Principal {
         tenant: TenantId::SYSTEM,
         labels: BTreeSet::new(),
+        require_label: false,
     };
     let opts = ScopeOpts::default();
     let time = TimeScope::default();
