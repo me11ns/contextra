@@ -47,6 +47,8 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 - **Erledigt (`B-115`) — Hex-Helfer auf `contextra_types::encode_hex` umgestellt (`src/packer/mod.rs`, `src/collection/resume.rs`, `src/erasure/driver.rs`):** Lokales `encode_hex8` (Aufrufer Zeilen 175 und 411) in `packer/mod.rs`, `hex_id` (Aufrufer Zeilen 302, 351, 555) in `collection/resume.rs` sowie die `format!("{byte:02x}")`-Schleife in `erasure/driver.rs:marker_key` durch `contextra_types::encode_hex` ersetzt (identisches kleingeschriebenes Hex-Format).
 - **Erledigt — Vereinfachung `RF-Engine-1`** (2026-12-29): `commit/prepare.rs` hat je einen Vorbereitungsweg (`prepare_document`, `manifest_without`) mit `Sealing` ohne `Default`, die bisherigen Funktionen sind Hüllen für `collection/**`; zwei Tests schreiben Ops und Manifest-Bytes beider Wege fest und bestehen auch gegen den alten Produktcode. `apply_batch_inner` verteilt auf eine Funktion je WAL-Operation, `QueryScope` hat einen Bauweg (`build_from`). `views.rs` nicht aufgeteilt (kein Dopplungsgewinn). `ComputePool::try_run` bleibt ohne Nutzer und `pub` (`docs/SPEC-IMPL-8R.md` nennt den Aufruf; eine engere Sichtbarkeit wäre toter Code).
 
+**Übergabe 2026-12-29 (`wt/text-rest`):** `B-420` erledigt (`apply/views.rs:insert_analysis` lehnt Segment-Slots ab, Test `segment_slot_wird_nicht_doppelt_aufgenommen`, `--lib apply::` 34 grün). Ungeprüft: `cargo clippy -p contextra-engine --all-targets --locked -- -D warnings`.
+
 ## Spezifikationen
 
 ### `B-50b`: Eigener `ComputePool` statt `rayon`-in-`tokio` (P1, Code umgesetzt)
