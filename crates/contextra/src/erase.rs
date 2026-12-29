@@ -144,8 +144,8 @@ impl From<bool> for SourceEraseOptions {
 /// Was [`Contextra::erase_batch`](crate::Contextra::erase_batch) löschen soll: Quellen wie beim
 /// Einlesen oder, für Aufrufer mit eigenen Schlüsseln (MCP), Dokumentschlüssel.
 ///
-/// Eine personenbezogene Auflösung (`Person → Quelle/DocKey`) übernimmt die Host-Anwendung
-/// (`B-766`).
+/// Die Auflösung `Person → Quelle/DocKey` bestätigt die Host-Anwendung; Kandidaten liefert
+/// [`find_person`](crate::find_person) (`B-766`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EraseSelection {
     /// Pfade beziehungsweise URIs der Quellen.

@@ -7,6 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod person;
+pub use person::{person, PersonAction, PersonArgs};
+
 use contextra::builder::DeploymentProfile;
 use contextra::{
     AwaitLevel, CollectionName, Contextra, ContextraError, DoctorReport, EraseOptions, EraseReport,
@@ -182,8 +185,16 @@ fn write_durably(path: &Path, content: &[u8]) -> std::io::Result<()> {
         .write(true)
         .create_new(true)
         .open(&temp)?;
-    let written = file
-        .write_all(content)
+    // Berichte und Auskünfte nennen Quellen oder Inhalte: nur für den Eigentümer.
+    #[cfg(unix)]
+    let restricted = {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+    };
+    #[cfg(not(unix))]
+    let restricted = Ok(());
+    let written = restricted
+        .and_then(|()| file.write_all(content))
         .and_then(|()| contextra_sys::durable::sync_file_all(&file))
         .and_then(|()| std::fs::rename(&temp, &target));
     if let Err(e) = written {

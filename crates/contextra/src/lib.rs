@@ -37,6 +37,8 @@ mod erase;
 mod frist;
 mod health;
 mod ingest;
+mod person;
+mod person_match;
 pub mod provider;
 mod purge_schedule;
 mod source_keys;
@@ -85,6 +87,12 @@ pub use erase::{
 pub use frist::{recall_within, search_within, TokioDeadlineTimer};
 pub use health::text_index_incomplete;
 pub use ingest::{chunk_text, FileWarning, IngestReport, SkippedFile, CHUNKER_VERSION};
+pub use person::{
+    export_sources, find_person, ExportChunk, ExportDocument, PersonExport, PersonField, PersonHit,
+    PersonLocation, PersonQuery, PersonSearchReport, PersonUnreadable, DEFAULT_PERSON_HITS,
+    PERSON_SEARCH_NOT_COVERED,
+};
+pub use person_match::MatchKind;
 pub use provider::ProviderStatus;
 pub use purge_schedule::{PurgeDeadline, PurgeSchedule};
 pub use source_keys::mcp_source_uri;
@@ -305,10 +313,9 @@ impl Contextra {
     /// sonst physisch entfernt und der Datenordner nachgeprüft.
     ///
     /// # Betreiberpflicht (`B-766`)
-    /// Die Bibliothek kennt keine Personen- oder Betroffenenkennungen und löscht
-    /// ausschließlich nach Quelle oder Dokumentschlüssel. Die Zuordnung betroffener Personen
-    /// zu allen relevanten Quellen und Dokumentschlüsseln (einschließlich beiläufiger
-    /// Erwähnungen) führt die Host-Anwendung selbst; Originaldateien außerhalb des `data_dir`
+    /// Gelöscht wird ausschließlich nach Quelle oder Dokumentschlüssel. Kandidaten zu einer
+    /// Person schlägt [`find_person`] vor, ohne Vollständigkeitszusage; die Zuordnung
+    /// bestätigt und verantwortet die Host-Anwendung. Originaldateien außerhalb des `data_dir`
     /// entfernt Contextra nicht.
     /// Prüft Bestätigung bei [`DerivedPolicy::Keep`] und Verschlüsselung bei
     /// [`AwaitLevel::CryptoErased`] an genau einer Stelle.
@@ -388,9 +395,9 @@ impl Contextra {
     /// logisch. Eine unbekannte Quelle bricht den Stapel nicht ab.
     ///
     /// # Betreiberpflicht (`B-766`)
-    /// Contextra bietet keine personenbezogene Suche: Die Zuordnung betroffener Personen zu
-    /// den zu löschenden Quellen oder Dokumentschlüsseln (`EraseSelection`) führt die
-    /// Host-Anwendung selbst. Originaldateien außerhalb des `data_dir` bleiben unberührt.
+    /// Die Zuordnung betroffener Personen zu den Quellen oder Dokumentschlüsseln
+    /// (`EraseSelection`) bestätigt die Host-Anwendung; [`find_person`] liefert nur
+    /// Kandidaten. Originaldateien außerhalb des `data_dir` bleiben unberührt.
     ///
     /// # Fehler
     /// `InvalidInput` bei mehr als [`MAX_ERASE_BATCH_DOCS`] Quellen oder Schlüsseln; Commit- und Kernfehler

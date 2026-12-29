@@ -37,7 +37,7 @@ Die Kundengespräche (`B-1220`) beginnen **jetzt**, nicht erst nach Stufe 1.
 | REST, MCP über HTTP | nur stdio | bauen, `rmcp` prüfen | `B-1203` | 1 |
 | Dateifreigabe mit Lösch- und Rechteabgleich | nur einmaliges Einlesen | bauen | `B-1204` | 1 |
 | Rücksicherung ohne Wiederkehr gelöschter Daten | Löschliste mit Nachlauf (`D-193`) | vorhanden; Rest `B-787` | `L-10` | 0 |
-| Auskunft und Löschung zu einer Person | fehlt | bauen | `B-766` | 1 |
+| Auskunft und Löschung zu einer Person | Bibliothek und CLI da, Server fehlt | anbinden | `B-766` | 1 |
 | Chat-Oberfläche, Modelle | fehlt, Nicht-Ziel | an Open WebUI und andere anschließen | `B-1205` | 1 |
 | Gemessene Suchgüte auf Deutsch | fehlt | messen | `B-1069` | 1 |
 | Verwaltung ohne Kommandozeile | fehlt | schmale Seite bauen | `B-1206` | 2 |

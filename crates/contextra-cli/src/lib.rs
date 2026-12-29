@@ -31,6 +31,8 @@ Nutzung:
   contextra erase-tenant [--reason <GRUND>] [--cascade|--keep-derived --confirm-keep-derived] [--data-dir <PFAD>] [--json]
   contextra purge [--data-dir <PFAD>] [--json]
   contextra delete <QUELLE> [--cascade|--keep-derived --confirm-keep-derived] [--data-dir <PFAD>] [--collection <NAME>] [--report <DATEI.json>] [--json]
+  contextra person search [--name <VOLLER NAME>]... [--email <ADRESSE>]... [--id <KENNUNG>]... [--max-hits <N>] [--data-dir <PFAD>] [--json]
+  contextra person export <QUELLE>... --out <DATEI.json> [--collection <NAME>] [--data-dir <PFAD>] [--json]
   contextra hold set <QUELLE> --hold-id <ID> --reason <GRUND> [--collection <NAME>] [--data-dir <PFAD>] [--json]
   contextra hold release <QUELLE> --hold-id <ID> [--collection <NAME>] [--data-dir <PFAD>] [--json]
   contextra hold state <QUELLE> [--collection <NAME>] [--data-dir <PFAD>] [--json]
@@ -55,6 +57,11 @@ angelegt wurde: verschlüsselt ohne Schlüssel und unverschlüsselt mit Schlüss
 Exit-Codes von doctor und wal inspect: 0 gesund, 6 Embedder nicht erreichbar (degradiert),
 7 WAL-Befund (Fehler oder auffälliger Tail). wal repair und reembed sind noch nicht
 verfügbar (B-39, B-26) und enden mit Exit 1, ohne Daten zu verändern.
+
+Personensuche: person search liest alle Collections ohne ACL-Filter (Rolle Datenschutz) und
+  sagt keine Vollständigkeit zu; jeder Treffer ist von einem Menschen zu bestätigen. Weitere
+  Schreibweisen je als eigenes --name angeben. Die Suchbegriffe stehen in der Befehlszeile
+  (Shell-Verlauf, Prozessliste). Exit 6: abgeschnitten oder etwas nicht lesbar.
 
 Hinweis zum Löschen:
   erase entfernt physisch (--stage purged, Standard) oder blendet nur aus (--stage retired:
@@ -373,6 +380,8 @@ pub enum Command {
     DropCollection(DropCollectionArgs),
     /// `contextra erase-tenant`.
     EraseTenant(EraseTenantArgs),
+    /// `contextra person`.
+    Person(commands::PersonArgs),
     /// `contextra hold`.
     Hold(HoldArgs),
     /// `contextra purge`.
@@ -451,6 +460,7 @@ pub fn parse(args: impl Iterator<Item = OsString>) -> Result<Command, &'static s
         }
         Some("erase-tenant") => parse_erase_tenant(args, profile).map(Command::EraseTenant),
         Some("hold") => parse_hold(args, profile).map(Command::Hold),
+        Some("person") => commands::person::parse(args, profile).map(Command::Person),
         Some("purge") => parse_purge(args, profile).map(Command::Purge),
         Some("verify-erased") => parse_verify_erased(args, profile).map(Command::VerifyErased),
         Some("doctor") => parse_doctor(args, profile).map(Command::Doctor),

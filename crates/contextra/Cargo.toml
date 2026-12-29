@@ -90,3 +90,7 @@ path = "tests/ps_acl.rs"
 [[test]]
 name = "loeschliste"
 path = "tests/loeschliste.rs"
+
+[[test]]
+name = "personensuche"
+path = "tests/personensuche.rs"

@@ -59,7 +59,7 @@ Unabhängig davon verdichtet ein geöffneter Store eigene Grabsteine und Altfass
 
 ### 4.2 Zuordnung Person → Quelle
 
-Gelöscht wird nach Quelle oder Dokumentschlüssel. Welche Quellen eine Person betreffen, auch beiläufig erwähnt, muss die Host-Anwendung selbst führen (`B-766`; ebenso in der Rustdoc-API von `crates/contextra/src/lib.rs` und `crates/contextra/src/erase.rs` festgehalten). Ein Dokument mit eigenem Schlüssel findet `verify-erased` nur über diesen Schlüssel, nicht über die Quelle (`B-763`). Die Originaldateien außerhalb des `data_dir` löscht Contextra nicht.
+Gelöscht wird nach Quelle oder Dokumentschlüssel. Welche Quellen eine Person betreffen, schlägt `contextra person search --name "Voller Name" [--email …] [--id …]` vor (`B-766`, `SPEC §9.2`), ohne Vollständigkeitszusage: Ein Mensch prüft jeden Treffer und nimmt Quellen hinzu, die die Suche nicht finden kann (Umschreibungen, Scans ohne Text). Danach `person export <QUELLE>... --collection <NAME> --out <DATEI>` für die Auskunft, `erase` oder `hold set`. Die Auskunft enthält Klartext und ist vom Betreiber zu schützen und zu löschen; die Suchbegriffe stehen im Shell-Verlauf. Ein Dokument mit eigenem Schlüssel findet `verify-erased` nur über diesen Schlüssel, nicht über die Quelle (`B-763`). Die Originaldateien außerhalb des `data_dir` löscht Contextra nicht.
 
 ### 4.3 Sicherungen, Schlüssel, Wiederherstellung
 
@@ -112,4 +112,4 @@ Die folgenden Hinweise dienen der technischen und organisatorischen Einordnung b
 
 ## 6. Soll (nicht zugesagt, nicht verfügbar)
 
-Löschabgleich mit der Quelle (`B-1204`), Personensuche mit bestätigter Trefferliste (`B-766`), Server mit eigenem Fristtakt (`B-1202`). Stand: [`BACKLOG.md`](../BACKLOG.md).
+Löschabgleich mit der Quelle (`B-1204`), Personensuche am Server (`B-766`), Server mit eigenem Fristtakt (`B-1202`). Stand: [`BACKLOG.md`](../BACKLOG.md).

@@ -84,7 +84,7 @@ struct DeleteReportJson {
 
 /// Fremdtext für das Terminal: Steuerzeichen außer Zeilenumbruch und Tabulator könnten die
 /// Anzeige umschreiben. JSON maskiert sie selbst.
-fn printable(text: &str) -> String {
+pub(crate) fn printable(text: &str) -> String {
     text.chars()
         .map(|c| {
             if c.is_control() && c != '\n' && c != '\t' {
@@ -101,7 +101,7 @@ fn stage_or_none(stage: Option<EraseStage>) -> &'static str {
     stage.map_or("none", stage_label)
 }
 
-fn to_json<T: Serialize>(value: &T) -> Result<String, CliError> {
+pub(crate) fn to_json<T: Serialize>(value: &T) -> Result<String, CliError> {
     serde_json::to_string(value).map_err(|e| {
         CliError::internal(
             format!("JSON-Serialisierung fehlgeschlagen: {e}"),
