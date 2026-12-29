@@ -438,6 +438,15 @@ pub(crate) fn encode_resolved_scope(scope: &ResolvedScope) -> Result<Vec<u8>, Er
     Ok(out)
 }
 
+/// Die 0 ist [`TenantId::SYSTEM`] und gültig; `try_new` lehnt sie nur für Benutzer ab. Ein
+/// abgelehnter Plan sperrt beim nächsten Öffnen den ganzen Store (fail-closed).
+fn decode_tenant(raw: u64) -> Result<TenantId, ErasureError> {
+    if raw == 0 {
+        return Ok(TenantId::SYSTEM);
+    }
+    TenantId::try_new(raw).map_err(|_| ErasureError::Io("invalid tenant id".into()))
+}
+
 pub(crate) fn decode_resolved_scope(blob: &[u8]) -> Result<ResolvedScope, ErasureError> {
     let mut r = ByteReader::new(blob);
     let id = ErasureId(r.read_arr32_or_16()?);
@@ -477,8 +486,7 @@ pub(crate) fn decode_resolved_scope(blob: &[u8]) -> Result<ResolvedScope, Erasur
         match tag {
             1 => {
                 let tenant_raw = r.read_u64()?;
-                let tenant = TenantId::try_new(tenant_raw)
-                    .map_err(|_| ErasureError::Io("invalid tenant id".into()))?;
+                let tenant = decode_tenant(tenant_raw)?;
                 let clen = r.read_u32()? as usize;
                 let cbytes = r.read_bytes(clen)?;
                 let collection = std::str::from_utf8(cbytes)
@@ -498,8 +506,7 @@ pub(crate) fn decode_resolved_scope(blob: &[u8]) -> Result<ResolvedScope, Erasur
             }
             2 => {
                 let tenant_raw = r.read_u64()?;
-                let tenant = TenantId::try_new(tenant_raw)
-                    .map_err(|_| ErasureError::Io("invalid tenant id".into()))?;
+                let tenant = decode_tenant(tenant_raw)?;
                 let clen = r.read_u32()? as usize;
                 let cbytes = r.read_bytes(clen)?;
                 let collection = std::str::from_utf8(cbytes)
@@ -509,8 +516,7 @@ pub(crate) fn decode_resolved_scope(blob: &[u8]) -> Result<ResolvedScope, Erasur
             }
             3 => {
                 let tenant_raw = r.read_u64()?;
-                let tenant = TenantId::try_new(tenant_raw)
-                    .map_err(|_| ErasureError::Io("invalid tenant id".into()))?;
+                let tenant = decode_tenant(tenant_raw)?;
                 docs.push(DocScope::Tenant { tenant });
             }
             _ => return Err(ErasureError::Io("invalid DocScope tag".into())),

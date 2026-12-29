@@ -1002,3 +1002,32 @@ async fn test_jrn_codec_trailing_bytes_and_nonzero_after_zero_len() {
     assert!(res.corrupt);
     assert!(res.journal.is_poisoned());
 }
+
+/// `B-589`-Umfeld: Die eingebettete Bibliothek arbeitet unter `TenantId::SYSTEM`. Ein Plan,
+/// den der Decoder ablehnt, sperrt beim nächsten Öffnen den ganzen Store (fail-closed).
+#[test]
+fn plan_fuer_system_mandanten_ist_wieder_lesbar() {
+    let tenant = TenantId::SYSTEM;
+    let collection = "akte".to_string();
+    for doc in [
+        DocScope::Set {
+            tenant,
+            collection: collection.clone(),
+            docs: std::collections::BTreeSet::new(),
+        },
+        DocScope::Collection { tenant, collection },
+        DocScope::Tenant { tenant },
+    ] {
+        let scope = ResolvedScope {
+            id: sample_id(0x44),
+            target_kind: TargetKind::Tenant,
+            keys: KeyScope::default(),
+            docs: vec![doc],
+            plan_hash: [0x55; 32],
+            unprovenanced: 0,
+            expected_layers: Vec::new(),
+        };
+        let blob = encode_resolved_scope(&scope).unwrap();
+        assert_eq!(decode_resolved_scope(&blob).unwrap().docs, scope.docs);
+    }
+}
