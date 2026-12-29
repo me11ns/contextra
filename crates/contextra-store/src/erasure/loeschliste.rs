@@ -456,8 +456,8 @@ impl Stand {
     }
 }
 
-#[cfg(test)]
 #[allow(clippy::unwrap_used)]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::io_seam::RealFs;
