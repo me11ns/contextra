@@ -33,9 +33,11 @@ scale = _load("bench_scale_mf", "bench_scale.py")
 verify = _load("bench_verify_mf", "bench_verify.py")
 colab = _load("colab_bench_mf", "colab_bench.py")
 
+from bench_lib.lauf import basis  # noqa: E402
+
 
 def step(name="bench__store__wal", status="PASS", group="bench"):
-    s = runner.Step(group, name)
+    s = basis.Step(group, name)
     s.status = status
     return s
 
@@ -49,7 +51,7 @@ class RoteSchritteTest(unittest.TestCase):
     def _agg(self, status, smoke=False):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td)
-            runner.put_data(out, "bench", "bench__store__wal",
+            basis.put_data(out, "bench", "bench__store__wal",
                             [criterion_row("bench__store__wal", r) for r in (1, 2, 3)])
             s = step(status=status)
             s.quality = "CLEAN"
@@ -91,8 +93,8 @@ class AlteAusgabenTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td)
             (out / "logs").mkdir()
-            runner.put_data(out, "bench", "bench__store__wal", [criterion_row("bench__store__wal", 1)])
-            runner.put_data(out, "scale", "bench__store__wal", {"intervals": []})
+            basis.put_data(out, "bench", "bench__store__wal", [criterion_row("bench__store__wal", 1)])
+            basis.put_data(out, "scale", "bench__store__wal", {"intervals": []})
             crit = out / "criterion" / "x" / "run1"
             crit.mkdir(parents=True)
             results = out / "harness" / "work" / "benchmarks" / "results"
@@ -100,24 +102,24 @@ class AlteAusgabenTest(unittest.TestCase):
             (results / "beir_results.json").write_text("{}")
             sj = out / "harness" / "scale.json"
             sj.write_text("{}")
-            s = runner.Step("harness", "bench__store__wal", crit_base=out / "criterion" / "x",
+            s = basis.Step("harness", "bench__store__wal", crit_base=out / "criterion" / "x",
                             cwd=out / "harness" / "work", env={"_SCALE_OUT": str(sj)}, dep="build__rot")
             ctx = SimpleNamespace(outdir=out, args=SimpleNamespace(resume="x"), cargo_ok=None)
             runner.run_step(s, 0, ctx, {"build__rot": step("build__rot", "FAIL", "build")})
             self.assertEqual(s.status, "SKIPPED")
-            self.assertEqual(runner.get_data(out, "bench"), [])
-            self.assertEqual(runner.get_data(out, "scale"), [])
+            self.assertEqual(basis.get_data(out, "bench"), [])
+            self.assertEqual(basis.get_data(out, "scale"), [])
             for p in (crit, results, sj):
                 self.assertFalse(p.exists(), str(p))
 
     def test_feingranulare_fortsetzung_behaelt_ihren_fortschritt(self):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td)
-            runner.put_data(out, "bench", "bench__store__wal", [criterion_row("bench__store__wal", 1)])
-            runner.put_data(out, "fine_bench_progress", "bench__store__wal", {"completed": []})
+            basis.put_data(out, "bench", "bench__store__wal", [criterion_row("bench__store__wal", 1)])
+            basis.put_data(out, "fine_bench_progress", "bench__store__wal", {"completed": []})
             s = step()
             runner.purge_step_outputs(s, SimpleNamespace(outdir=out, args=SimpleNamespace(resume="x")))
-            self.assertEqual(len(runner.get_data(out, "bench")), 1)
+            self.assertEqual(len(basis.get_data(out, "bench")), 1)
 
 
 class LeereErgebnisseTest(unittest.TestCase):
@@ -131,7 +133,7 @@ class LeereErgebnisseTest(unittest.TestCase):
 
     def test_synthetisch_ohne_ergebnisdateien(self):
         with tempfile.TemporaryDirectory() as td:
-            s = runner.Step("harness", "harness_synthetisch", cwd=Path(td))
+            s = basis.Step("harness", "harness_synthetisch", cwd=Path(td))
             runner.post_synthetic(s, "", self._ctx(td), 0)
             self.assertTrue(s.force_fail)
 
@@ -139,7 +141,7 @@ class LeereErgebnisseTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "r1.json"
             out.write_text(json.dumps({"docs": 10, "metrics": []}))
-            s = runner.Step("harness", "harness_r1_measure", env={"_R1_OUT": str(out)})
+            s = basis.Step("harness", "harness_r1_measure", env={"_R1_OUT": str(out)})
             runner.post_r1_measure(s, "", self._ctx(td), 0)
             self.assertTrue(s.force_fail)
 
@@ -154,7 +156,7 @@ class LeereErgebnisseTest(unittest.TestCase):
                 out.write_text(json.dumps({"repeats": 5, "contextra": {
                     "cold_start_total_ms": ok, "search_1t_p50_ms": ok, "write_docs_per_sec": ok,
                     "erasure_hits": erasure, "search_under_load": {"status": "ok", "data": {}}, "crash": crash}}))
-                s = runner.Step("harness", "harness_storebench", env={"_STOREBENCH_OUT": str(out)})
+                s = basis.Step("harness", "harness_storebench", env={"_STOREBENCH_OUT": str(out)})
                 runner.post_storebench(s, "", self._ctx(td), 0)
                 self.assertTrue(s.force_fail, s.detail)
                 self.assertIn("nicht gemessen", s.detail)

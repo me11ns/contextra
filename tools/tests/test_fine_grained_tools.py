@@ -18,6 +18,8 @@ runner = importlib.util.module_from_spec(_RUNNER_SPEC)
 sys.modules[_RUNNER_SPEC.name] = runner
 _RUNNER_SPEC.loader.exec_module(runner)
 
+from bench_lib.lauf import basis, konstanten  # noqa: E402
+
 
 class FineGrainedCliSmokeTest(unittest.TestCase):
     def test_all_tool_scripts_respond_to_help(self):
@@ -71,10 +73,10 @@ class FineGrainedCliSmokeTest(unittest.TestCase):
 
 class MasterRunnerHardeningTest(unittest.TestCase):
     def test_laptop_profile_exists_and_uses_safe_defaults(self):
-        self.assertIn("laptop", runner.PROFILES)
-        self.assertIn("eco", runner.PROFILES)
-        self.assertTrue(runner.PROFILES["laptop"]["stress_fast_build"])
-        self.assertEqual(runner.PROFILES["laptop"]["repeat"], 3)
+        self.assertIn("laptop", konstanten.PROFILES)
+        self.assertIn("eco", konstanten.PROFILES)
+        self.assertTrue(konstanten.PROFILES["laptop"]["stress_fast_build"])
+        self.assertEqual(konstanten.PROFILES["laptop"]["repeat"], 3)
 
     def test_resting_swap_does_not_block_without_strict_gate(self):
         with tempfile.TemporaryDirectory() as td:
@@ -102,7 +104,7 @@ class MasterRunnerHardeningTest(unittest.TestCase):
                 target_dir=base / "repo" / "target",
                 data_dir=base / "data",
                 args=args,
-                prof=runner.PROFILES["laptop"],
+                prof=konstanten.PROFILES["laptop"],
                 ncpu=8, profile_name="laptop", profile_reasons=[], min_mem_avail_mb=0, swap_thrash_limit=0, thermal_pause_c=95.0, thermal_abort_c=101.5, fine_grained=True, bench_granularity="benchmark", stress_granularity="run", deep_granularity="target",
                 mem_total_mb=9900.0,
                 nightly="nightly",
@@ -116,7 +118,7 @@ class MasterRunnerHardeningTest(unittest.TestCase):
                 pkgs={},
                 mem_limit_mb=4096.0,
             )
-            step = runner.Step("setup", "messumgebung", cargo=False)
+            step = basis.Step("setup", "messumgebung", cargo=False)
             step.log = str(outdir / "logs" / "messumgebung.log")
             with mock.patch.object(runner, "wait_quiet", return_value=(True, 0.1)), \
                  mock.patch.object(runner, "swap_used_mb", return_value=900.0), \

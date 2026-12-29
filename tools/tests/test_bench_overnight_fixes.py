@@ -21,6 +21,7 @@ sys.modules[_SPEC.name] = runner
 _SPEC.loader.exec_module(runner)
 
 from bench_lib import hygiene  # noqa: E402
+from bench_lib.lauf import basis, konstanten  # noqa: E402
 
 
 def _mock_ctx(base: Path) -> SimpleNamespace:
@@ -60,7 +61,7 @@ def _mock_ctx(base: Path) -> SimpleNamespace:
         target_dir=repo / "target",
         data_dir=base / "data",
         args=args,
-        prof=runner.PROFILES["standard"],
+        prof=konstanten.PROFILES["standard"],
         profile_name="standard",
         profile_reasons=[],
         ncpu=4,
@@ -78,12 +79,12 @@ def _mock_ctx(base: Path) -> SimpleNamespace:
 
 class OvernightFixesTest(unittest.TestCase):
     def test_standard_profile_meets_min_repeats(self):
-        self.assertGreaterEqual(runner.PROFILES["standard"]["repeat"], hygiene.MIN_REPEATS)
-        self.assertIsNone(hygiene.repetition_gate(runner.PROFILES["standard"]["repeat"]))
+        self.assertGreaterEqual(konstanten.PROFILES["standard"]["repeat"], hygiene.MIN_REPEATS)
+        self.assertIsNone(hygiene.repetition_gate(konstanten.PROFILES["standard"]["repeat"]))
 
     def test_stale_graph_crate_removed_from_lists(self):
-        self.assertNotIn("graph", runner.STRESS_PRIORITY)
-        self.assertNotIn("graph", runner.TSAN_CRATES)
+        self.assertNotIn("graph", konstanten.STRESS_PRIORITY)
+        self.assertNotIn("graph", konstanten.TSAN_CRATES)
 
     def test_criterion_collect_reads_mad_ns(self):
         with tempfile.TemporaryDirectory() as td:
@@ -122,19 +123,19 @@ class OvernightFixesTest(unittest.TestCase):
     def test_write_reports_exports_extra_csvs_and_resolved_profile(self):
         with tempfile.TemporaryDirectory() as td:
             ctx = _mock_ctx(Path(td))
-            runner.put_data(
+            basis.put_data(
                 ctx.outdir,
                 "custom_bench",
                 "bench__store__contention_bench",
                 [{"step": "bench__store__contention_bench", "case": "w1_r4", "metrik": "p99_ns", "wert": 1234, "einheit": "ns"}],
             )
-            runner.put_data(
+            basis.put_data(
                 ctx.outdir,
                 "slowest_tests",
                 "stress__store",
                 [["contextra-store", "core::slow_test", 12.5]],
             )
-            runner.put_data(
+            basis.put_data(
                 ctx.outdir,
                 "unsafe_audit",
                 "unsafe_audit",
@@ -150,7 +151,7 @@ class OvernightFixesTest(unittest.TestCase):
                     }
                 },
             )
-            s = runner.Step("setup", "env")
+            s = basis.Step("setup", "env")
             s.status = "PASS"
             runner.write_reports(ctx, [s], ctx.meta, final=True)
 

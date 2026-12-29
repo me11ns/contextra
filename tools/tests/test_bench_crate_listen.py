@@ -23,6 +23,8 @@ def _load(name: str, file: str):
     spec.loader.exec_module(mod)
     return mod
 
+from bench_lib.lauf import konstanten  # noqa: E402
+
 
 def workspace_packages() -> set:
     """Paketnamen aller Workspace-Mitglieder aus der Wurzel-Cargo.toml."""
@@ -47,13 +49,12 @@ def _ist_crate(name: str) -> bool:
 
 class WorkspaceListenTest(unittest.TestCase):
     def test_alle_listen_in_bench_all_sind_workspace_crates(self):
-        ba = _load("contextra_bench_all_crates", "bench_all.py")
         listen = {
-            "STRESS_PRIORITY": ba.STRESS_PRIORITY, "CORE_STRESS": ba.CORE_STRESS,
-            "LOOM_CRITICAL": ba.LOOM_CRITICAL, "TSAN_CRATES": ba.TSAN_CRATES,
-            "ASAN_EXTRA_CRATES": ba.ASAN_EXTRA_CRATES, "MIRI_EXTRA_CRATES": ba.MIRI_EXTRA_CRATES,
-            "DURABILITY_CRATES": ba.DURABILITY_CRATES, "UNSAFE_ISLANDS": ba.UNSAFE_ISLANDS,
-            "ALL_FEATURES_CRATES": ba.ALL_FEATURES_CRATES,
+            "STRESS_PRIORITY": konstanten.STRESS_PRIORITY, "CORE_STRESS": konstanten.CORE_STRESS,
+            "LOOM_CRITICAL": konstanten.LOOM_CRITICAL, "TSAN_CRATES": konstanten.TSAN_CRATES,
+            "ASAN_EXTRA_CRATES": konstanten.ASAN_EXTRA_CRATES, "MIRI_EXTRA_CRATES": konstanten.MIRI_EXTRA_CRATES,
+            "DURABILITY_CRATES": konstanten.DURABILITY_CRATES, "UNSAFE_ISLANDS": konstanten.UNSAFE_ISLANDS,
+            "ALL_FEATURES_CRATES": konstanten.ALL_FEATURES_CRATES,
         }
         fremd = {n: [x for x in werte if not _ist_crate(x)] for n, werte in listen.items()}
         fremd = {n: v for n, v in fremd.items() if v}

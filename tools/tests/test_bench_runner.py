@@ -17,6 +17,8 @@ runner = importlib.util.module_from_spec(_SPEC)
 sys.modules[_SPEC.name] = runner
 _SPEC.loader.exec_module(runner)
 
+from bench_lib.lauf import basis, konstanten  # noqa: E402
+
 
 def _make_mock_ctx(tmpdir: Path, repo_root: Path):
     outdir = tmpdir / "evidence" / "bench-test"
@@ -94,10 +96,10 @@ class SanitizePathsTest(unittest.TestCase):
             fake_repo = fake_home / "contextra"
             fake_repo.mkdir(parents=True)
             ctx = _make_mock_ctx(base, fake_repo)
-            step1 = runner.Step("setup", "env_check", [str(fake_repo / "bin" / "tool")])
+            step1 = basis.Step("setup", "env_check", [str(fake_repo / "bin" / "tool")])
             step1.status = "PASS"
             step1.detail = f"checked {fake_home}/.rustup"
-            step2 = runner.Step("check", "clippy", [str(fake_home / ".cargo" / "bin" / "cargo")])
+            step2 = basis.Step("check", "clippy", [str(fake_home / ".cargo" / "bin" / "cargo")])
             step2.status = "FAIL"
             step2.detail = f"failed in {fake_repo}/crates/contextra-store"
             log_file = ctx.outdir / "logs" / "clippy.log"
@@ -121,9 +123,9 @@ class IncompleteBannerTest(unittest.TestCase):
             base = Path(td)
             (base / "repo").mkdir(parents=True, exist_ok=True)
             ctx = _make_mock_ctx(base, base / "repo")
-            s_pass = runner.Step("setup", "a")
+            s_pass = basis.Step("setup", "a")
             s_pass.status = "PASS"
-            s_pend = runner.Step("build", "b")
+            s_pend = basis.Step("build", "b")
             s_pend.status = "PENDING"
 
             runner.write_reports(ctx, [s_pass, s_pend], dict(ctx.meta), final=False)
@@ -131,7 +133,7 @@ class IncompleteBannerTest(unittest.TestCase):
             self.assertIn("UNVOLLSTAENDIG", summary_mid)
 
             meta_aborted = dict(ctx.meta, abbruchgrund="Abbruch durch Signal SIGTERM")
-            runner.finalize_pending_steps([s_pass, s_pend], meta_aborted["abbruchgrund"])
+            basis.finalize_pending_steps([s_pass, s_pend], meta_aborted["abbruchgrund"])
             runner.write_reports(ctx, [s_pass, s_pend], meta_aborted, final=True)
             summary_abort = (ctx.outdir / "summary.md").read_text()
             self.assertIn("UNVOLLSTAENDIG", summary_abort)
@@ -144,10 +146,10 @@ class IncompleteBannerTest(unittest.TestCase):
 
 class SignalFinalizationTest(unittest.TestCase):
     def test_finalize_pending_steps_marks_abgebrochen(self):
-        s_done = runner.Step("setup", "done")
+        s_done = basis.Step("setup", "done")
         s_done.status = "PASS"
-        s_wait = runner.Step("bench", "wait")
-        runner.finalize_pending_steps([s_done, s_wait], "Abbruch durch Signal SIGTERM")
+        s_wait = basis.Step("bench", "wait")
+        basis.finalize_pending_steps([s_done, s_wait], "Abbruch durch Signal SIGTERM")
         self.assertEqual(s_done.status, "PASS")
         self.assertEqual(s_wait.status, "ABGEBROCHEN")
         self.assertEqual(s_wait.detail, "Abbruch durch Signal SIGTERM")
@@ -178,7 +180,7 @@ class D01FsyncGateTest(unittest.TestCase):
             (base / "repo").mkdir(parents=True, exist_ok=True)
             ctx = _make_mock_ctx(base, base / "repo")
             ctx.env.pop("CONTEXTRA_BENCH_ALLOW_FAST_FS", None)
-            step = runner.Step("setup", "messumgebung", cargo=False)
+            step = basis.Step("setup", "messumgebung", cargo=False)
             step.log = str(ctx.outdir / "logs" / "messumgebung.log")
             with mock.patch.object(runner, "wait_quiet", return_value=(True, 0.1)), \
                  mock.patch.object(runner, "swap_used_mb", return_value=0.0), \
@@ -208,7 +210,7 @@ class CoverageCompletenessTest(unittest.TestCase):
                     },
                 },
             }), encoding="utf-8")
-            step = runner.Step("harness", "harness_storebench", env={"_STOREBENCH_OUT": str(out_json)})
+            step = basis.Step("harness", "harness_storebench", env={"_STOREBENCH_OUT": str(out_json)})
             runner.post_storebench(step, "", ctx, 0)
             self.assertTrue(step.force_fail)
             self.assertIn("Aufbau inkonsistent", step.detail)
@@ -220,7 +222,7 @@ class CoverageCompletenessTest(unittest.TestCase):
             ctx = _make_mock_ctx(base, base / "repo")
             out_json = base / "r1.json"
             out_json.write_text(json.dumps({"docs": 1000, "wal_rest_bytes": 0, "metrics": []}), encoding="utf-8")
-            step = runner.Step(
+            step = basis.Step(
                 "harness",
                 "harness_r1_measure_wal_rest",
                 env={"_R1_OUT": str(out_json), "_R1_EXPECT_WAL_REST": "1"},
@@ -234,7 +236,7 @@ class CoverageCompletenessTest(unittest.TestCase):
             base = Path(td)
             (base / "repo").mkdir(parents=True, exist_ok=True)
             ctx = _make_mock_ctx(base, base / "repo")
-            step = runner.Step("setup", "cargo_fetch")
+            step = basis.Step("setup", "cargo_fetch")
             step.log = str(ctx.outdir / "logs" / "cargo_fetch.log")
             err = "error: the lock file /repo/Cargo.lock needs to be updated but --locked was passed to prevent this\n"
             with mock.patch.object(runner, "capture", return_value=(101, "", err)) as m_cap, \
@@ -276,7 +278,7 @@ class CoverageCompletenessTest(unittest.TestCase):
                 cycles = int(cmd[cmd.index("--crash-cycles") + 1])
                 acks = int(cmd[cmd.index("--crash-acks") + 1])
                 expected_mean = cycles * (1 + acks) / 2.0
-                self.assertGreaterEqual(expected_mean, runner.CRASH_MIN_ACKED)
+                self.assertGreaterEqual(expected_mean, konstanten.CRASH_MIN_ACKED)
 
 
 if __name__ == "__main__":

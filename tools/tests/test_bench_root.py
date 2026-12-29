@@ -24,6 +24,8 @@ ba = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = ba
 _spec.loader.exec_module(ba)
 
+from bench_lib.lauf import konstanten  # noqa: E402
+
 
 def _kein_klon(*_a, **_k):
     raise AssertionError("ohne --klonen darf kein git clone laufen")
@@ -36,7 +38,7 @@ class WurzelAusSkriptpfadTest(unittest.TestCase):
             os.chdir(td)
             try:
                 with mock.patch.object(ba.subprocess, "run", side_effect=_kein_klon):
-                    root = ba.find_root(SimpleNamespace(root=None, repo_url=ba.REPO_URL, klonen=False))
+                    root = ba.find_root(SimpleNamespace(root=None, repo_url=konstanten.REPO_URL, klonen=False))
             finally:
                 os.chdir(alt)
         self.assertEqual(root, REPO_ROOT)
@@ -45,7 +47,7 @@ class WurzelAusSkriptpfadTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             with mock.patch.object(ba.subprocess, "run", side_effect=_kein_klon):
                 with self.assertRaises(SystemExit):
-                    ba.find_root(SimpleNamespace(root=td, repo_url=ba.REPO_URL, klonen=False))
+                    ba.find_root(SimpleNamespace(root=td, repo_url=konstanten.REPO_URL, klonen=False))
 
 
 if __name__ == "__main__":

@@ -23,24 +23,27 @@ TRACE = """\
 """
 
 
+from bench_lib.stats import parse_fsync_trace  # noqa: E402
+
+
 class ParseTrace(unittest.TestCase):
     def test_counts_completed_calls_including_resumed_lines(self):
-        r = runner.parse_fsync_trace(TRACE)
+        r = parse_fsync_trace(TRACE)
         self.assertEqual((r["calls"], r["failed"]), (4, 0))
 
     def test_latencies_are_wall_time_in_microseconds_without_sync_file_range(self):
-        r = runner.parse_fsync_trace(TRACE)
+        r = parse_fsync_trace(TRACE)
         self.assertEqual([round(x) for x in r["latency_us"]], [4500, 4700, 5100])
 
     def test_failed_calls_are_not_counted_as_proof(self):
-        r = runner.parse_fsync_trace(
+        r = parse_fsync_trace(
             "7  fsync(999)  = -1 EBADF (Bad file descriptor) <0.000002>\n"
         )
         self.assertEqual((r["calls"], r["failed"], r["latency_us"]), (0, 1, []))
 
     def test_summary_table_is_not_mistaken_for_raw_lines(self):
         table = "100,00    0,014383          71       200           fsync\n"
-        self.assertEqual(runner.parse_fsync_trace(table)["calls"], 0)
+        self.assertEqual(parse_fsync_trace(table)["calls"], 0)
 
 
 class Evaluate(unittest.TestCase):

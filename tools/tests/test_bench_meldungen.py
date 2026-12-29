@@ -16,6 +16,7 @@ sys.modules[_SPEC.name] = runner
 _SPEC.loader.exec_module(runner)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_bench_runner import _make_mock_ctx  # noqa: E402
+from bench_lib.lauf import basis  # noqa: E402
 
 
 def _ctx(td):
@@ -34,7 +35,7 @@ class R1AuswertungTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "r1.json"
             out.write_text(json.dumps(bericht), encoding="utf-8")
-            s = runner.Step("harness", "harness_r1_measure", env={"_R1_OUT": str(out)})
+            s = basis.Step("harness", "harness_r1_measure", env={"_R1_OUT": str(out)})
             runner.post_r1_measure(s, "", _ctx(td), 0)
             return s
 
@@ -67,7 +68,7 @@ class RetrievalTotalQueriesTest(unittest.TestCase):
             res = Path(td) / "benchmarks" / "results"
             res.mkdir(parents=True)
             (res / "szenario.json").write_text(json.dumps(doc), encoding="utf-8")
-            s = runner.Step("harness", "harness_synthetisch", cwd=Path(td))
+            s = basis.Step("harness", "harness_synthetisch", cwd=Path(td))
             s.t0 = 0.0  # Datei ist neuer als der Lauf
             runner.post_synthetic(s, "", _ctx(td), 0)
             return s
@@ -89,7 +90,7 @@ class HarnessProbeTest(unittest.TestCase):
     def test_fehlendes_binary_rc127_ist_fail(self):
         with tempfile.TemporaryDirectory() as td:
             ctx = SimpleNamespace(root=Path(td), target_dir=Path(td) / "target", env={})
-            s = runner.Step("harness", "harness_cli_probe")
+            s = basis.Step("harness", "harness_cli_probe")
             s.log = str(Path(td) / "probe.log")
             with mock.patch.object(runner, "capture", return_value=(127, "", "No such file")):
                 status, detail = runner.step_harness_probe(ctx, s)
@@ -149,7 +150,7 @@ class OnlyLuckenTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             ctx = _make_mock_ctx(Path(td), Path(td) / "repo")
             ctx.cargo_ok = True
-            s = runner.Step("harness", "harness_storebench", cargo=False)
+            s = basis.Step("harness", "harness_storebench", cargo=False)
             s.skip_grund = "--only ohne storebench: nicht gemessen"
             s.log = str(Path(td) / "x.log")
             runner.run_step(s, 0, ctx, {})

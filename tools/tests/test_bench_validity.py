@@ -35,6 +35,8 @@ _CHILD = (
     "  f.write('x'); f.flush(); time.sleep(0.05)\n"
 )
 
+from bench_lib.lauf import basis, konstanten  # noqa: E402
+
 
 def _parent_cmd(tick: Path, mib: int, ticks: int) -> list:
     code = f"import subprocess,sys; subprocess.run([sys.executable,'-c',{_CHILD!r},{str(tick)!r},'{mib}','{ticks}'])"
@@ -112,7 +114,7 @@ def _ctx(tmp: Path, **kw):
 
 class ThermalRetryTest(unittest.TestCase):
     def _go(self, tmp, outcomes, cooled=True):
-        ctx, step = _ctx(tmp), runner.Step("bench", "bench__store__x", crate="store")
+        ctx, step = _ctx(tmp), basis.Step("bench", "bench__store__x", crate="store")
         calls = []
 
         def fake(s, _i, _c, _b):
@@ -122,7 +124,7 @@ class ThermalRetryTest(unittest.TestCase):
             res = outcomes[len(calls) - 1]
             if res == "heiss":
                 s.status = "ABGEBROCHEN"
-                raise runner._ThermalAbort(101.0, 99.0)
+                raise basis._ThermalAbort(101.0, 99.0)
             s.status = res
 
         with mock.patch.object(runner, "run_step", fake), mock.patch.object(runner, "cool_after_abort", return_value=cooled):
@@ -137,10 +139,10 @@ class ThermalRetryTest(unittest.TestCase):
     def test_run_continues_when_one_step_stays_too_hot(self):
         with tempfile.TemporaryDirectory() as t:
             step, n = self._go(Path(t), ["heiss"] * 5)
-            self.assertEqual((step.status, n), ("ABGEBROCHEN", runner.THERMAL_RETRIES + 1))
+            self.assertEqual((step.status, n), ("ABGEBROCHEN", konstanten.THERMAL_RETRIES + 1))
 
     def test_run_stops_when_device_does_not_cool(self):
-        with tempfile.TemporaryDirectory() as t, self.assertRaises(runner._ThermalAbort):
+        with tempfile.TemporaryDirectory() as t, self.assertRaises(basis._ThermalAbort):
             self._go(Path(t), ["heiss", "PASS"], cooled=False)
 
 
@@ -150,14 +152,14 @@ class MediumTest(unittest.TestCase):
             for group, name, crate in (("bench", "bench__bench__competitive_kv", "bench"),
                                        ("bench", "bench__store__wal_bench", "store"),
                                        ("harness", "harness_scale__30000", "bench")):
-                s = runner.Step(group, name, crate=crate)
+                s = basis.Step(group, name, crate=crate)
                 s.status = "PASS"
                 runner.apply_validity(s, _ctx(Path(t), durability_valid=False))
                 self.assertEqual(s.status, "UNGUELTIG", name)
 
     def test_step_medium_is_probed_itself(self):
         with tempfile.TemporaryDirectory() as t:
-            s = runner.Step("harness", "harness_storebench", crate="storebench")
+            s = basis.Step("harness", "harness_storebench", crate="storebench")
             s.medium, s.status = Path(t) / "anderes", "PASS"
             bad = {"fstype": "tmpfs", "append": {"median_us": 1.0}}
             with mock.patch.object(runner, "fsync_probe", return_value=bad):
@@ -166,7 +168,7 @@ class MediumTest(unittest.TestCase):
 
     def test_build_steps_are_never_invalidated_by_environment(self):
         with tempfile.TemporaryDirectory() as t:
-            s = runner.Step("harness", "harness_build", crate="bench")
+            s = basis.Step("harness", "harness_build", crate="bench")
             s.status = "PASS"
             runner.apply_validity(s, _ctx(Path(t), env_invalid=["Last"], durability_valid=False))
             self.assertEqual(s.status, "PASS")
@@ -174,10 +176,10 @@ class MediumTest(unittest.TestCase):
 
 class EmptyEvidenceTest(unittest.TestCase):
     def test_filter_without_tests_is_not_green(self):
-        s = runner.Step("deep", "power_loss__x")
+        s = basis.Step("deep", "power_loss__x")
         runner.post_min_tests(s, "test result: ok. 0 passed; 0 failed; 9 ignored; 0 measured; 5 filtered out; finished in 0.00s\n", None, 0)
         self.assertTrue(s.force_fail)
-        s = runner.Step("deep", "power_loss__x")
+        s = basis.Step("deep", "power_loss__x")
         runner.post_min_tests(s, "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s\n", None, 0)
         self.assertFalse(s.force_fail)
 
@@ -192,7 +194,7 @@ class EmptyEvidenceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             f = Path(t) / "s.json"
             f.write_text(json.dumps({"contextra": c, "corpus_chunks": 10000, "repeats": 1}))
-            s = runner.Step("harness", "harness_storebench", env={"_STOREBENCH_OUT": str(f)}, crate="storebench")
+            s = basis.Step("harness", "harness_storebench", env={"_STOREBENCH_OUT": str(f)}, crate="storebench")
             runner.post_storebench(s, "", _ctx(Path(t)), 0)
         return s
 
@@ -255,13 +257,13 @@ class SwapAbortTest(unittest.TestCase):
             ctx = Base()._make_ctx(root, out)
 
             def py(_c, _s):
-                raise runner._SwapThrashAbort(9000, 500.0)
+                raise basis._SwapThrashAbort(9000, 500.0)
 
-            step = runner.Step("deep", "x", py=py, cargo=False)
-            with self.assertRaises(runner._SwapThrashAbort), mock.patch.object(runner, "_check_mem_avail_before_step"):
+            step = basis.Step("deep", "x", py=py, cargo=False)
+            with self.assertRaises(basis._SwapThrashAbort), mock.patch.object(runner, "_check_mem_avail_before_step"):
                 runner.run_step(step, 0, ctx, {})
             self.assertEqual(step.status, "ABGEBROCHEN")
-        self.assertIn(runner._SwapThrashAbort, runner.RUN_ABORTS)
+        self.assertIn(basis._SwapThrashAbort, basis.RUN_ABORTS)
 
 
 class ResumeTest(unittest.TestCase):
@@ -334,9 +336,9 @@ class ResumeTest(unittest.TestCase):
             (tdir / "miri" / "dummy").write_text("x")
             ctx = type("C", (), {"prune_deep_targets": True, "target_dir": tdir})()
             steps = [
-                runner.Step("deep", "miri__simd__sb"),
-                runner.Step("deep", "miri__simd__tb"),
-                runner.Step("deep", "san__asan__simd"),
+                basis.Step("deep", "miri__simd__sb"),
+                basis.Step("deep", "miri__simd__tb"),
+                basis.Step("deep", "san__asan__simd"),
             ]
             runner.maybe_prune_deep_target(ctx, steps, 0)
             self.assertTrue((tdir / "miri").exists(), "muss bleiben bis letzter miri-Schritt fertig ist")

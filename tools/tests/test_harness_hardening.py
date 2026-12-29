@@ -22,6 +22,7 @@ sys.modules[_SPEC.name] = runner
 _SPEC.loader.exec_module(runner)
 
 from bench_lib import hardware, proc, testparse  # noqa: E402
+from bench_lib.lauf import basis  # noqa: E402
 
 
 class HeartbeatAndFinalMarkerTest(unittest.TestCase):
@@ -81,8 +82,8 @@ class MemoryAndPsiTelemetryTest(unittest.TestCase):
                 data_dir=None, max_minuten=None, timeout_faktor=1.0, min_mem_avail_mb=0.0,
                 min_free_gb=0.0, target_dir=None, mem_limit_gib=None, env=None,
             )
-            ctx = runner.Ctx(base, outdir, args)
-            step = runner.Step("check", "check__dummy", py=lambda _c, _s: ("PASS", "ok"), cargo=False)
+            ctx = basis.Ctx(base, outdir, args)
+            step = basis.Step("check", "check__dummy", py=lambda _c, _s: ("PASS", "ok"), cargo=False)
             runner.run_step(step, 0, ctx, {})
             self.assertEqual(step.status, "PASS")
             self.assertEqual(len(ctx.telemetry_rows), 1)
@@ -144,7 +145,7 @@ class NextestTimeoutCountTest(unittest.TestCase):
                     jobs=None,
                 ),
             )
-            step = runner.Step("stress", "stress__store", crate="contextra-store")
+            step = basis.Step("stress", "stress__store", crate="contextra-store")
             step.log = str(outdir / "logs" / "stress.log")
 
             def fake_run_proc(cmd, _cwd, _env, fh, *_a, **_kw):
@@ -154,6 +155,7 @@ class NextestTimeoutCountTest(unittest.TestCase):
                 return SimpleNamespace(rc=100, timeout=False, mem_exceeded=False, low_mem_abort=False, user=0.1, sys=0.0, rss_mb=10.0)
 
             with mock.patch.object(runner, "run_proc", side_effect=fake_run_proc), \
+                 mock.patch.object(basis, "run_proc", side_effect=fake_run_proc), \
                  mock.patch.object(runner, "test_targets", return_value=["--test", "core"]):
                 status, detail = runner.make_stress("contextra-store")(ctx, step)
             self.assertEqual(status, "FAIL")

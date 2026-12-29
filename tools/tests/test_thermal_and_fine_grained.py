@@ -24,6 +24,7 @@ runner = importlib.util.module_from_spec(_RUNNER_SPEC)
 _RUNNER_SPEC.loader.exec_module(runner)
 
 from bench_lib import proc  # noqa: E402
+from bench_lib.lauf import basis  # noqa: E402
 
 
 class ThermalGuardTest(unittest.TestCase):
@@ -98,7 +99,7 @@ class FineGrainedPlanAndReportsTest(unittest.TestCase):
             thermal_pause_c=93.0,
             thermal_abort_c=100.5,
         )
-        ctx = runner.Ctx(root, outdir, args)
+        ctx = basis.Ctx(root, outdir, args)
         (root / "crates" / "contextra-store").mkdir(parents=True, exist_ok=True)
         (root / "crates" / "contextra-store" / "Cargo.toml").write_text("[package]\nname='contextra-store'\n")
         (root / "crates" / "contextra-store" / "benches").mkdir(parents=True, exist_ok=True)
@@ -145,10 +146,10 @@ class FineGrainedPlanAndReportsTest(unittest.TestCase):
             outdir = Path(tmp) / "out"
             (outdir / "logs").mkdir(parents=True, exist_ok=True)
             ctx = self._make_ctx(root, outdir, fine_grained=True)
-            step = runner.Step("stress", "stress__store__par_1", crate="store")
+            step = basis.Step("stress", "stress__store__par_1", crate="store")
             step.status = "PASS"
             step.metrics = {"tests": 12, "rot": 0}
-            runner.put_data(
+            basis.put_data(
                 outdir,
                 "tests",
                 step.name,

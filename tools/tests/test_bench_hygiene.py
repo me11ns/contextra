@@ -7,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
 from bench_lib import grade_quality, hygiene  # noqa: E402
+from bench_lib.lauf import konstanten  # noqa: E402
 
 
 def _grade(summary):
@@ -50,7 +51,7 @@ class ProfilThermikTest(unittest.TestCase):
 
     def test_alle_profile_halten_hygienegrenzen(self):
         import bench_all
-        for name, prof in bench_all.PROFILES.items():
+        for name, prof in konstanten.PROFILES.items():
             with self.subTest(profil=name):
                 self.assertEqual(
                     hygiene.profile_thermal_conflicts(

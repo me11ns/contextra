@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_bench_runner  # noqa: E402,F401  (registriert contextra_bench_all)
 import contextra_bench_all as bench_all  # noqa: E402
 from bench_lib import testparse  # noqa: E402
+from bench_lib.lauf import basis  # noqa: E402
 
 
 class LoomDetectionTest(unittest.TestCase):
@@ -45,7 +46,7 @@ class LogOffsetTest(unittest.TestCase):
                 pos = fh.tell()
                 chunk_in = "    Starting 1 test across 1 binary\n        PASS [   0.001s] crate::bin mod::a\n"
                 fh.write(chunk_in)
-            chunk = bench_all.read_from(log, pos)
+            chunk = basis.read_from(log, pos)
             self.assertEqual(chunk, chunk_in)
             parsed = testparse.parse_nextest(chunk)
             self.assertEqual(parsed["planned"], 1)
@@ -77,7 +78,7 @@ class MakeLoomGapTest(unittest.TestCase):
                 fh.write(output)
                 return SimpleNamespace(rc=0, timeout=False, user=0.0, sys=0.0, rss_mb=0.0)
 
-            with mock.patch.object(bench_all, "run_proc", fake_run):
+            with mock.patch.object(basis, "run_proc", fake_run):
                 return bench_all.make_loom("demo")(ctx, step)
 
     def test_model_outside_loom_target_fails(self):

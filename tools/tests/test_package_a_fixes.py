@@ -19,6 +19,7 @@ import bench_all  # noqa: E402
 import bench_scale  # noqa: E402
 import bench_verify  # noqa: E402
 from bench_lib import hardware, stats  # noqa: E402
+from bench_lib.lauf import basis  # noqa: E402
 
 
 def _ok_storebench_doc(**over):
@@ -129,7 +130,7 @@ class BenchAllFixesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "sb.json"
             out.write_text(json.dumps(doc), encoding="utf-8")
-            step = bench_all.Step("harness", "harness_storebench", env={"_STOREBENCH_OUT": str(out)})
+            step = basis.Step("harness", "harness_storebench", env={"_STOREBENCH_OUT": str(out)})
             bench_all.post_storebench(step, "", _ctx(smoke=smoke), 0)
             return step
 
@@ -180,7 +181,7 @@ class BenchAllFixesTest(unittest.TestCase):
                 "files_advised": 7,
                 "metrics": [{"name": "oeffnen_ms", "value": 4.2}],
             }), encoding="utf-8")
-            step = bench_all.Step("harness", "harness_r1_measure", env={"_R1_OUT": str(out)})
+            step = basis.Step("harness", "harness_r1_measure", env={"_R1_OUT": str(out)})
             bench_all.post_r1_measure(step, "", _ctx(), 0)
             self.assertFalse(step.force_fail)
             self.assertEqual(step.metrics["page_cache_dropped"], 0)

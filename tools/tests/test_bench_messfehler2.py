@@ -32,6 +32,8 @@ RUN = "     Running tests/arch.rs (target/release/deps/arch-1)\n"
 ENDE_OK = "test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.1s\n"
 ENDE_ROT = "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.1s\n"
 
+from bench_lib.lauf import basis  # noqa: E402
+
 
 def stress_lauf(tmp: Path, ausgabe, targets=None, quelle: str = "", features=()):
     """make_stress mit nachgestelltem Cargo: `ausgabe(cmd)` liefert (rc, Text)."""
@@ -60,12 +62,12 @@ def stress_lauf(tmp: Path, ausgabe, targets=None, quelle: str = "", features=())
     ba._invoke_run_proc = lambda ctx_, *a, **kw: fake(*a, **kw)
     ba._check_run_aborts = lambda r, ctx_: None
     try:
-        step = ba.Step("stress", "stress__demo")
+        step = basis.Step("stress", "stress__demo")
         step.log = str(tmp / "step.log")
         status, detail = ba.make_stress("demo")(ctx, step)
     finally:
         ba.run_proc, ba._invoke_run_proc, ba._check_run_aborts = alt
-    zeilen = [r for _, rr in ba.get_data(ctx.outdir, "flake") for r in rr]
+    zeilen = [r for _, rr in basis.get_data(ctx.outdir, "flake") for r in rr]
     return status, detail, step, zeilen
 
 
@@ -152,7 +154,7 @@ class UngeprueftTest(unittest.TestCase):
         q, gruende, _ = grade_quality({"amd_boost": None, "intel_no_turbo": None},
                                       is_durability=False, durability_valid=True)
         self.assertEqual(q, "UNGEPRUEFT")
-        step = ba.Step("bench", "bench__x")
+        step = basis.Step("bench", "bench__x")
         step.status, step.quality, step.quality_reasons = "PASS", q, gruende
         x = {"step": "bench__x", "flags": []}
         ba.apply_step_quality([x], [step])
