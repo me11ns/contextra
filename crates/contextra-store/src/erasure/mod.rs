@@ -2648,6 +2648,7 @@ fn scan_and_prune_quarantine(
 }
 
 #[cfg(test)]
+#[path = "tests/quarantine_restart_tests.rs"]
 mod quarantine_restart_tests;
 
 /// Löschaufträge ohne Nachweis dürfen nie in einem Zustand landen, aus dem sie nicht mehr
