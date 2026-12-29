@@ -909,8 +909,10 @@ async fn record_check(
         Some(DiskCheck::Residue { .. }) => DiskFinding::Residue,
         // Verschlüsselt sagt keine Bytesuche etwas; es bleibt das Siegel (`D-226`).
         Some(DiskCheck::NotPossible(NotCheckable::Encrypted)) => DiskFinding::SealOnly,
+        // Unvollständiger Scan ist kein Befund über das Dokument: Der Beleg bleibt „Scan offen“,
+        // sonst hielte er auch nach Behebung der Sperre nie mehr `Purged`.
+        Some(DiskCheck::NotPossible(NotCheckable::Unreadable)) | None => return Ok(()),
         Some(DiskCheck::NotPossible(_)) => DiskFinding::NotCheckable,
-        None => return Ok(()),
     };
     col.record_scan(marks, keys, finding).await
 }

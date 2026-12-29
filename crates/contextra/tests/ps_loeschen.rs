@@ -994,11 +994,9 @@ async fn stapel_ohne_eigene_marke_nennt_kein_content_scan() {
     plant_residue(data.path(), &text);
     let rest = data.path().join("keys/.subjects.kdb.0.0.tmp");
     std::fs::set_permissions(&rest, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let abbruch = db.purge().await;
-    assert!(
-        abbruch.is_err(),
-        "Scan lief trotz Sperre (root?): {abbruch:?}"
-    );
+    let report = db.purge().await.unwrap();
+    assert_eq!(report.unreadable, vec![rest.clone()], "{report:?}");
+    assert_eq!(report.stage, Some(EraseStage::Purging), "{report:?}");
     std::fs::remove_file(&rest).unwrap();
     let verify = db.verify_erased(Some(&name()), &a).await.unwrap();
     assert_eq!(verify.evidence, ErasureEvidence::Unscanned, "{verify:?}");
