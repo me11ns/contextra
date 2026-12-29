@@ -17,6 +17,7 @@ members = [
     "crates/contextra-cli",
     "crates/contextra-infer-http",
     "crates/contextra-ingest",
+    "crates/contextra-server",
     "tests/arch",
     "tests/e2e",
     "tools/storebench",
@@ -36,6 +37,7 @@ default-members = [
     "crates/contextra-cli",
     "crates/contextra-testkit",
     "crates/contextra-ingest",
+    "crates/contextra-server",
     "tests/arch",
 ]
 

@@ -5,7 +5,7 @@
 ## Übersicht (Verifiziert)
 
 - **Toolchain (`rust-toolchain.toml`):** Rust `1.89.0`
-- **Workspace-Mitglieder:** 19 Crates (15 `default-members`, 4 nur mit `--workspace` oder `-p`)
+- **Workspace-Mitglieder:** 20 Crates (16 `default-members`, 4 nur mit `--workspace` oder `-p`)
 
 ## Crates, Ringe, Abhängigkeiten und Features
 
@@ -25,6 +25,7 @@
 | `contextra` | Ring 4 | beta | ja | `crates/contextra` | `contextra-engine`, `contextra-infer-http` (opt), `contextra-ingest`, `contextra-ports`, `contextra-store`, `contextra-sys`, `contextra-types` | `http-embeddings`, `ingest-office` (Default: `http-embeddings`, `ingest-office`) |
 | `contextra-cli` | Ring 4 | alpha | ja | `crates/contextra-cli` | `contextra-mcp`, `contextra-sys`, `contextra` | `ingest-office` (Default: `ingest-office`) |
 | `contextra-mcp` | Ring 4 | beta | ja | `crates/contextra-mcp` | `contextra-ports`, `contextra-sys`, `contextra-types`, `contextra` | `ingest-office`, `test-utils` (Default: `ingest-office`) |
+| `contextra-server` | Ring 4 | alpha | ja | `crates/contextra-server` | `contextra` | `ingest-office` (Default: `ingest-office`) |
 | `contextra-arch-tests` | Tooling | – | ja | `tests/arch` | – | – |
 | `contextra-bench` | Tooling | alpha | nein | `benchmarks/contextra-bench` | `contextra-engine`, `contextra-ports`, `contextra-store`, `contextra-sys`, `contextra-types`, `contextra-vector` | `external-benchmarks` |
 | `contextra-e2e` | Tooling | alpha | nein | `tests/e2e` | – | `acceptance` |

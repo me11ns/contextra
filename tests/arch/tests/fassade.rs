@@ -1,6 +1,6 @@
 //! Gate Fassade (arch Schritt 4, `F0.2`, `D-141`; Gegenstück `contextra` Schritt 1).
 //!
-//! - **I-FAS-1:** `cli` und `mcp` kommen ohne Kante zu `engine`, `store` und
+//! - **I-FAS-1:** `cli`, `mcp` und `server` kommen ohne Kante zu `engine`, `store` und
 //!   `infer-http` aus; sie komponieren ausschließlich über die Fassade `contextra`.
 //! - **I-FAS-2:** `impl Contextra` hat höchstens 20 öffentliche Methoden;
 //!   Verwaltung liegt hinter `admin()`.
@@ -9,7 +9,7 @@ use contextra_arch_tests::{load_crates, strip_comments_and_strings};
 use std::path::{Path, PathBuf};
 
 /// Nutzer der Fassade.
-const NUTZER: [&str; 2] = ["contextra-cli", "contextra-mcp"];
+const NUTZER: [&str; 3] = ["contextra-cli", "contextra-mcp", "contextra-server"];
 /// Crates, die nur die Fassade selbst einbinden darf.
 const HINTER_FASSADE: [&str; 3] = [
     "contextra-engine",

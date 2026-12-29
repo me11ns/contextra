@@ -33,6 +33,7 @@ mod acl;
 pub mod builder;
 mod compliance;
 mod erase;
+mod frist;
 mod health;
 mod ingest;
 pub mod provider;
@@ -68,7 +69,9 @@ pub use contextra_engine::{
 };
 pub use contextra_ingest::sections::Section;
 pub use contextra_ports::clock::Clock;
+pub use contextra_ports::clock::{DeadlineTimer, SystemClock};
 pub use contextra_store::{HoldState, OpenReport, WalTailLossReport, WalTailPolicy};
+pub use contextra_types::SearchBudget;
 pub use contextra_types::{
     encode_hex, AwaitLevel, CollectionName, ContextraError, DocKey, ErasureException,
     ErasurePolicy, ErasureReason, ErrorClass, TenantId,
@@ -78,6 +81,7 @@ pub use erase::{
     unix_timestamp_s, BatchEraseReport, ByteScanReport, DiskCheck, EraseReport, EraseSelection,
     NotCheckable, SourceEraseOptions, SourceErasure, VerifyReport,
 };
+pub use frist::{recall_within, search_within, TokioDeadlineTimer};
 pub use health::text_index_incomplete;
 pub use ingest::{chunk_text, FileWarning, IngestReport, SkippedFile, CHUNKER_VERSION};
 pub use provider::ProviderStatus;

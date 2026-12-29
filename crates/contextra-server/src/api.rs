@@ -1,0 +1,379 @@
+//! # Modul: api
+//!
+//! **Zweck:** `GET /v1/health` und `POST /v1/search` mit den Grenzen je Anfrage (`B-45f`,
+//! `D-243` Nr. 2). Innerhalb von `/v1` wird nur ergänzt. Suchtexte und Inhalte stehen in keinem
+//! Protokoll (`D-244` Nr. 4).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::http::{header, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use contextra::{
+    CollectionName, ContextraError, Principal, ProviderStatus, SearchBudget, TokioDeadlineTimer,
+};
+use serde::{Deserialize, Serialize};
+use tokio::sync::Semaphore;
+
+use crate::config::{Access, Limits};
+use crate::schedule::{Store, StoreState};
+
+const DEFAULT_K: usize = 10;
+
+pub(crate) struct App {
+    pub(crate) stores: Arc<Vec<Store>>,
+    pub(crate) access: Access,
+    pub(crate) limits: Limits,
+    pub(crate) clock: Arc<dyn contextra::Clock>,
+    pub(crate) searches: Arc<Semaphore>,
+    /// `false`, sobald der Fristtakt nicht mehr läuft.
+    pub(crate) schedule_alive: Arc<AtomicBool>,
+    /// Nur Loopback ohne Anmeldung: Der `Host` muss selbst Loopback sein (DNS-Rebinding).
+    pub(crate) loopback_hosts_only: bool,
+}
+
+pub(crate) fn router(app: Arc<App>) -> Router {
+    let search = post(search)
+        .layer(DefaultBodyLimit::max(app.limits.max_body_bytes))
+        .layer(middleware::from_fn_with_state(Arc::clone(&app), deadline))
+        .layer(middleware::from_fn_with_state(Arc::clone(&app), admission));
+    Router::new()
+        .route("/v1/health", get(health))
+        .route("/v1/search", search)
+        .fallback(|| async { failure(StatusCode::NOT_FOUND, "not_found", "Unbekannter Pfad") })
+        .layer(middleware::from_fn_with_state(Arc::clone(&app), host))
+        .with_state(app)
+}
+
+#[derive(Serialize)]
+struct ErrorBody {
+    error: ErrorDetail,
+}
+
+#[derive(Serialize)]
+struct ErrorDetail {
+    code: &'static str,
+    message: String,
+}
+
+fn failure(status: StatusCode, code: &'static str, message: impl Into<String>) -> Response {
+    let body = ErrorBody {
+        error: ErrorDetail {
+            code,
+            message: message.into(),
+        },
+    };
+    (status, Json(body)).into_response()
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        rest.split_once(']').map_or("", |(name, _)| name)
+    } else {
+        host.split_once(':').map_or(host, |(name, _)| name)
+    };
+    name.eq_ignore_ascii_case("localhost")
+        || name
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+async fn host(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    if app.loopback_hosts_only {
+        let ok = request
+            .headers()
+            .get(header::HOST)
+            .is_some_and(|h| h.to_str().is_ok_and(is_loopback_host));
+        if !ok {
+            return failure(
+                StatusCode::MISDIRECTED_REQUEST,
+                "foreign_host",
+                "Ohne Anmeldung beantwortet der Server nur Anfragen an localhost",
+            );
+        }
+    }
+    next.run(request).await
+}
+
+/// Begrenzt gleichzeitige Suchen ohne Warteschlange.
+async fn admission(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    let Ok(_permit) = Arc::clone(&app.searches).try_acquire_owned() else {
+        let mut response = failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "too_busy",
+            "Zu viele gleichzeitige Anfragen",
+        );
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, header::HeaderValue::from_static("1"));
+        return response;
+    };
+    next.run(request).await
+}
+
+/// Obergrenze je Anfrage einschließlich Empfang des Körpers.
+async fn deadline(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    match tokio::time::timeout(app.limits.request_timeout(), next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => failure(
+            StatusCode::GATEWAY_TIMEOUT,
+            "timeout",
+            "Zeitgrenze der Anfrage überschritten",
+        ),
+    }
+}
+
+#[derive(Serialize)]
+struct Health {
+    /// `ok`, `starting` (noch keine Prüfung) oder `degraded`.
+    status: &'static str,
+    version: &'static str,
+    schedule_running: bool,
+    stores: Vec<StoreHealth>,
+}
+
+#[derive(Serialize)]
+struct StoreHealth {
+    name: String,
+    embedding: &'static str,
+    text_index_incomplete: bool,
+    #[serde(flatten)]
+    state: StoreState,
+}
+
+async fn health(State(app): State<Arc<App>>) -> Response {
+    let schedule_running = app.schedule_alive.load(Ordering::Acquire);
+    let mut stores = Vec::with_capacity(app.stores.len());
+    let mut degraded = !schedule_running;
+    let mut starting = false;
+    for store in app.stores.iter() {
+        let state = store.state.read().await.clone();
+        let embedding = match store.db.provider() {
+            ProviderStatus::Disabled => "disabled",
+            ProviderStatus::Ready { .. } => "ready",
+            ProviderStatus::Unreachable(_) => "unreachable",
+        };
+        let text_index_incomplete = contextra::text_index_incomplete(&store.db);
+        if state.last_check_unix_s.is_none() {
+            starting = true;
+        } else {
+            degraded |= !state.healthy;
+        }
+        degraded |= state.purge_failure.is_some() || text_index_incomplete;
+        stores.push(StoreHealth {
+            name: store.name.clone(),
+            embedding,
+            text_index_incomplete,
+            state,
+        });
+    }
+    let status = if degraded {
+        "degraded"
+    } else if starting {
+        "starting"
+    } else {
+        "ok"
+    };
+    Json(Health {
+        status,
+        version: env!("CARGO_PKG_VERSION"),
+        schedule_running,
+        stores,
+    })
+    .into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchRequest {
+    /// Entfällt, wenn der Server genau einen Store hat.
+    store: Option<String>,
+    collection: String,
+    query: String,
+    k: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct SearchReply {
+    hits: Vec<Hit>,
+    degraded: bool,
+    degraded_signals: Vec<String>,
+    deadline_hit: bool,
+}
+
+#[derive(Serialize)]
+struct Hit {
+    doc_key: String,
+    chunk_index: u32,
+    text: String,
+    score: f64,
+    source: String,
+    page: Option<u32>,
+    section_id: String,
+    tainted: bool,
+}
+
+/// Bricht die Rechenphasen ab, wenn die Anfrage verworfen wird.
+struct CancelOnDrop(SearchBudget);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+async fn search(
+    State(app): State<Arc<App>>,
+    body: Result<Json<SearchRequest>, JsonRejection>,
+) -> Response {
+    let request = match body {
+        Ok(Json(request)) => request,
+        Err(rejection) => return failure(rejection.status(), "bad_request", rejection.body_text()),
+    };
+    let store = match &request.store {
+        Some(name) => app.stores.iter().find(|s| &s.name == name),
+        None if app.stores.len() == 1 => app.stores.first(),
+        None => {
+            return failure(
+                StatusCode::BAD_REQUEST,
+                "bad_request",
+                "'store' angeben: Der Server hat mehrere",
+            )
+        }
+    };
+    let Some(store) = store else {
+        return failure(StatusCode::NOT_FOUND, "not_found", "Store unbekannt");
+    };
+    if request.query.trim().is_empty() || request.query.len() > app.limits.max_query_bytes {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            format!("'query': 1 bis {} Byte", app.limits.max_query_bytes),
+        );
+    }
+    let k = request.k.unwrap_or(DEFAULT_K.min(app.limits.max_results));
+    if k == 0 || k > app.limits.max_results {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            format!("'k': 1 bis {}", app.limits.max_results),
+        );
+    }
+    let Ok(collection) = CollectionName::try_new(request.collection) else {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "'collection' ist kein gültiger Name",
+        );
+    };
+
+    let mut principal = Principal::for_tenant(store.db.tenant());
+    principal.require_label = !app.access.unlabeled_visible;
+    principal.labels = app
+        .access
+        .public_labels
+        .iter()
+        .map(|l| l.clone().into_boxed_str())
+        .collect();
+
+    // Früher als die harte Grenze, damit ein Teilergebnis noch ankommt.
+    let timeout = app.limits.request_timeout();
+    let reserve = (timeout / 10).min(Duration::from_millis(200));
+    let budget = SearchBudget::new(app.clock.monotonic_nanos(), timeout - reserve);
+    let _cancel = CancelOnDrop(budget.clone());
+    let timer = TokioDeadlineTimer::new(Arc::clone(&app.clock));
+    let found = contextra::search_within(
+        &store.db,
+        &collection,
+        &request.query,
+        k,
+        principal,
+        &budget,
+        &timer,
+    )
+    .await;
+    match found {
+        // Leer hieße hier „nichts vorhanden“, obwohl niemand nachgesehen hat.
+        Ok(found) if found.security_index_rebuilding => failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "index_rebuilding",
+            "Die Zugriffssichten werden noch aufgebaut",
+        ),
+        Ok(found) if found.deadline_hit && found.hits.is_empty() => failure(
+            StatusCode::GATEWAY_TIMEOUT,
+            "timeout",
+            "Zeitgrenze erreicht, Ergebnis unbekannt",
+        ),
+        Ok(found) => Json(SearchReply {
+            degraded: found.degraded,
+            degraded_signals: found
+                .degraded_signals
+                .iter()
+                .map(|s| format!("{s:?}"))
+                .collect(),
+            deadline_hit: found.deadline_hit,
+            hits: found
+                .hits
+                .into_iter()
+                .map(|h| Hit {
+                    doc_key: contextra::encode_hex(h.doc_key.as_bytes()),
+                    chunk_index: h.chunk_index,
+                    text: h.text,
+                    score: h.score,
+                    source: h.source,
+                    page: h.page,
+                    section_id: h.section_id,
+                    tainted: h.taint,
+                })
+                .collect(),
+        })
+        .into_response(),
+        Err(ContextraError::NotFound(_)) => {
+            failure(StatusCode::NOT_FOUND, "not_found", "Collection unbekannt")
+        }
+        Err(ContextraError::InvalidInput(why)) => {
+            failure(StatusCode::BAD_REQUEST, "bad_request", why.to_string())
+        }
+        Err(e) => {
+            tracing::error!(store = %store.name, error = %e, "Suche gescheitert");
+            failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                format!("Suche gescheitert (Klasse {:?})", e.class()),
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_loopback_host;
+
+    #[test]
+    fn nur_loopback_hosts() {
+        for ok in [
+            "localhost",
+            "localhost:8480",
+            "127.0.0.1:1",
+            "[::1]:2",
+            "127.9.9.9",
+        ] {
+            assert!(is_loopback_host(ok), "{ok}");
+        }
+        for fremd in [
+            "",
+            "example.com",
+            "127.0.0.1.example.com:80",
+            "10.0.0.1",
+            "[::2]:1",
+        ] {
+            assert!(!is_loopback_host(fremd), "{fremd}");
+        }
+    }
+}

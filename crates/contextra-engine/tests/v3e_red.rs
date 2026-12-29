@@ -250,12 +250,73 @@ async fn get_and_explain_hidden_doc_is_not_found() {
     let insider = Principal {
         tenant,
         labels: insider_labels,
+        require_label: false,
     };
     let loaded = col
         .get(&doc_key("secret"), &insider, ScopeOpts::default())
         .await
         .unwrap();
     assert_eq!(loaded.chunks.len(), 1);
+    engine.close().await.unwrap();
+}
+
+/// `D-243` Nr. 3: Mit `require_label` sind auch Dokumente ohne Label unsichtbar, in der Suche
+/// und beim Lesen.
+#[tokio::test]
+async fn require_label_hides_unlabeled_docs() {
+    let dir = tempfile::tempdir().unwrap();
+    let tenant = TenantId::SYSTEM;
+    let name = col_name("acl-server");
+    let engine = Engine::open(EngineConfig::new(lsm_cfg(dir.path())))
+        .await
+        .unwrap();
+    let col = engine
+        .create_collection(tenant, name.clone(), 2, b"fp-v1")
+        .await
+        .unwrap();
+    col.insert(make_write(
+        &name,
+        "unlabeled",
+        vec![("chunk plain", vec![1.0, 0.0])],
+        &[],
+        ExpectedVersion::Absent,
+    ))
+    .await
+    .unwrap();
+
+    let mut query = SearchQuery::new(tenant, 10);
+    query.text = Some("chunk".to_string());
+    query.vector = Some(vec![1.0, 0.0]);
+    assert_eq!(col.search(query.clone()).await.unwrap().hits.len(), 1);
+
+    query.principal.require_label = true;
+    assert!(col.search(query.clone()).await.unwrap().hits.is_empty());
+    assert!(matches!(
+        col.get(
+            &doc_key("unlabeled"),
+            &query.principal,
+            ScopeOpts::default()
+        )
+        .await,
+        Err(ContextraError::NotFound(_))
+    ));
+
+    // Vorfilter, nicht nur Nachprüfung: Das unsichtbare, besser passende Dokument belegt
+    // keinen der `k` Plätze.
+    col.insert(make_write(
+        &name,
+        "labeled",
+        vec![("chunk released with many other words", vec![0.0, 1.0])],
+        &["alle"],
+        ExpectedVersion::Absent,
+    ))
+    .await
+    .unwrap();
+    query.k = 1;
+    query.principal.labels.insert("alle".into());
+    let hits = col.search(query).await.unwrap().hits;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].doc_key, doc_key("labeled"));
     engine.close().await.unwrap();
 }
 

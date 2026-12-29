@@ -71,6 +71,7 @@ Contextra ist als Workspace aus vielen Crates aufgebaut. Die Crates sind in Ring
 | **`contextra-engine`** | Kern der Datenbank: Collections, Dokumentmodell, Batch-Commit, Hybrid-Suche, Kontext-Packer, Löschkette. | Ring 3 | Ist |
 | **`contextra`** | Öffentliche Fassade und Builder für Einbettung in eigene Software. | Ring 4 | Ist |
 | **`contextra-mcp`** | MCP-Server über Standard-Ein- und Ausgabe, ohne Netzwerk-Listener. | Ring 4 | Ist |
+| **`contextra-server`** | Serverprozess als einziger Besitzer der Stores (HTTP/TLS, Fristtakt), noch ohne Anmeldung. | Ring 4 | Ist |
 | **`contextra-cli`** | Binary `contextra` mit Unterbefehlen. | Ring 4 | Teilweise |
 | **`contextra-gui`** | Lokale Oberfläche (`eframe`), zurückgestellt nach 1.0 (`D-144`, aus dem Workspace ausgeschlossen). | Ring 4, `D-65`/`D-144` | Zurückgestellt |
 | **`contextra-testkit`** | Testwerkzeuge: Mocks, `CrashVfs`, `FaultVfs`, Referenzmodell. | T | Ist |

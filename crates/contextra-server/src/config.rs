@@ -1,0 +1,328 @@
+//! # Modul: config
+//!
+//! **Zweck:** Konfigurationsdatei (TOML). Unbekannte Schlüssel sind ein Fehler, damit ein
+//! Tippfehler nie still eine Grenze oder eine Zugriffsregel abschaltet.
+
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
+
+/// Fehler in der Konfiguration.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    /// Datei nicht lesbar.
+    #[error("Datei {path} nicht lesbar: {source}")]
+    Read {
+        /// Betroffene Datei.
+        path: PathBuf,
+        /// Ursache.
+        source: std::io::Error,
+    },
+    /// Kein gültiges TOML oder unbekannter Schlüssel.
+    #[error("Konfiguration ungültig: {0}")]
+    Parse(#[from] toml::de::Error),
+    /// Werte verstoßen gegen eine Regel.
+    #[error("Konfiguration abgelehnt: {0}")]
+    Invalid(String),
+}
+
+/// Vollständige Server-Konfiguration.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Lausch-Adresse (`IP:Port`, kein Rechnername).
+    #[serde(default = "default_listen")]
+    pub listen: SocketAddr,
+    /// Ausdrückliche Freigabe, ohne Anmeldung auf einer Nicht-Loopback-Adresse zu lauschen.
+    /// Verlangt zusätzlich `[tls]`.
+    #[serde(default)]
+    pub allow_unauthenticated_remote: bool,
+    /// TLS; ohne Abschnitt nur Klartext auf Loopback.
+    pub tls: Option<TlsConfig>,
+    /// Grenzen je Anfrage (`B-45f`).
+    #[serde(default)]
+    pub limits: Limits,
+    /// Sichtbarkeit ohne Anmeldung.
+    #[serde(default)]
+    pub access: Access,
+    /// Abstand der Prüfung auf fällige Löschfristen; nie länger als die halbe Frist.
+    #[serde(default = "default_purge_check_ms")]
+    pub purge_check_ms: u64,
+    /// Die Stores, deren einziger Besitzer der Server ist.
+    #[serde(rename = "store", default)]
+    pub stores: Vec<StoreConfig>,
+}
+
+/// Zertifikat und Schlüssel im PEM-Format.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TlsConfig {
+    /// Zertifikatskette.
+    pub cert: PathBuf,
+    /// Privater Schlüssel.
+    pub key: PathBuf,
+}
+
+/// Grenzen; alle müssen größer als null sein.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Limits {
+    /// Größter Anfragekörper.
+    pub max_body_bytes: usize,
+    /// Zeit je Anfrage einschließlich Empfang des Körpers.
+    pub request_timeout_ms: u64,
+    /// Gleichzeitige Suchen; darüber hinaus sofort `503`, keine Warteschlange.
+    pub max_concurrent_requests: usize,
+    /// Gleichzeitig offene Verbindungen.
+    pub max_connections: usize,
+    /// Größte Länge des Suchtexts.
+    pub max_query_bytes: usize,
+    /// Größtes `k`.
+    pub max_results: usize,
+    /// Zeit, die laufende Anfragen beim Beenden noch bekommen.
+    pub shutdown_grace_ms: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_body_bytes: 64 * 1024,
+            request_timeout_ms: 10_000,
+            max_concurrent_requests: 32,
+            max_connections: 256,
+            max_query_bytes: 4096,
+            max_results: 50,
+            shutdown_grace_ms: 30_000,
+        }
+    }
+}
+
+impl Limits {
+    pub(crate) fn request_timeout(&self) -> Duration {
+        Duration::from_millis(self.request_timeout_ms)
+    }
+
+    pub(crate) fn shutdown_grace(&self) -> Duration {
+        Duration::from_millis(self.shutdown_grace_ms)
+    }
+}
+
+/// Was eine Anfrage ohne Anmeldung sehen darf (`D-243` Nr. 3).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Access {
+    /// Auch Dokumente ohne Label zeigen. Vorgabe: nein.
+    pub unlabeled_visible: bool,
+    /// Labels, deren Dokumente für alle freigegeben sind.
+    pub public_labels: BTreeSet<String>,
+}
+
+/// Ein Store.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoreConfig {
+    /// Name in der Schnittstelle (`a-z`, `0-9`, `-`, `_`).
+    pub name: String,
+    /// Datenverzeichnis; muss vorhanden sein.
+    pub data_dir: PathBuf,
+    /// Betriebsprofil, bestimmt auch die Löschfrist.
+    #[serde(default)]
+    pub profile: Profile,
+    /// Datei mit der Passphrase eines verschlüsselten Stores.
+    pub passphrase_file: Option<PathBuf>,
+    /// Embedding-Provider auf Loopback; ohne Abschnitt nur Volltextsuche.
+    pub embedding: Option<EmbeddingConfig>,
+}
+
+/// Betriebsprofil (`SPEC §5.6`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Profile {
+    /// Löschfrist 7 Tage.
+    #[default]
+    Standard,
+    /// Löschfrist 24 Stunden.
+    Regulated,
+}
+
+/// Embedding-Provider.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmbeddingConfig {
+    /// `ollama` oder `openai`.
+    pub kind: EmbeddingKind,
+    /// Basis-URL.
+    pub base_url: Option<String>,
+    /// Modell.
+    pub model: Option<String>,
+}
+
+/// Dialekt des Providers.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EmbeddingKind {
+    /// Ollama.
+    Ollama,
+    /// OpenAI-kompatibel.
+    Openai,
+}
+
+fn default_listen() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 8480))
+}
+
+fn default_purge_check_ms() -> u64 {
+    60_000
+}
+
+impl Config {
+    /// Liest und prüft die Datei; relative Pfade gelten ab ihrem Verzeichnis.
+    ///
+    /// Blockiert; vor dem Start des Servers aufrufen.
+    ///
+    /// # Errors
+    /// [`ConfigError`] mit dem Grund der Ablehnung.
+    pub fn load(path: &Path) -> Result<Self, ConfigError> {
+        let text = std::fs::read_to_string(path).map_err(|source| ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let mut config: Self = toml::from_str(&text)?;
+        if let Some(base) = path.parent() {
+            config.resolve_paths(base);
+        }
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn resolve_paths(&mut self, base: &Path) {
+        let resolve = |p: &mut PathBuf| {
+            if p.is_relative() {
+                *p = base.join(&*p);
+            }
+        };
+        if let Some(tls) = &mut self.tls {
+            resolve(&mut tls.cert);
+            resolve(&mut tls.key);
+        }
+        for store in &mut self.stores {
+            resolve(&mut store.data_dir);
+            if let Some(file) = &mut store.passphrase_file {
+                resolve(file);
+            }
+        }
+    }
+
+    /// Prüft die Regeln; [`Server::start`](crate::Server::start) ruft das selbst auf.
+    ///
+    /// # Errors
+    /// [`ConfigError::Invalid`] mit dem Grund.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let invalid = |why: String| Err(ConfigError::Invalid(why));
+        if !self.listen.ip().is_loopback() {
+            if !self.allow_unauthenticated_remote {
+                return invalid(format!(
+                    "listen = \"{}\" ist keine Loopback-Adresse. Der Server hat noch keine \
+                     Anmeldung (B-1201); jeder im Netz könnte suchen. Entweder auf 127.0.0.1 \
+                     lauschen oder allow_unauthenticated_remote = true setzen",
+                    self.listen
+                ));
+            }
+            if self.tls.is_none() {
+                return invalid(format!(
+                    "listen = \"{}\" ist keine Loopback-Adresse und verlangt [tls]",
+                    self.listen
+                ));
+            }
+        }
+        let l = &self.limits;
+        if l.max_body_bytes == 0
+            || l.request_timeout_ms == 0
+            || l.max_concurrent_requests == 0
+            || l.max_connections == 0
+            || l.max_query_bytes == 0
+            || l.max_results == 0
+            || self.purge_check_ms == 0
+        {
+            return invalid("alle Grenzen und purge_check_ms müssen größer als 0 sein".into());
+        }
+        if l.max_concurrent_requests > 10_000 || l.max_connections > 100_000 {
+            return invalid("max_concurrent_requests oder max_connections zu groß".into());
+        }
+        if self
+            .access
+            .public_labels
+            .iter()
+            .any(|label| label.trim().is_empty())
+        {
+            return invalid("public_labels enthält ein leeres Label".into());
+        }
+        if self.stores.is_empty() {
+            return invalid("mindestens ein [[store]] ist nötig".into());
+        }
+        let mut names = BTreeSet::new();
+        for store in &self.stores {
+            if store.name.is_empty()
+                || !store
+                    .name
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_".contains(c))
+            {
+                return invalid(format!("Store-Name \"{}\" ist nicht erlaubt", store.name));
+            }
+            if !names.insert(store.name.as_str()) {
+                return invalid(format!("Store-Name \"{}\" doppelt", store.name));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> Result<Config, ConfigError> {
+        let config: Config = toml::from_str(text)?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    const STORE: &str = "[[store]]\nname = \"a\"\ndata_dir = \"/x\"\n";
+
+    #[test]
+    fn vorgaben_sind_eng() {
+        let c = parse(STORE).unwrap();
+        assert!(c.listen.ip().is_loopback());
+        assert!(!c.access.unlabeled_visible && c.access.public_labels.is_empty());
+    }
+
+    #[test]
+    fn fremde_adresse_wird_mit_grund_abgelehnt() {
+        for listen in [
+            "0.0.0.0:1",
+            "192.168.1.2:1",
+            "[::]:1",
+            "[::ffff:127.0.0.1]:1",
+        ] {
+            let err = parse(&format!("listen = \"{listen}\"\n{STORE}")).unwrap_err();
+            assert!(err.to_string().contains("B-1201"), "{err}");
+        }
+        let ohne_tls =
+            format!("listen = \"0.0.0.0:1\"\nallow_unauthenticated_remote = true\n{STORE}");
+        let err = parse(&ohne_tls).unwrap_err();
+        assert!(err.to_string().contains("[tls]"), "{err}");
+    }
+
+    #[test]
+    fn tippfehler_und_nullgrenzen_werden_abgelehnt() {
+        assert!(parse(&format!("lisen = \"x\"\n{STORE}")).is_err());
+        assert!(parse(&format!("[limits]\nmax_results = 0\n{STORE}")).is_err());
+        assert!(parse("").is_err());
+        assert!(parse(&format!("{STORE}{STORE}")).is_err());
+    }
+}

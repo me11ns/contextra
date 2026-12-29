@@ -125,6 +125,19 @@ ci_class = 'pr'
 spec = ['A2', '0', '3', '4', '9', '20']
 test = "cargo test -p contextra-ports --locked"
 
+[crates.contextra-server]
+klasse = 'C'
+ring = 'Ring 4'
+maturity = 'alpha'
+description = 'Serverprozess als einziger Besitzer der Stores (HTTP/TLS unter /v1, Fristtakt)'
+capabilities = ['rest-api', 'tls', 'purge-scheduler']
+path = "crates/contextra-server"
+unsafe_island = false
+may_depend_on = ['contextra']
+ci_class = 'pr'
+spec = ['2', '3', '8', '9']
+test = "cargo test -p contextra-server --locked"
+
 [crates.contextra-simd]
 klasse = 'A'
 ring = 'Ring 0'

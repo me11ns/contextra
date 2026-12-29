@@ -46,6 +46,7 @@ pub const RING_TABLE: &[(&str, Ring)] = &[
     ("contextra", Ring::Ring4),
     ("contextra-mcp", Ring::Ring4),
     ("contextra-cli", Ring::Ring4),
+    ("contextra-server", Ring::Ring4),
     ("contextra-testkit", Ring::Tooling),
     ("contextra-bench", Ring::Tooling),
 ];

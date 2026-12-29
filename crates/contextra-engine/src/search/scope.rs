@@ -30,6 +30,9 @@ pub struct Principal {
     pub tenant: TenantId,
     /// ACL-Labels, die der Aufrufer besitzt.
     pub labels: BTreeSet<Box<str>>,
+    /// Dokumente ohne Label sind unsichtbar (Regel des Servers, `D-243` Nr. 3). Die Bibliothek
+    /// lässt sie offen (`false`).
+    pub require_label: bool,
 }
 
 impl Principal {
@@ -38,14 +41,15 @@ impl Principal {
         Self {
             tenant,
             labels: BTreeSet::new(),
+            require_label: false,
         }
     }
 
-    /// Prüft die ACL-Regel (`D-54`): Dokument ohne Label ist erlaubt, sonst muss
-    /// der Schnitt mit den Principal-Labels nicht leer sein.
+    /// Prüft die ACL-Regel (`D-54`): Dokument ohne Label ist erlaubt, außer bei
+    /// `require_label`, sonst muss der Schnitt mit den Principal-Labels nicht leer sein.
     pub fn allows(&self, doc_labels: &BTreeSet<String>) -> bool {
         if doc_labels.is_empty() {
-            return true;
+            return !self.require_label;
         }
         doc_labels.iter().any(|l| self.labels.contains(l.as_str()))
     }
@@ -260,8 +264,12 @@ fn apply_rules(
 ) -> RoaringBitmap {
     let state = view.state.read();
 
-    // ACL: Dokumente ohne Label oder mit einem Label des Principals.
-    let mut acl_allowed = &allowed & &state.no_acl;
+    // ACL: Dokumente mit einem Label des Principals, dazu ohne `require_label` die ohne Label.
+    let mut acl_allowed = if principal.require_label {
+        RoaringBitmap::new()
+    } else {
+        &allowed & &state.no_acl
+    };
     for label in &principal.labels {
         if let Some(bm) = state.acl_by_label.get(label.as_ref()) {
             acl_allowed |= &allowed & bm;

@@ -31,7 +31,7 @@ Die Kundengespräche (`B-1220`) beginnen **jetzt**, nicht erst nach Stufe 1.
 
 | Fähigkeit | Stand am Code | Weg | Auftrag | Stufe |
 | --- | --- | --- | --- | --- |
-| Mehrbenutzer-Server | fehlt | bauen auf verbreiteter HTTP-Bibliothek | `B-1202` | 1 |
+| Mehrbenutzer-Server | Prozess mit TLS, Zustand und Suche, ohne Anmeldung | Rechte und Schnittstellen ergänzen | `B-1201`, `B-1203` | 1 |
 | Anmeldung, Gruppen | fehlt | einbinden (OIDC) | `B-1201` | 1 |
 | Rechte je Dokument | Labels in Kern, Fassade, MCP und CLI (`D-232`) | bauen | `B-1201` | 0, 1 |
 | REST, MCP über HTTP | nur stdio | bauen, `rmcp` prüfen | `B-1203` | 1 |
@@ -60,7 +60,6 @@ Die Kundengespräche (`B-1220`) beginnen **jetzt**, nicht erst nach Stufe 1.
 | `B-1211` | P2 | Profile `Micro` und `Edge` entfernen (types, engine, store, cli). Eine alte Angabe endet mit klarer Meldung, nicht mit stillem Ersatz. | — | `D-192` | Soll |
 | `B-1212` | P1 | Die Ausnahmen in `tests/arch` (`ALLOWLIST`: Test-Harness und `tokio` als Dev-Dependency) laufen am 2027-04-30 ab, dann ist die CI rot: dauerhaft zulassen oder auflösen. `E29` in `deny.toml` ist erledigt. | — | `D-241` Nr. 2 | Statisch geprüft |
 | `B-1200` | P1 | **`CSG2` entfernen** (store, engine, text, vector): `B-536`, `B-537`, `B-557`. Fertig, wenn kein Produktionscode es mehr liest oder schreibt und alle Löschtests grün sind. Danach `docs/SPEC-IMPL-8R.md` löschen. | `B-537`, `B-557` | `D-241` Nr. 3 | Soll |
-| `B-1202` | P1 | **Crate `contextra-server`** (Ring 4): ein Prozess als einziger Besitzer der Stores, Konfigurationsdatei, TLS, geordnetes Ende, Zustandsabfrage, eigener Takt für Löschfristen (`B-761`), Grenzen je Anfrage (`B-45f`). Zuerst nur Suche und Zustand, damit der Weg früh steht. Im selben Commit `Cargo.toml`, `capabilities.toml`, Workspace-Karte und eigene Backlogdatei. | — | `D-243` Nr. 1 | Soll |
 | `B-1201` | P1 | **Anmeldung und Rechte im Server:** OIDC, Zugriffsschlüssel nur gehasht, Gruppen auf Labels, „ohne Recht unsichtbar“, vier Rollen. Rechtematrix als Test über jede Oberfläche, auch Zähler und Fehlertexte (`INV-ACL-1`); mit Rot-Probe. | `B-1202` | `D-243` Nr. 3 | Soll |
 | `B-1203` | P1 | **REST `/v1` mit OpenAPI 3.1 und MCP über Streamable HTTP**, zuerst nur Lesewerkzeuge. Derselbe Suchfall liefert über beide Wege dieselben Fundstellen. Eigenbau gegen `rmcp` nach geprüftem Aufwand entscheiden. | `B-1202` | `D-243` Nr. 2 | Soll |
 | `B-1204` | P1 | **Abgleich einer Dateifreigabe:** neu, geändert, umbenannt, gelöscht, Rechte geändert; dauerhafter Fortschritt; Ausfall oder leer eingehängtes Verzeichnis löscht nichts (`INV-SYNC-1`), ungewöhnlich viele Löschungen warten auf Bestätigung. Rechte zuerst aus einer Zuordnungsdatei. | `B-1202` | `D-243` Nr. 4, `SPEC §10.2` P-3 | Soll |
@@ -137,7 +136,8 @@ Worktrees, Cargo über `iso.sh`, Commit und Push: [`AGENTS.md`](AGENTS.md). Zus�
 | [`contextra-e2e`](tests/e2e/BACKLOG.md) | `B-1000`…`B-1049` | der Release-Freigabe |
 | [`contextra-bench`](benchmarks/contextra-bench/BACKLOG.md) | `B-1050`…`B-1099` | niemandem |
 | [`storebench`](tools/storebench/BACKLOG.md) | `B-1100`…`B-1149` | niemandem |
-| Server und Produkt (diese Datei, bis das Crate `contextra-server` besteht) | `B-1200`…`B-1249` | Endnutzer |
+| [`contextra-server`](crates/contextra-server/BACKLOG.md) | `B-1250`…`B-1299` | Endnutzer |
+| Server und Produkt, über mehrere Crates (diese Datei) | `B-1200`…`B-1249` | Endnutzer |
 
 ## Verträge über mehrere Crates
 
