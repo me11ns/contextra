@@ -395,3 +395,26 @@ async fn behaltene_ableitung_bleibt_ohne_quellverweis() {
     let rest = contextra::scan_bytes(&ort.daten, "urquelle-7f3a").unwrap();
     assert_eq!(rest.hits, 0, "{rest:?}");
 }
+
+/// An einem Hold wird nichts gelöscht; der Versuch darf den Store nach einer Rücksicherung
+/// nicht zuhalten (`B-782`).
+#[tokio::test]
+async fn abgewiesene_loeschung_unter_hold_sperrt_den_start_nicht() {
+    for soft in [false, true] {
+        let ort = ort();
+        sichern(&ort, false, &["akte"]).await;
+        let db = oeffnen(&ort, false).await.unwrap();
+        compliance(&db)
+            .set_hold(COL, "akte", "hold-1", "Pruefung")
+            .await
+            .unwrap();
+        // Weich wird unter Hold je Dokument abgewiesen, physisch wird nur gesperrt.
+        db.erase_batch(&col(), vec![schluessel("akte")], soft)
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+        zurueckspielen(&ort);
+        let db = oeffnen(&ort, false).await.expect("Store muss öffnen");
+        db.close().await.unwrap();
+    }
+}
