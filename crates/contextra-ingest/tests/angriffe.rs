@@ -45,7 +45,7 @@ fn extract(format: FormatId, bytes: &[u8]) -> Result<DocumentIr, IngestError> {
 }
 
 fn text_of(ir: &DocumentIr) -> String {
-    canonical(&ir).text
+    canonical(ir).text
 }
 
 fn has_warning(ir: &DocumentIr, code: WarningCode) -> bool {

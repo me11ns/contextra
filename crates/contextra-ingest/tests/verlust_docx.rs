@@ -131,22 +131,26 @@ fn nicht_oeffenbarer_teil_ist_ein_fehler() {
         ),
     );
     let name = "word/footnotes.xml";
-    let mut zip = docx_mit_teil("footnotes", "footnotes.xml", name, Some(&note));
-    // Fremde Kompression im Verzeichnis und im lokalen Kopf dieses Eintrags.
-    let mut patched = 0;
-    for i in 0..zip.len() - 4 {
-        let (method, name_at) = match &zip[i..i + 4] {
-            b"PK\x03\x04" => (8, 30),
-            b"PK\x01\x02" => (10, 46),
-            _ => continue,
-        };
-        if zip.get(i + name_at..i + name_at + name.len()) == Some(name.as_bytes()) {
-            zip[i + method] = 99;
-            patched += 1;
+    // Fremde Kompression und Verschlüsselung, je im Verzeichnis und im lokalen Kopf dieses
+    // Eintrags. Nur den verschlüsselten Eintrag kann `zip` gar nicht erst öffnen.
+    // Je Fall: (Stelle im lokalen Kopf, Stelle im Verzeichnis, Wert).
+    for (local, central, value) in [(8, 10, 99), (6, 8, 1)] {
+        let mut zip = docx_mit_teil("footnotes", "footnotes.xml", name, Some(&note));
+        let mut patched = 0;
+        for i in 0..zip.len() - 4 {
+            let (field, name_at) = match &zip[i..i + 4] {
+                b"PK\x03\x04" => (local, 30),
+                b"PK\x01\x02" => (central, 46),
+                _ => continue,
+            };
+            if zip.get(i + name_at..i + name_at + name.len()) == Some(name.as_bytes()) {
+                zip[i + field] = value;
+                patched += 1;
+            }
         }
+        assert_eq!(patched, 2);
+        assert!(is_corrupt(&zip), "Feld {central} = {value}");
     }
-    assert_eq!(patched, 2);
-    assert!(is_corrupt(&zip));
 }
 
 #[test]

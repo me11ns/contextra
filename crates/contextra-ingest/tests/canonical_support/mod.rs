@@ -6,13 +6,13 @@ use contextra_ingest::canonical::{render_message, sanitize_text};
 use contextra_ingest::ir::{BlockKind, Boundary, DocumentIr, NoteKind};
 use std::ops::Range;
 
-pub struct CanonicalText {
-    pub text: String,
-    pub block_spans: Vec<Range<usize>>,
+pub(crate) struct CanonicalText {
+    pub(crate) text: String,
+    pub(crate) block_spans: Vec<Range<usize>>,
 }
 
 /// Blöcke durch "\n\n" getrennt; der Trenner gehört zu keinem Block-Span.
-pub fn canonical(ir: &DocumentIr) -> CanonicalText {
+pub(crate) fn canonical(ir: &DocumentIr) -> CanonicalText {
     let mut text = String::new();
     let mut block_spans = Vec::with_capacity(ir.blocks.len());
     for (i, block) in ir.blocks.iter().enumerate() {
