@@ -241,11 +241,21 @@ def capture(cmd: list, cwd: Path, env: dict, timeout: int):
 
 
 def find_root(args) -> Path:
-    root = Path(args.root).resolve()
+    """Messwurzel: `--root`, sonst das Repo, zu dem dieses Skript gehoert (B-1083).
+
+    Nie der cwd und nie ein Klon von GitHub: der Klon misst einen anderen Stand als der
+    lokale Code. Ein Klon kommt nur mit ausdruecklichem `--klonen`.
+    """
+    root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parents[2]
     if "[workspace]" in read(root / "Cargo.toml"):
         return root
     target = root / "contextra"
     if "[workspace]" not in read(target / "Cargo.toml"):
+        if not getattr(args, "klonen", False):
+            raise SystemExit(
+                f"Kein Contextra-Workspace unter {root}. Mit --root auf das Repo zeigen "
+                "oder --klonen, um den Stand von GitHub zu klonen (dann misst der Klon)."
+            )
         if not shutil.which("git"):
             raise SystemExit("git fehlt und kein Repo gefunden. Bitte git installieren oder im Repo-Root starten.")
         print(f"Klone {args.repo_url} -> {target}")
@@ -4041,7 +4051,7 @@ def write_reports(ctx: Ctx, steps: list, meta: dict, final: bool = False) -> Non
     _prof_req = getattr(ctx.args, "profil", _prof_eff)
     _prof_lbl = f"`{_prof_eff}`" + (f" (angefordert: `{_prof_req}`)" if _prof_req != _prof_eff else "")
     L += [
-         f"- Commit `{meta['commit']}` ({meta['commit_date']}), Branch `{meta['branch']}`, ungespeicherte Aenderungen: {meta['dirty']}, "
+         f"- Gemessene Wurzel `{ctx.root}`, Commit `{meta['commit']}` ({meta['commit_date']}), Branch `{meta['branch']}`, ungespeicherte Aenderungen: {meta['dirty']}, "
          f"Cargo.lock `{(meta.get('lock_sha256') or 'FEHLT')[:12]}`, reproduzierbar: {'ja' if repro else 'NEIN'}",
          f"- Start {meta['start']}, Dauer {meta['duration_min']} min, Profil {_prof_lbl}, Wiederholungen je Bench "
          f"{_rep_eff} (adaptiv bis 5 bei CV > {NOISY_CV:g} %){f' — **{_rep_warn}**' if _rep_warn else ''}",
@@ -4494,7 +4504,8 @@ def main() -> int:
     ap.add_argument("--retry-failed", action="store_true", help="Bei --resume nur PASS/INFO uebernehmen, rote Schritte neu starten")
     ap.add_argument("--out-dir", help="Explizites Ausgabeverzeichnis")
     ap.add_argument("--vergleich", nargs=2, metavar=("A", "B"))
-    ap.add_argument("--root", default=".")
+    ap.add_argument("--root", help="Repo-Wurzel (Standard: das Repo, zu dem dieses Skript gehoert)")
+    ap.add_argument("--klonen", action="store_true", help="Fehlt der Workspace, den Stand von --repo-url klonen und den Klon messen")
     ap.add_argument("--repo-url", default=REPO_URL)
     args = ap.parse_args()
     if args.vergleich:
