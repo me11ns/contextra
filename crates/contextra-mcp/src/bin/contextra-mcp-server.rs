@@ -433,7 +433,12 @@ mod tests {
         let from_env = resolve_data_dir(None, &e, tmp.path()).expect("env");
         assert_eq!(from_env, env_dir);
 
-        let empty_env = env_map(&[("CONTEXTRA_DATA_DIR", ""), ("HOME", "/home/alice")]);
+        // Das Standardverzeichnis hängt je Plattform an `HOME` oder `LOCALAPPDATA`.
+        let empty_env = env_map(&[
+            ("CONTEXTRA_DATA_DIR", ""),
+            ("HOME", "/home/alice"),
+            ("LOCALAPPDATA", tmp.path().to_str().expect("utf-8")),
+        ]);
         let from_default = resolve_data_dir(None, &empty_env, tmp.path()).expect("default");
         assert!(
             from_default.ends_with(runtime_helpers::APP_DIR),

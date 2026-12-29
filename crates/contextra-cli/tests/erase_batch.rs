@@ -382,9 +382,10 @@ fn rest_meldet_nie_purged_und_bericht_ohne_quelle() {
     ])
     .status
     .success());
-    // Kopie in der Sperrdatei: Das Inventar lässt die Datei zu, ihr Inhalt wird beim Öffnen
-    // weder gelesen noch geräumt (anders als Temp-Reste, `B-597`).
-    std::fs::write(data.path().join(".dirlock"), text).unwrap();
+    // Kopie in der Quarantäne-Zeitdatei: Das Inventar lässt die Datei zu, ihr Inhalt wird
+    // nicht geräumt (anders als Temp-Reste, `B-597`). Keine Sperrdatei, die Windows
+    // verbindlich sperrt (`os error 33`, `B-769`).
+    std::fs::write(data.path().join("quarantine.seen"), text).unwrap();
 
     let out = run(&[
         "erase",
