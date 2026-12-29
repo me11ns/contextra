@@ -666,3 +666,62 @@ async fn ap6_erase_tenant_isolates_other_tenant() {
     drop(b_ext);
     engine.close().await.unwrap();
 }
+
+/// `B-737i`: Eine neue Collection gleichen Namens darf eine noch offene Löschabsicht des
+/// Vorgängers nicht zum Opfer fallen. `create_collection` schließt die Absicht zuerst ab.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b737i_neuanlage_ueber_offener_loeschabsicht_bleibt_bestehen() {
+    let dir = tempfile::tempdir().unwrap();
+    let tenant = TenantId::try_new(1).unwrap();
+    let name = col_name("wieder_da");
+    let doc = |text: &str| make_doc(&name, "doc", text, "m", "mem://doc", None, b"");
+
+    let engine = Engine::open(engine_cfg(dir.path(), false)).await.unwrap();
+    let old = engine
+        .create_collection(tenant, name.clone(), 0, b"")
+        .await
+        .unwrap();
+    let old_id = old.col_id();
+    old.insert(doc("alt_canary_737i")).await.unwrap();
+    engine.storage().flush().await.unwrap();
+
+    // Abbruch nach `DropCollection` und vor der Auftragsannahme.
+    let intent_key = Bytes::from(
+        format!("erase-col-intent:{}:{}", tenant.as_u64(), old_id.as_u32()).into_bytes(),
+    );
+    let mut intent_value = vec![1u8, 1, 0, 0];
+    intent_value.extend_from_slice(&0u64.to_le_bytes());
+    intent_value.extend_from_slice(name.as_str().as_bytes());
+    engine
+        .storage()
+        .submit_commit(CommitRequest::DropCollection {
+            tenant,
+            name: name.clone(),
+            intent_key,
+            intent_value: Bytes::from(intent_value),
+        })
+        .await
+        .into_result()
+        .unwrap();
+
+    let new = engine
+        .create_collection(tenant, name.clone(), 0, b"")
+        .await
+        .unwrap();
+    new.insert(doc("neu_bleibt_737i")).await.unwrap();
+    assert!(engine.resume_erasures().await.unwrap().is_empty());
+
+    let found = engine.collection(tenant, &name).await.unwrap();
+    assert_eq!(found.col_id(), new.col_id());
+    assert!(files_containing(dir.path(), b"alt_canary_737i").is_empty());
+    drop((old, new, found));
+    engine.close().await.unwrap();
+
+    let engine = Engine::open(engine_cfg(dir.path(), false)).await.unwrap();
+    let col = engine.collection(tenant, &name).await.unwrap();
+    let mut q = SearchQuery::new(tenant, 5);
+    q.text = Some("neu_bleibt_737i".to_string());
+    assert_eq!(col.search(q).await.unwrap().hits.len(), 1);
+    drop(col);
+    engine.close().await.unwrap();
+}
