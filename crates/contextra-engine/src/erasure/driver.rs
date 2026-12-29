@@ -182,10 +182,16 @@ impl OldGenerations {
     }
 }
 
-/// Schlüssel der Absicht für ein Dokument.
-pub(crate) fn intent_key(tenant: TenantId, col: CatalogColId, doc_key: &DocKey) -> Bytes {
+/// Präfix aller Absichten einer Collection.
+pub(crate) fn intent_prefix(tenant: TenantId, col: CatalogColId) -> Vec<u8> {
     let mut key = INTENT_PREFIX.to_vec();
     key.extend_from_slice(format!("{}:{}:", tenant.as_u64(), col.as_u32()).as_bytes());
+    key
+}
+
+/// Schlüssel der Absicht für ein Dokument.
+pub(crate) fn intent_key(tenant: TenantId, col: CatalogColId, doc_key: &DocKey) -> Bytes {
+    let mut key = intent_prefix(tenant, col);
     key.extend_from_slice(doc_key.as_bytes());
     Bytes::from(key)
 }

@@ -17,7 +17,7 @@ use contextra_types::{AwaitLevel, CatalogColId, ContextraError, DocKey, Result, 
 
 use super::CollectionHandle;
 use crate::erasure::driver::{
-    decode_intent, decode_intent_key, encode_intent, intent_key, INTENT_PREFIX,
+    decode_intent, decode_intent_key, encode_intent, intent_key, intent_prefix, INTENT_PREFIX,
 };
 use crate::erasure::{EraseOptions, EraseOutcome, EraseStage};
 
@@ -139,6 +139,39 @@ impl CollectionHandle {
     ) -> Result<bool> {
         let state = self.hold_state_of(tenant, col, doc_key).await?;
         Ok(state.restricted || !state.holds.is_empty())
+    }
+
+    /// Stufe, die eine verlangte, aber zurückgestellte Löschung dieser Collection höchstens
+    /// zulässt (`B-749e`): `Restricted`, solange ein Hold sie zurückhält, `Purging` nach der
+    /// Aufhebung bis zum Nachholen, sonst `None`.
+    ///
+    /// Grundlage sind die Absichten: Ein lebend gehaltenes Dokument wird nur gesperrt, nie
+    /// ausgeblendet, ein Scan nach ausgeblendeten Datensätzen sieht es also nicht. Ein Hold
+    /// ohne Sperre zählt mit, weil ein Absturz zwischen Absicht und Sperre genau so aussieht.
+    pub(super) async fn deferred_erasure(&self) -> Result<Option<EraseStage>> {
+        let prefix = intent_prefix(self.tenant, self.col);
+        let mut cursor: Option<Bytes> = None;
+        let mut deferred = None;
+        loop {
+            let (page, next) = self
+                .storage
+                .scan_prefix_bounded(&prefix, PAGE, cursor.as_deref())
+                .await?;
+            for (key, _) in page {
+                let (tenant, col, doc) = decode_intent_key(&key)?;
+                let state = self.hold_state_of(tenant, col, &doc).await?;
+                if !state.holds.is_empty() {
+                    return Ok(Some(EraseStage::Restricted));
+                }
+                if state.restricted {
+                    deferred = Some(EraseStage::Purging);
+                }
+            }
+            match next {
+                Some(c) => cursor = Some(c),
+                None => return Ok(deferred),
+            }
+        }
     }
 
     /// Verlangte Löschung eines gehaltenen Dokuments: erst die Absicht, dann die Lesesperre.

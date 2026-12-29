@@ -1718,6 +1718,9 @@ impl CollectionHandle {
 
     /// Entfernt alle retirten Datensätze physisch: weich gelöschte Dokumente samt ihren
     /// Manifest-Spuren und überschriebene Fassungen lebender Dokumente.
+    ///
+    /// Die Stufe ist nie `Purged`, solange ein Hold Datensätze oder eine verlangte Löschung
+    /// zurückhält (`D-231` Nr. 5).
     pub async fn purge_retired(&self) -> Result<EraseOutcome> {
         let (outcome, _) = self.purge_retired_with_marks().await?;
         Ok(outcome)
@@ -1889,6 +1892,12 @@ impl CollectionHandle {
             // Auch Aufträge ohne Manifestschlüssel: Sie halten alte Fassungen lebender
             // Dokumente, die das Gate vor dem Scan versteckt (`B-749d`).
             self.finish_other_jobs(&[]).await?;
+        }
+        // Am Ende, damit auch während des Laufs verlangte Löschungen zählen (`B-749e`).
+        match self.deferred_erasure().await? {
+            Some(EraseStage::Restricted) => outcome.stage = EraseStage::Restricted,
+            Some(stage) if outcome.stage == EraseStage::Purged => outcome.stage = stage,
+            _ => {}
         }
         outcome.crypto_erased = all_crypto_erased;
         // Abgelöste Generationen sind jetzt leer; der Index wird beim nächsten Bedarf neu gebaut.
