@@ -6,6 +6,7 @@ import shutil
 import time
 import traceback
 from pathlib import Path
+from typing import Optional
 
 from bench_lib import TelemetryWindow, fsync_is_effective, fsync_probe, grade_quality, thermal_cooldown, wrap_command
 from bench_lib.lauf.auswertung import apply_post, noisy_fraction
@@ -35,6 +36,19 @@ from bench_lib.lauf.konstanten import (
     THERMAL_COOL_MAX_SEC,
     THERMAL_RETRIES,
 )
+
+
+_KEIN_NETZ = re.compile(r"Could not resolve host|error sending request|Network is unreachable|"
+                        r"Temporary failure in name resolution|failed to prepare fetch")
+
+
+def nicht_messbar(name: str, rc: Optional[int], text: str) -> Optional[tuple]:
+    """deny/audit ohne Advisory-Datenbank haben nichts geprueft: Luecke (SKIPPED), nie PASS."""
+    if name not in ("deny", "audit") or not rc or not _KEIN_NETZ.search(text):
+        return None
+    if not re.search(r"(?:failed to|couldn't) fetch advisory database", text):
+        return None
+    return "SKIPPED", "LUECKE: nicht messbar, Advisory-Datenbank nicht abrufbar (kein Netz)"
 
 
 def is_measurement(step: Step) -> bool:
@@ -316,6 +330,8 @@ def run_step(step: Step, idx: int, ctx: Ctx, by_name: dict) -> None:
         step.status = "PASS" if rc == 0 else ("PARTIAL" if step.criterion and step.acc else "FAIL")
         if rc != 0:
             step.detail = (first_errors(text) or f"rc={rc}") + " " + step.detail
+    if step.status == "FAIL" and (luecke := nicht_messbar(step.name, step.rc, text)):
+        step.status, step.detail = luecke
     if step.force_fail and step.status == "PASS":
         step.status = "FAIL"
     if step.criterion and step.status == "PASS" and not step.acc:
