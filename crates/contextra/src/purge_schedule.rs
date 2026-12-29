@@ -57,8 +57,10 @@ pub struct PurgeSchedule {
     interval: Duration,
     /// Monotone Uhr, als erstmals Zurückgezogenes vorlag: Frist trotz stehender Wanduhr.
     pending_since: Option<u64>,
-    /// Der letzte Lauf erreichte `Purged` nicht.
+    /// Der letzte Lauf erreichte `Purged` nicht und kann es beim nächsten noch erreichen.
     retry: bool,
+    /// Noch kein Lauf dieses Taktgebers: Ein offener Befund aus früheren steht noch an.
+    unreported: bool,
     /// Monotone Uhr der letzten Prüfung auf abgelaufene Löschbelege.
     receipts_checked: Option<u64>,
 }
@@ -76,6 +78,7 @@ impl PurgeSchedule {
             interval: deadline.duration() / 2,
             pending_since: None,
             retry: false,
+            unreported: true,
             receipts_checked: None,
         }
     }
@@ -93,7 +96,14 @@ impl PurgeSchedule {
         let backlog = db.retired_backlog().await?;
         if backlog.records == 0 {
             self.pending_since = None;
-            return Ok(self.retry);
+            if self.retry || !self.unreported {
+                return Ok(self.retry);
+            }
+            // Ein neuer Prozess meldet einmal, was früher unbelegt blieb (`B-786`).
+            return match db.scan_context().await?.collections.first() {
+                Some(store) => store.has_open_purge().await,
+                None => Ok(false),
+            };
         }
         let mono = self.clock.monotonic_nanos();
         let since = *self.pending_since.get_or_insert(mono);
@@ -110,7 +120,10 @@ impl PurgeSchedule {
     /// Ruft [`Contextra::purge`] auf, wenn der Lauf ansteht, sonst `None`. Abgelaufene
     /// Löschbelege entfernt er beim ersten Aufruf und dann je halbe Frist, auch ohne Rückstand
     /// (`B-779`). Nur ein Lauf mit
-    /// Stufe `Purged` gilt als gelungen; sonst steht er beim nächsten Aufruf wieder an.
+    /// Stufe `Purged` gilt als gelungen. Sonst steht er beim nächsten Aufruf wieder an, solange
+    /// am Löschen noch etwas offen ist. Fehlt nur der Nachweis, hilft kein weiterer Lauf: Der
+    /// Befund bleibt gespeichert, jeder Bericht liegt unter `Purged`, und jeder neue Taktgeber
+    /// meldet ihn einmal (`B-786`).
     ///
     /// # Fehler
     /// Wie [`Contextra::purge`]; der Lauf bleibt dann fällig.
@@ -133,9 +146,10 @@ impl PurgeSchedule {
         // Vorab gesetzt: Scheitert der Lauf, nachdem die Datensätze entfernt sind, steht er
         // trotzdem wieder an.
         self.retry = true;
-        let report = db.purge().await?;
+        let (report, settled) = crate::erase::purge(db.scan_context().await?).await?;
         self.receipts_checked = Some(mono);
-        if report.stage == Some(EraseStage::Purged) {
+        self.unreported = false;
+        if report.stage == Some(EraseStage::Purged) || settled {
             self.retry = false;
             self.pending_since = None;
         }

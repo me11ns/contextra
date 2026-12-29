@@ -1681,6 +1681,40 @@ async fn server_mit_geloeschtem(marke: &str) -> (std::sync::Arc<McpServer>, temp
     (server, tmp)
 }
 
+/// `B-786`: Ein Lauf ohne Nachweis (wortgleicher Text in zwei Dokumenten) bleibt in
+/// `contextra_erase_status` offen, auch nach weiteren Läufen und einem neuen Taktgeber.
+#[tokio::test]
+async fn bereinigung_ohne_nachweis_bleibt_offen() {
+    const MARKE: &str = "klartext-kanarie-geteilt-78601";
+    let (server, _tmp) = server_mit_geloeschtem(MARKE).await;
+    tool_json(
+        server
+            .handle(make_request(
+                "contextra_insert",
+                json!({"id": "bleibt", "text": MARKE}),
+            ))
+            .await,
+    );
+    let neu = || {
+        contextra::PurgeSchedule::with_clock(
+            contextra::PurgeDeadline::Base,
+            std::sync::Arc::new(SpaeteUhr(contextra_ports::clock::SystemClock::new())),
+        )
+    };
+
+    let mut schedule = neu();
+    for _ in 0..2 {
+        server.purge_tick(&mut schedule).await;
+        let offen = server.purge_failure.lock().await.clone();
+        assert!(offen.is_some_and(|why| why.contains("Purging")));
+    }
+    // Wie nach einem Neustart: Der Befund kommt aus dem Store.
+    *server.purge_failure.lock().await = None;
+    server.purge_tick(&mut neu()).await;
+    let offen = server.purge_failure.lock().await.clone();
+    assert!(offen.is_some_and(|why| why.contains("Purging")));
+}
+
 /// `B-814`: Der Dauerlauf bereinigt Fälliges schon beim ersten Aufruf.
 #[tokio::test]
 async fn run_purge_schedule_bereinigt_beim_ersten_aufruf() {

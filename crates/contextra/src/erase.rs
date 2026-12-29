@@ -62,6 +62,9 @@ pub enum NotCheckable {
     /// Mindestens eine Datei ließ sich nicht lesen (Sperre, fehlendes Recht); sie steht in
     /// [`EraseReport::unreadable`].
     Unreadable,
+    /// Ein früherer Lauf blieb unbelegt (`B-786`): Seine Marken sind weg, dieser Lauf kann die
+    /// Prüfung nicht nachholen.
+    EarlierRun,
 }
 
 /// Ehrliches Ergebnis des Plattenscans nach einer Löschung (`SPEC-HO A1a`).
@@ -869,7 +872,9 @@ async fn delete_logically(col: &CollectionHandle, key: &DocKey) -> Result<usize,
     Ok(chunks)
 }
 
-pub(crate) async fn purge(scan: ScanContext<'_>) -> Result<EraseReport, ContextraError> {
+/// Bereinigt alles Zurückgezogene. Der zweite Wert ist `true`, wenn am Löschen selbst nichts
+/// mehr offen ist: Ein weiterer Lauf könnte dann auch eine fehlende Prüfung nicht nachholen.
+pub(crate) async fn purge(scan: ScanContext<'_>) -> Result<(EraseReport, bool), ContextraError> {
     let mut report = EraseReport {
         stage: Some(EraseStage::Purged),
         ..EraseReport::default()
@@ -885,20 +890,38 @@ pub(crate) async fn purge(scan: ScanContext<'_>) -> Result<EraseReport, Contextr
         report.exceptions_unknown |= outcome.exceptions_unknown;
         add_exceptions(&mut report.exceptions, &outcome.exceptions);
     }
+    let settled = report.stage == Some(EraseStage::Purged);
+    // `Purging`: Die Löschung läuft noch, ihr Scan ist vorläufig und wird nachgeholt.
+    let pending = report.stage == Some(EraseStage::Purging);
+    let store = scan.collections.first();
     let marks = check_disk(&scan, marks, &mut report).await?;
+    let mut unproven = report.occurrences > 0 || !report.unreadable.is_empty();
+    // Vor den Belegen: Scheitert ihr Commit, bleibt der Befund trotzdem offen (`B-786`).
+    if let Some(store) = store.filter(|_| unproven && !pending) {
+        store.record_open_purge().await?;
+    }
     for (col, keys) in checked {
         record_check(col, &marks, &keys, &report).await?;
         for key in &keys {
             if receipt_unproven(col, key).await? {
+                unproven = true;
                 report.stage = report.stage.map(|s| lower_stage(s, EraseStage::Purging));
             }
+        }
+    }
+    if let Some(store) = store {
+        if unproven && !pending {
+            store.record_open_purge().await?;
+        } else if !unproven && store.has_open_purge().await? {
+            report.stage = report.stage.map(|s| lower_stage(s, EraseStage::Purging));
+            report.disk_check = Some(DiskCheck::NotPossible(NotCheckable::EarlierRun));
         }
     }
     // `B-764`: Abgelaufene Löschbelege und Löschnachweise im selben Lauf physisch entfernen.
     for col in &scan.collections {
         col.purge_expired_receipts().await?;
     }
-    Ok(report)
+    Ok((report, settled))
 }
 
 /// Ruft `f` für jede Datei unter `root` auf. Dateien, die währenddessen verschwinden

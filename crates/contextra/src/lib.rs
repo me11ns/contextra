@@ -416,7 +416,8 @@ impl Contextra {
     /// Entfernt alle weich gelöschten Quellen und überschriebenen Fassungen physisch. Die
     /// Löschfrist (`INV-DELETE-5`) hält [`PurgeSchedule`] ein; von selbst läuft nichts.
     pub async fn purge(&self) -> Result<EraseReport, ContextraError> {
-        erase::purge(self.scan_context().await?).await
+        let (report, _) = erase::purge(self.scan_context().await?).await?;
+        Ok(report)
     }
 
     /// Zurückgezogene, noch vorhandene Daten aller Collections dieses Tenants.

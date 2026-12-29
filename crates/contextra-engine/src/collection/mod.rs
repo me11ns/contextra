@@ -6,6 +6,7 @@
 
 mod doc_locks;
 mod hold;
+mod open_purge;
 mod purge;
 mod purge_scan;
 #[cfg(all(test, feature = "test-utils"))]

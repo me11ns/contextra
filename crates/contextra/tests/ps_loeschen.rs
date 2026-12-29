@@ -1842,3 +1842,95 @@ async fn mcp_uri_laesst_fremde_quelle_mit_gleichem_schluessel_stehen() {
         db.close().await.unwrap();
     }
 }
+
+/// `B-786`: Endet ein Lauf unterhalb `Purged`, bleibt das offen. Weder der Wiederholungslauf
+/// noch ein neuer Prozess oder ein ausdrückliches `purge` darf es als `Purged` abtun.
+#[tokio::test]
+async fn wiederholungslauf_meldet_ohne_nachweis_nie_purged() {
+    let data = tempfile::tempdir().unwrap();
+    let docs = tempfile::tempdir().unwrap();
+    for datei in ["a.txt", "b.txt"] {
+        std::fs::write(docs.path().join(datei), format!("Gleicher Text {CANARY}")).unwrap();
+    }
+    let uhr = Arc::new(Uhr::default());
+    uhr.stelle(T0, 0);
+    let db = oeffnen(data.path(), &uhr).await;
+    db.ingest_path(&name(), docs.path()).await.unwrap();
+    let a = docs.path().join("a.txt");
+    db.delete_source(&name(), a.to_str().unwrap(), true)
+        .await
+        .unwrap();
+    uhr.stelle(T0 + 12 * STUNDE, 12 * STUNDE);
+    let mut plan = PurgeSchedule::with_clock(PurgeDeadline::Regulated, uhr.clone());
+    let lauf = plan.run_if_due(&db).await.unwrap().unwrap();
+    assert_eq!(lauf.stage, Some(EraseStage::Purging), "{lauf:?}");
+    // Am Löschen ist nichts offen: Derselbe Taktgeber meldet nichts Neues, auch keinen Erfolg.
+    assert_eq!(plan.run_if_due(&db).await.unwrap(), None);
+    db.close().await.unwrap();
+
+    let db = oeffnen(data.path(), &uhr).await;
+    let mut plan = PurgeSchedule::with_clock(PurgeDeadline::Regulated, uhr.clone());
+    let neu = plan.run_if_due(&db).await.unwrap().expect("offen");
+    assert_eq!(neu.stage, Some(EraseStage::Purging), "{neu:?}");
+    assert_eq!(
+        neu.disk_check,
+        Some(DiskCheck::NotPossible(NotCheckable::EarlierRun))
+    );
+    assert_eq!(plan.run_if_due(&db).await.unwrap(), None);
+    let ausdruecklich = db.purge().await.unwrap();
+    assert_eq!(
+        ausdruecklich.stage,
+        Some(EraseStage::Purging),
+        "{ausdruecklich:?}"
+    );
+    db.close().await.unwrap();
+}
+
+/// `B-786`: Auch ein gefundener Rest verschwindet nicht mit dem nächsten Lauf.
+#[tokio::test]
+async fn gefundener_rest_bleibt_nach_wiederholung_offen() {
+    let data = tempfile::tempdir().unwrap();
+    let docs = tempfile::tempdir().unwrap();
+    let datei = docs.path().join("geheim.txt");
+    std::fs::write(&datei, format!("Notiz mit {CANARY} im Text.")).unwrap();
+    let db = contextra::open(data.path()).await.unwrap();
+    db.ingest_path(&name(), docs.path()).await.unwrap();
+    db.delete_source(&name(), datei.to_str().unwrap(), true)
+        .await
+        .unwrap();
+    plant_residue(data.path(), &format!("Notiz mit {CANARY} im Text."));
+    let lauf = db.purge().await.unwrap();
+    assert!(lauf.occurrences > 0, "{lauf:?}");
+    assert_eq!(lauf.stage, Some(EraseStage::Purging), "{lauf:?}");
+    let wieder = db.purge().await.unwrap();
+    assert_eq!(wieder.stage, Some(EraseStage::Purging), "{wieder:?}");
+    db.close().await.unwrap();
+    let db = contextra::open(data.path()).await.unwrap();
+    let neu = db.purge().await.unwrap();
+    assert_eq!(neu.stage, Some(EraseStage::Purging), "{neu:?}");
+    db.close().await.unwrap();
+}
+
+/// `B-786`: Dasselbe für die alte Fassung eines lebenden Dokuments, die keinen Löschbeleg hat.
+#[tokio::test]
+async fn rest_einer_altfassung_bleibt_nach_wiederholung_offen() {
+    let data = tempfile::tempdir().unwrap();
+    let docs = tempfile::tempdir().unwrap();
+    let datei = docs.path().join("geheim.txt");
+    std::fs::write(&datei, format!("Notiz mit {CANARY} im Text.")).unwrap();
+    let db = contextra::open(data.path()).await.unwrap();
+    db.ingest_path(&name(), docs.path()).await.unwrap();
+    std::fs::write(&datei, "Neue Fassung ohne Marke.").unwrap();
+    db.ingest_path(&name(), docs.path()).await.unwrap();
+    plant_residue(data.path(), &format!("Notiz mit {CANARY} im Text."));
+    let lauf = db.purge().await.unwrap();
+    assert!(lauf.occurrences > 0, "{lauf:?}");
+    assert_eq!(lauf.stage, Some(EraseStage::Purging), "{lauf:?}");
+    let wieder = db.purge().await.unwrap();
+    assert_eq!(wieder.stage, Some(EraseStage::Purging), "{wieder:?}");
+    db.close().await.unwrap();
+    let db = contextra::open(data.path()).await.unwrap();
+    let neu = db.purge().await.unwrap();
+    assert_eq!(neu.stage, Some(EraseStage::Purging), "{neu:?}");
+    db.close().await.unwrap();
+}

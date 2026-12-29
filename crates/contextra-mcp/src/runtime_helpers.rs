@@ -409,6 +409,7 @@ pub fn disk_check_label(check: DiskCheck) -> &'static str {
         DiskCheck::NotPossible(NotCheckable::NotConfirmed) => "not_possible:not_confirmed",
         DiskCheck::NotPossible(NotCheckable::SharedText) => "not_possible:shared_text",
         DiskCheck::NotPossible(NotCheckable::Unreadable) => "not_possible:unreadable",
+        DiskCheck::NotPossible(NotCheckable::EarlierRun) => "not_possible:earlier_run",
         DiskCheck::Clean { .. } => "sample_clean",
         DiskCheck::Residue { .. } => "residue",
     }

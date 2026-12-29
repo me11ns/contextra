@@ -553,8 +553,8 @@ async fn gefundener_rest_bleibt_sichtbar() {
     }
 }
 
-/// Ein Lauf, der wegen geteilten Texts nicht prüfen konnte, bleibt als letzter Fehlschlag
-/// stehen, auch nachdem der Wiederholungslauf `Purged` meldet.
+/// `B-786`: Ein Lauf, der wegen geteilten Texts nicht prüfen konnte, bleibt als Fehlschlag
+/// stehen; kein Wiederholungslauf macht daraus `Purged`.
 #[tokio::test(flavor = "multi_thread")]
 async fn unvollstaendiger_lauf_bleibt_nachlesbar() {
     let fixture = Fixture::new().await;
@@ -573,7 +573,8 @@ async fn unvollstaendiger_lauf_bleibt_nachlesbar() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     let later = health(server.local_addr()).await;
     let store = &later["stores"][0];
-    assert!(store["purge_failure"].is_null(), "{later}");
+    assert_eq!(later["status"], "degraded", "{later}");
+    assert!(store["purge_failure"].is_string(), "{later}");
     let last = store["last_failure"].as_str().unwrap_or("");
     assert!(last.contains("SharedText"), "{later}");
     server.shutdown().await.unwrap();
