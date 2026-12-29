@@ -73,6 +73,29 @@ pub fn acl_labels(env: &BTreeMap<String, String>) -> Vec<Box<str>> {
         .collect()
 }
 
+/// Pfad der Löschliste außerhalb des Datenverzeichnisses (`B-782`). Einmal angegeben, merkt
+/// ihn sich der Bestand.
+pub const DELETION_LIST_VAR: &str = "CONTEXTRA_DELETION_LIST";
+
+/// `1` beginnt eine verlorene Löschliste ausdrücklich neu.
+pub const DELETION_LIST_RECREATE_VAR: &str = "CONTEXTRA_DELETION_LIST_RECREATE";
+
+fn with_deletion_list(
+    mut builder: ContextraBuilder,
+    env: &BTreeMap<String, String>,
+) -> ContextraBuilder {
+    if let Some(path) = env.get(DELETION_LIST_VAR).filter(|v| !v.is_empty()) {
+        builder = builder.with_deletion_list(path);
+    }
+    if env
+        .get(DELETION_LIST_RECREATE_VAR)
+        .is_some_and(|v| v == "1")
+    {
+        builder = builder.recreate_deletion_list();
+    }
+    builder
+}
+
 /// Öffnet den Store für ein Binary: Platz-Reserve (`B-811`, `INV-ENOSPC-1`), Betriebsprofil
 /// und Schlüsselquelle der Umgebung; `configure` ergänzt, was nur ein Aufrufer setzt.
 ///
@@ -90,7 +113,7 @@ pub async fn open_store(
             .with_erase_reserve(true)
             .with_profile(profile),
     );
-    key_source::with_key_source(builder, env)?
+    key_source::with_key_source(with_deletion_list(builder, env), env)?
         .build()
         .await
         .map_err(|e| key_source::explain_open_error(e, env))

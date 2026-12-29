@@ -18,7 +18,7 @@ Was jetzt begonnen werden kann: `python3 tools/backlog.py` (ein Crate: `python3 
 
 | Stufe | Aufträge | Fertig, wenn | Abbruch |
 | --- | --- | --- | --- |
-| **0 Fundament** | alle P0, `B-1215`, `B-782`, `B-1213`, `B-1210`, `B-1200` | Rechte wirken an CLI und MCP, kein Store sieht nach einem Fehler leer aus, Löschungen überstehen eine Rücksicherung, CI grün | — |
+| **0 Fundament** | alle P0, `B-1215`, `B-1213`, `B-1210`, `B-1200` | Rechte wirken an CLI und MCP, kein Store sieht nach einem Fehler leer aus, Löschungen überstehen eine Rücksicherung, CI grün | — |
 | **1 Pilotfassung** | `B-1202`, `B-1201`, `B-1203`, `B-1204`, `B-766`, `B-1069`, `B-1205` | Pilot-Gate `SPEC §10.2` grün | kein weiterer Konnektor vor dem ersten Pilotvertrag |
 | **2 Bezahlte Piloten** | `B-1206`, `B-1207`, `B-1208`, `B-1209`, `B-1216`, `B-1217`, `B-1218` | drei Piloten laufen, zwei verlängern | bis 2027-03-31 weniger als 10 Gespräche und 3 schriftliche Zusagen: Funktionsarbeit hält an |
 | **3 Version 1.0** | `B-539`, `B-1003`, `B-1219` | Gate A `SPEC §10.2` grün | Kernabnahme verfehlt oder nach 2027-03-31 offen: `B-1214` |
@@ -36,7 +36,7 @@ Die Kundengespräche (`B-1220`) beginnen **jetzt**, nicht erst nach Stufe 1.
 | Rechte je Dokument | Labels in Kern, Fassade, MCP und CLI (`D-232`) | bauen | `B-1201` | 0, 1 |
 | REST, MCP über HTTP | nur stdio | bauen, `rmcp` prüfen | `B-1203` | 1 |
 | Dateifreigabe mit Lösch- und Rechteabgleich | nur einmaliges Einlesen | bauen | `B-1204` | 1 |
-| Rücksicherung ohne Wiederkehr gelöschter Daten | fehlt | bauen | `B-782` | 0 |
+| Rücksicherung ohne Wiederkehr gelöschter Daten | Löschliste mit Nachlauf (`D-193`) | vorhanden; Rest `B-785` | `L-10` | 0 |
 | Auskunft und Löschung zu einer Person | fehlt | bauen | `B-766` | 1 |
 | Chat-Oberfläche, Modelle | fehlt, Nicht-Ziel | an Open WebUI und andere anschließen | `B-1205` | 1 |
 | Gemessene Suchgüte auf Deutsch | fehlt | messen | `B-1069` | 1 |
@@ -53,7 +53,6 @@ Die Kundengespräche (`B-1220`) beginnen **jetzt**, nicht erst nach Stufe 1.
 
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
-| `B-782` | P0 | **Löschliste mit Nachlauf** (store, Fassade): dauerhafte Liste außerhalb des `data_dir`, geschrieben vor der Erfolgsmeldung; beim Öffnen werden Löschungen nachgeholt, die der Bestand nicht kennt, bevor gelesen werden kann; fehlt die Liste, verweigert `Regulated` und der Server den Start mit Grund. Holds der Liste gelten ebenso. Roter Test: sichern, löschen, zurückspielen, öffnen (`L-10`). | — | `D-193`, `D-242` Nr. 3 | Statisch geprüft |
 | `B-1215` | P0 | **Nach einem Fehler gesperrter Store sieht leer aus:** Suche und Auflistung müssen einen Fehler liefern, nie eine leere Trefferliste. In Arbeit bei einem anderen Agenten; hier nur als Bedingung der Stufe 0. | — | `D-240` Nr. 7 | Ungeprüft |
 | `B-1213` | P1 | **CI auf `main` grün** (Linux; `P-5`): Dateigrößen-Gate, Windows-Sperrfehler 33, Clippy unter Windows und macOS. Grenzen nicht anheben. Windows und macOS dürfen danach nur mit benanntem Grund `continue-on-error` behalten. | — | `SPEC §10.2` P-5 | Statisch geprüft |
 | `B-1210` | P1 | **Gestrichenes entfernen**, je Crate ein Commit ohne Verhaltensänderung: Robotik- und Kognitionstypen, RaBitQ, `adaptive-ef`, `CommitSink`/`KvRead`, 9S-Konstanten, `MergeOperator`, `find_paths`/Hyperkanten, Rest der LLM-Generierung. Vor jedem Löschen Aufrufer zählen; `derived_from`, `supersedes` und deren Löschkaskade bleiben. Zuletzt `docs/SPEC-IMPL-DR1.md` und `docs/SPEC-IMPL-DR2.md` samt Verweisen im Code. | — | `D-240` Nr. 5, `D-241` | Soll |
@@ -70,7 +69,7 @@ Die Kundengespräche (`B-1220`) beginnen **jetzt**, nicht erst nach Stufe 1.
 | `B-1209` | P2 | Konnektor für Microsoft 365 (SharePoint, OneDrive) mit Gruppen, Änderungen und Löschungen, geschlossen in getrenntem Repository. Beginn erst mit unterschriebenem Pilotvertrag, der ihn verlangt. | `B-1204`, `B-1220` | `D-240` Nr. 3 | Soll |
 | `B-1216` | P2 | Python-Client aus der OpenAPI-Beschreibung und ein Retriever-Beispiel für LangChain oder LlamaIndex. | `B-1203` | `D-243` Nr. 2 | Soll |
 | `B-1217` | P2 | Kennzahlen im Prometheus-Format und inhaltsfreies Protokoll als JSON Lines für das zentrale Log des Kunden. | `B-1202` | `D-242` Nr. 7 | Soll |
-| `B-1218` | P3 | Warmstandby: Sicherung, Löschliste und Quellabgleich auf einem zweiten Rechner, Umschaltung von Hand; eine Löschung gilt erst nach Quittung beider Knoten als überall erledigt. Kein Cluster, kein eigenes Konsensprotokoll. | `B-782`, `B-1204`, `B-1220` | `D-243` Nr. 6 | Soll |
+| `B-1218` | P3 | Warmstandby: Sicherung, Löschliste und Quellabgleich auf einem zweiten Rechner, Umschaltung von Hand; eine Löschung gilt erst nach Quittung beider Knoten als überall erledigt. Kein Cluster, kein eigenes Konsensprotokoll. | `B-1204`, `B-1220` | `D-243` Nr. 6 | Soll |
 | `B-1219` | P2 | Auslieferung: signierte Programme und Container, CycloneDX-Stückliste, Weg für Sicherheitsmeldungen und Korrekturen, Prüfung der Aktualisierung von der vorigen Fassung. | `B-1205` | `D-243` Nr. 5, `R-7` | Soll |
 | `B-1229` | P2 | **SQLite-Versuch** (eigenes Testcrate, Produktionscode unverändert): Schlüssel-Wert-Speicher hinter dem Commit-Vertrag, Löschweg mit `secure_delete` und WAL-Rücksetzung, gemessen nach `D-241` Nr. 4. Frist 2027-02-28. | — | `D-244` Nr. 3 | Soll |
 | `B-1230` | P2 | **Betriebsrat-Modus:** Der Server speichert standardmäßig keine Suchanfragen mit Personenbezug, auch nicht in Protokollen und Kennzahlen. | `B-1202` | `D-244` Nr. 4 | Soll |

@@ -34,6 +34,7 @@ pub mod hold_coord;
 pub mod holds;
 pub(crate) mod inventory;
 pub(crate) mod journal;
+pub mod loeschliste;
 pub(crate) use crate::pending_delete as pending;
 pub use crate::pending_signal;
 pub(crate) mod purge_lsm;

@@ -14,6 +14,7 @@ mod relations;
 mod resume;
 #[cfg(test)]
 mod search_slots_tests;
+mod vermerk;
 pub use purge::{open_for_scan, ErasureMarks, RetiredBacklog, MAX_ERASE_BATCH_DOCS};
 
 pub(crate) use doc_locks::DocLocks;
@@ -820,10 +821,13 @@ impl CollectionHandle {
             .doc_locks
             .purge_many(self.tenant, self.col, [doc_key])
             .await;
-        self.retry_any(expected_version, || {
-            self.delete_once(doc_key, expected_version)
-        })
-        .await
+        let nr = self.vermerke_ausblenden(doc_key, expected_version).await?;
+        let result = self
+            .retry_any(expected_version, || {
+                self.delete_once(doc_key, expected_version)
+            })
+            .await;
+        self.erasure.abschliessen(nr, result).await
     }
 
     async fn delete_once(
@@ -1410,15 +1414,18 @@ impl CollectionHandle {
             slot,
         }));
         let affected_slots = slots.len();
+        let nr = self.vermerke_slots(gen, &slots).await?;
         let blocked = BTreeMap::from([(gen, slots)]);
-        self.commit_erase_retire_with_sealed(
-            CommitRequest::SubmitBatch { ops },
-            &blocked,
-            0,
-            level,
-            &pending,
-        )
-        .await?;
+        let result = self
+            .commit_erase_retire_with_sealed(
+                CommitRequest::SubmitBatch { ops },
+                &blocked,
+                0,
+                level,
+                &pending,
+            )
+            .await;
+        self.erasure.abschliessen(nr, result).await?;
         Ok(EraseOutcome {
             stage: if level == AwaitLevel::Accepted {
                 EraseStage::Retired

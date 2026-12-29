@@ -56,6 +56,8 @@ const MARK_VERSION: u8 = 1;
 pub(crate) struct ErasureDriver {
     /// Nur ein Bereinigungslauf zugleich. Rang: nach den Dokumentsperren.
     pub(crate) run: tokio::sync::Mutex<()>,
+    /// Löschliste außerhalb des `data_dir`; gesetzt erst nach dem Nachlauf (`B-782`).
+    pub(crate) liste: std::sync::OnceLock<super::loeschliste::Bindung>,
     /// Weckt den Wiederaufnahme-Worker.
     pub(crate) wake: Notify,
     /// Beendet Worker und laufende Bereinigungen an der nächsten Tick-Grenze.

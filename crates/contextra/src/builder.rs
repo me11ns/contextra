@@ -36,6 +36,9 @@ pub struct ContextraBuilder {
     profile: Option<DeploymentProfile>,
     erasure: ErasureConfig,
     erase_reserve: bool,
+    deletion_list: Option<PathBuf>,
+    require_deletion_list: bool,
+    recreate_deletion_list: bool,
     tenant: TenantId,
     acl_labels: BTreeSet<Box<str>>,
     clock: Option<Arc<dyn Clock>>,
@@ -70,6 +73,9 @@ impl ContextraBuilder {
             profile: None,
             erasure: ErasureConfig::default(),
             erase_reserve: false,
+            deletion_list: None,
+            require_deletion_list: false,
+            recreate_deletion_list: false,
             tenant: TenantId::SYSTEM,
             acl_labels: BTreeSet::new(),
             clock: None,
@@ -135,6 +141,29 @@ impl ContextraBuilder {
         self
     }
 
+    /// Dauerhafte Löschliste außerhalb des Datenverzeichnisses (`B-782`, `D-193`). Jede
+    /// Löschung steht dort, bevor sie als Erfolg gemeldet wird; beim Öffnen wird nachgeholt,
+    /// was der Bestand nicht kennt. Der Bestand merkt sich den Pfad, spätere Aufrufe ohne
+    /// diese Angabe benutzen ihn weiter. Die Liste gehört nicht in dieselbe Sicherung.
+    pub fn with_deletion_list(mut self, path: impl Into<PathBuf>) -> Self {
+        self.deletion_list = Some(path.into());
+        self
+    }
+
+    /// Ohne Löschliste nicht öffnen (für Server); [`DeploymentProfile::Regulated`] tut das
+    /// immer.
+    pub fn require_deletion_list(mut self) -> Self {
+        self.require_deletion_list = true;
+        self
+    }
+
+    /// Übergeht ausdrücklich eine verlorene Liste und beginnt eine neue (`D-193` Nr. 3).
+    /// Frühere Löschungen sind dann nach einer Rücksicherung nicht mehr nachholbar.
+    pub fn recreate_deletion_list(mut self) -> Self {
+        self.recreate_deletion_list = true;
+        self
+    }
+
     /// Tenant, unter dem alle Collections dieser Instanz liegen.
     pub fn with_tenant(mut self, tenant: TenantId) -> Self {
         self.tenant = tenant;
@@ -194,6 +223,9 @@ impl ContextraBuilder {
         // Kleiner Schreibpuffer: Ersetzte Versionen liegen höchstens so lange im RAM (`PS-F01`).
         config.lsm.memtable_size_limit = MEMTABLE_BYTES;
         config.erasure = self.erasure;
+        config.deletion_list = self.deletion_list;
+        config.require_deletion_list = self.require_deletion_list;
+        config.recreate_deletion_list = self.recreate_deletion_list;
         if let Some(clock) = self.clock {
             config.lsm.env.clock = clock;
         }

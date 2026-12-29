@@ -12,6 +12,7 @@
 //! Schritt aller physischen Löschwege. Marken halten Inhaltsausschnitte nur im Speicher und
 //! werden nie gespeichert. Überblick über die Kette: [`crate::erasure`].
 
+use crate::erasure::loeschliste;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::ErrorKind;
@@ -658,6 +659,12 @@ impl CollectionHandle {
             }
         }
         let initiates_purge = matches!(level, AwaitLevel::CryptoErased | AwaitLevel::Purged);
+        // Vor dem Abtrennen vermerkt: Danach setzt der Store die Löschung auch allein fort.
+        let nr = if initiates_purge && kept.values().any(|d| !d.is_empty()) {
+            self.vermerke_dokumente(&accepted, true).await?
+        } else {
+            None
+        };
         // Vor den Quellen: Bricht der Lauf ab, stehen sie noch und derselbe Aufruf setzt fort.
         let gone = if initiates_purge && kept.values().any(|d| !d.is_empty()) {
             // Gehaltene Wurzeln werden nicht ausgeblendet; ihre Ableitungen behalten den Verweis.
@@ -695,6 +702,7 @@ impl CollectionHandle {
             }
         }
         items.extend(rejected);
+        self.erasure.bestaetigen(nr).await?;
         Ok((items, marks))
     }
 
@@ -842,9 +850,22 @@ impl CollectionHandle {
     ) -> Result<(Vec<BatchEraseItem>, ErasureMarks)> {
         self.ensure_open()?;
         self.ensure_await_level_supported(level)?;
+        let nr = self.vermerke_dokumente(&doc_keys, false).await?;
         let result = self
             .erase_batch_locked(doc_keys, level, options, control)
             .await;
+        // Unklare Ausgänge bleiben offen und werden beim nächsten Öffnen nachgeholt.
+        let feststeht = match &result {
+            Ok((items, _)) => items.iter().all(|i| {
+                i.outcome
+                    .as_ref()
+                    .map_or_else(loeschliste::ohne_wirkung, |_| true)
+            }),
+            Err(e) => loeschliste::ohne_wirkung(e),
+        };
+        if feststeht {
+            self.erasure.bestaetigen(nr).await?;
+        }
         let should_wake = match level {
             AwaitLevel::Purged => match &result {
                 Ok((items, _)) => items.iter().any(|i| i.outcome.is_err()),

@@ -47,6 +47,7 @@ use crate::erasure::{
 use crate::relations::index::RelationIndex;
 
 mod collection_erase;
+mod nachlauf;
 
 /// Präfix der persistenten Collection-Löschabsichten (`erase-col-intent:{tenant}:{col}`, `AP6`).
 const COL_INTENT_PREFIX: &[u8] = b"erase-col-intent:";
@@ -61,6 +62,13 @@ pub struct EngineConfig {
     /// Obergrenze gleichzeitiger Suchen (`B-704`). `None` heißt
     /// `std::thread::available_parallelism()`, ersatzweise 1.
     pub max_concurrent_searches: Option<NonZeroUsize>,
+    /// Löschliste außerhalb des `data_dir` (`B-782`). `None`: die im Bestand vermerkte, sonst
+    /// keine.
+    pub deletion_list: Option<PathBuf>,
+    /// Ohne Löschliste nicht öffnen (Server); `Regulated` verlangt sie immer.
+    pub require_deletion_list: bool,
+    /// Eine fehlende Liste ausdrücklich neu beginnen (Verlust wird protokolliert).
+    pub recreate_deletion_list: bool,
 }
 
 impl EngineConfig {
@@ -70,6 +78,9 @@ impl EngineConfig {
             lsm,
             erasure: ErasureConfig::default(),
             max_concurrent_searches: None,
+            deletion_list: None,
+            require_deletion_list: false,
+            recreate_deletion_list: false,
         }
     }
 
@@ -464,6 +475,8 @@ impl Engine {
     /// Verzeichnis, und der Store hat bereits seine Prüfungen (Format, `keys.hdr`) bestanden.
     /// Ein abgelehntes Öffnen legt so keine Datei an (CG-08, D-92).
     pub async fn open(config: EngineConfig) -> Result<Self> {
+        // Vor allem anderen: Ein abgelehnter Start legt nichts an (`B-782`).
+        let liste = crate::erasure::loeschliste::pruefen(&config)?;
         let dir = config.lsm.path.clone();
         let applier = Arc::new(EngineApplier::new());
         let storage = LsmStorage::open_with_applier(
@@ -539,6 +552,19 @@ impl Engine {
                 error = %e,
                 "Wiederaufnahme offener Collection-Löschabsichten beim Öffnen noch offen"
             );
+        }
+        // Vor der Rückkehr, also vor jedem Lesen: Löschungen nachholen, die der Bestand nicht
+        // kennt, etwa nach einer Rücksicherung (`INV-DELETE-7`). Gebunden wird erst danach,
+        // damit der Nachlauf selbst nichts vermerkt.
+        if let Some(plan) = liste {
+            let (bindung, fehlend) = crate::erasure::loeschliste::binden(plan, &engine.storage)?;
+            let offen = engine.nachlauf(fehlend).await?;
+            bindung.nachgeholt(offen)?;
+            if engine.erasure.liste.set(bindung).is_err() {
+                return Err(ContextraError::Internal(
+                    "Löschliste doppelt gebunden".into(),
+                ));
+            }
         }
         // Setzt beim Öffnen fort, was ein Absturz oder ein Dateihalter offengelassen hat.
         engine.resume_worker =
@@ -876,6 +902,7 @@ impl Engine {
         &self,
         tenant: TenantId,
         col: CatalogColId,
+        alle_schluessel: bool,
     ) -> Result<(BTreeSet<DocKey>, usize)> {
         const PAGE_SIZE: usize = 256;
         let mut doc_keys = BTreeSet::new();
@@ -900,7 +927,8 @@ impl Engine {
         }
 
         let max_gen = self.read_max_generation(tenant, col).await?;
-        let need_dek_keys = self.storage.uses_document_keys();
+        // Ohne Dokument-DEKs braucht nur der Nachlauf die Schlüssel ausgeblendeter Dokumente.
+        let need_keys = alle_schluessel || self.storage.uses_document_keys();
         let mut affected_slots = 0usize;
         for gen in 0..=max_gen {
             let r_prefix = record_prefix(tenant, col, GenerationId(gen));
@@ -911,7 +939,7 @@ impl Engine {
                     .scan_prefix_bounded(&r_prefix, PAGE_SIZE, r_cursor.as_deref())
                     .await?;
                 affected_slots = affected_slots.saturating_add(page.len());
-                if need_dek_keys && !page.is_empty() {
+                if need_keys && !page.is_empty() {
                     let values: Vec<Bytes> = page
                         .into_iter()
                         .map(|(_, v)| Bytes::copy_from_slice(&v))

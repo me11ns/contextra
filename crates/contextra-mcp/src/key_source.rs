@@ -9,6 +9,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::runtime_helpers::{DELETION_LIST_RECREATE_VAR, DELETION_LIST_VAR};
 use contextra::{ContextraBuilder, ContextraError, CredentialFileProvider, SameDevicePolicy};
 
 /// Pfad der Schlüsseldatei.
@@ -30,7 +31,13 @@ fn key_env(
 ) -> Result<BTreeMap<String, String>, ContextraError> {
     let mut found = BTreeMap::new();
     for (name, value) in vars {
-        for key in [KEY_FILE_VAR, PASSPHRASE_VAR] {
+        // Mit dabei, was `open_store` sonst noch liest: der Server reicht nur diese Karte durch.
+        for key in [
+            KEY_FILE_VAR,
+            PASSPHRASE_VAR,
+            DELETION_LIST_VAR,
+            DELETION_LIST_RECREATE_VAR,
+        ] {
             if name.as_os_str() == key {
                 let value = value.to_str().ok_or_else(|| {
                     ContextraError::InvalidInput(format!("{key} ist kein gültiges UTF-8").into())
@@ -224,5 +231,27 @@ mod tests {
         assert!(!err.to_string().contains(GEHEIM), "{err}");
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
         open(&data, &e).await.unwrap();
+    }
+
+    /// `B-782`: Der Server öffnet nur mit dieser Karte; ohne die Variable darin entstünde
+    /// still keine Löschliste.
+    #[tokio::test]
+    async fn loeschliste_der_umgebung_erreicht_den_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = dir.path().join("liste");
+        let env = key_env([(DELETION_LIST_VAR.into(), list.clone().into_os_string())].into_iter())
+            .unwrap();
+        crate::runtime_helpers::open_store(
+            &dir.path().join("daten"),
+            &env,
+            contextra::builder::DeploymentProfile::Standard,
+            |builder| builder,
+        )
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+        assert!(list.is_file());
     }
 }

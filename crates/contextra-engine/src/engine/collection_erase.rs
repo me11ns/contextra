@@ -3,7 +3,10 @@
 //! **Zweck:** Collection und Mandant physisch löschen samt Wiederaufnahme offener
 //! Collection-Löschabsichten (`AP6`).
 
+use contextra_store::erasure::loeschliste::Loeschung;
+
 use super::*;
+use crate::erasure::loeschliste::col_hash;
 
 impl Engine {
     /// Entfernt eine Collection dauerhaft und physisch aus Katalog, RAM-Sichten, WAL,
@@ -37,9 +40,19 @@ impl Engine {
         name: &CollectionName,
         options: &EraseOptions,
     ) -> Result<EraseOutcome> {
+        let nr = match self.read_col_id(tenant, name).await? {
+            Some(_) if name.as_str() != "default" => {
+                let col = col_hash(&self.install_key, name)?;
+                self.erasure
+                    .vermerken(&self.storage, tenant, Loeschung::Sammlung { col })
+                    .await?
+            }
+            _ => None,
+        };
         let result = self
             .drop_collection_inner(tenant, name, options, false)
             .await;
+        let result = self.erasure.abschliessen(nr, result).await;
         if result.is_err() {
             self.erasure.wake.notify_one();
         }
@@ -64,6 +77,19 @@ impl Engine {
         if self.storage.is_closed() {
             return Err(ContextraError::Closed);
         }
+        let nr = self
+            .erasure
+            .vermerken(&self.storage, tenant, Loeschung::Mandant)
+            .await?;
+        let result = self.erase_tenant_inner(tenant, options).await;
+        self.erasure.abschliessen(nr, result).await
+    }
+
+    async fn erase_tenant_inner(
+        &self,
+        tenant: TenantId,
+        options: &EraseOptions,
+    ) -> Result<EraseOutcome> {
         let mut affected_slots = 0usize;
         let mut exceptions: Vec<ErasureException> = Vec::new();
         let cols = self.collections(tenant).await?;
@@ -238,7 +264,7 @@ impl Engine {
         let (tenant, col) = decode_col_intent_key(intent_k)?;
         let (options, name) = decode_intent(intent_v)?;
         let (doc_keys, affected_slots) = self
-            .collect_collection_doc_keys_and_slots(tenant, col)
+            .collect_collection_doc_keys_and_slots(tenant, col, false)
             .await?;
         let key_targets = self.build_key_targets(tenant, col, &doc_keys)?;
         let port_target = if name.as_str() == "default" {
@@ -332,7 +358,7 @@ impl Engine {
 
             // Erst nach dem Commit sammeln (`B-737b`): Jetzt kommt kein Dokument mehr hinzu.
             let (doc_keys, affected_slots) = self
-                .collect_collection_doc_keys_and_slots(tenant, col)
+                .collect_collection_doc_keys_and_slots(tenant, col, false)
                 .await
                 .map_err(after_drop_commit)?;
             let key_targets = self

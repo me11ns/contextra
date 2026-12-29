@@ -86,3 +86,7 @@ path = "tests/legal_hold.rs"
 [[test]]
 name = "ps_acl"
 path = "tests/ps_acl.rs"
+
+[[test]]
+name = "loeschliste"
+path = "tests/loeschliste.rs"

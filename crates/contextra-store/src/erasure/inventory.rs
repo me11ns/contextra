@@ -24,6 +24,7 @@ const ROOT_FILES: &[&str] = &[
     "PINS",
     "quarantine.seen",
     "time_index.bin",
+    crate::erasure::loeschliste::STAND_DATEI,
 ];
 
 /// Verzeichnisse mit eigener Lösch- oder Fristregel (`D-91`); `quarantine::dispose_for_purge`

@@ -74,6 +74,7 @@
 
 pub(crate) mod driver;
 pub(crate) mod kernel;
+pub(crate) mod loeschliste;
 
 use std::collections::BTreeMap;
 use std::time::Duration;

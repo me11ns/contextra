@@ -171,7 +171,7 @@ Nichts. Der Besitzer hat die vier Fragen am 2026-12-29 nach Stabilität und Sich
 
 1. **Reichweite der Kryptolöschung:** die enge Zusage aus Nr. 2. Die weite Fassung ist mit `D-203` nicht erfüllbar.
 2. **Bestandsstores** erhalten nie `crypto_erased`. `keys.hdr` v1 wird nicht automatisch migriert, denn die Übernahme ist nicht umkehrbar und macht `keys/subjects.kdb` zum neuen Totalverlustpfad.
-3. **Sicherung und Wiederherstellung:** nur das ganze `data_dir` samt `keys/`, bei geschlossenem Store, und nur als Ganzes zurückspielen ([`BETRIEB-LOESCHUNG.md`](../BETRIEB-LOESCHUNG.md) §4.3). Keine getrennten Kopien der Schlüsseldateien: Jede wäre ein weiterer Ort, an dem widerrufene Schlüssel überleben. Spätere Löschungen nach einer Wiederherstellung nachzuholen bleibt Betreiberpflicht, bis es die Löschliste gibt (`D-193`, `B-782`).
+3. **Sicherung und Wiederherstellung:** nur das ganze `data_dir` samt `keys/`, bei geschlossenem Store, und nur als Ganzes zurückspielen ([`BETRIEB-LOESCHUNG.md`](../BETRIEB-LOESCHUNG.md) §4.3). Keine getrennten Kopien der Schlüsseldateien: Jede wäre ein weiterer Ort, an dem widerrufene Schlüssel überleben. Spätere Löschungen holt nach einer Wiederherstellung die Löschliste nach (`D-193`).
 4. **Obergrenze:** 519.178 Dokumente je Store genügen für 1.0. An der Grenze muss das Anlegen mit einem Fehler scheitern (Test nachweisen).
 ## Abnahme
 

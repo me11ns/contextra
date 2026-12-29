@@ -272,7 +272,10 @@ async fn b598_b812_cli_profile_regulated_enforces_24h_deadline() {
 
     // Retire-Zeitpunkt 25 Stunden in der Vergangenheit: > 24 h (Regulated), < 7 d (Standard).
     let vor_25h_s = contextra::unix_timestamp_s().saturating_sub(25 * 3600);
+    // `Regulated` öffnet nur mit Löschliste (`B-782`); der Bestand merkt sich ihren Pfad.
+    let aussen = tempfile::tempdir().unwrap();
     let db = contextra::builder(data.path())
+        .with_deletion_list(aussen.path().join("loeschliste"))
         .with_clock(std::sync::Arc::new(FesteUhr(vor_25h_s)))
         .build()
         .await

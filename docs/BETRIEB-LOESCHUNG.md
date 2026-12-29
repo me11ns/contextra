@@ -29,7 +29,7 @@ Die MCP-Löschwerkzeuge sind über `contextra mcp --allow-write --allow-erase` (
 
 ## 2. Was sie nicht tut (Ist)
 
-- **Kein Schutz vor zurückgespielten Sicherungen** (Abschnitt 4.3, `B-782`).
+- **Ohne Löschliste kein Schutz vor zurückgespielten Sicherungen** (Abschnitt 4.3).
 - **Kein signierter Löschbeleg.** Bewusst gestrichen (`D-242`): Der Betreiber würde sich selbst bestätigen.
 - **Kein Abgleich mit der Quelle.** Eine im Dateiserver gelöschte Datei bleibt in Contextra, bis sie hier gelöscht wird (Soll, `B-1204`).
 - **Keine Suche nach Personen** (Abschnitt 4.2) und kein Export.
@@ -66,7 +66,10 @@ Gelöscht wird nach Quelle oder Dokumentschlüssel. Welche Quellen eine Person b
 - `keys.hdr` und `keys/subjects.kdb` liegen **im** `data_dir`. Eine Kopie des Verzeichnisses enthält sie mit; wer die Passphrase oder Schlüsseldatei hat, liest auch später gelöschte Daten aus der Kopie.
 - Schlüsseldatei oder Passphrase getrennt von den Sicherungen aufbewahren. Eine Schlüsseldatei im `data_dir` wird abgelehnt; dasselbe Gerät löst in CLI und MCP nur eine Warnung aus (`crates/contextra-crypto/src/provider.rs:180-194`, `crates/contextra-mcp/src/key_source.rs:83-86`). Ohne Schlüsselquelle speichert Contextra im Klartext.
 - Der Schlüsselwiderruf wirkt nicht auf Sicherungen, die `keys/` von damals enthalten. Die Trennung macht eine alte Sicherung **nicht** unlesbar. Eine Aufbewahrungs- und Löschregel für Sicherungen ist nötig.
-- **Nach jeder Wiederherstellung** sind spätere Löschungen rückgängig. Einen automatischen Nachlauf gibt es nicht (die Löschliste ist Soll, `B-782`). Der Betreiber führt außerhalb des `data_dir` eine Liste gelöschter Quellen, löscht sie vor der Freigabe erneut und prüft mit `verify-erased`.
+- **Löschliste einrichten** (`D-193`): Bibliothek `with_deletion_list`, CLI und MCP `CONTEXTRA_DELETION_LIST=<Datei außerhalb des data_dir>`. Einmal angegeben, merkt sich der Bestand den Pfad. `Regulated` öffnet ohne Liste nicht. Jede Löschung und jeder Hold steht dort, bevor er bestätigt wird; beim Öffnen wird nachgeholt, was ein zurückgespielter Bestand nicht kennt.
+- **Die Liste nie mit dem `data_dir` sichern oder zurücksetzen.** Eine mit zurückgesetzte, ältere Liste ist nicht erkennbar. Sie auf einem anderen Datenträger halten und selbst gegen Verlust sichern; eingespielt wird immer die neueste. Sie enthält keine Inhalte (Hashes, Zeiten, `hold_id`; also keine Personendaten in `hold_id`).
+- **Fehlt oder beschädigt:** Der Store öffnet nicht und nennt den Grund. Ist die Liste endgültig verloren, beginnt `CONTEXTRA_DELETION_LIST_RECREATE=1` ausdrücklich eine neue; frühere Löschungen sind dann nach jeder Wiederherstellung von Hand erneut auszuführen und mit `verify-erased` zu prüfen.
+- Löschungen vor dem Einrichten der Liste stehen nicht darin. Einen vorhandenen Bestand übernimmt `Regulated` nur mit einmal gesetztem `CONTEXTRA_DELETION_LIST_RECREATE=1`.
 - **Sichern** (`D-229`): das ganze `data_dir` samt `keys/`, bei geschlossenem Store. **Zurückspielen** nur als Ganzes; Daten und Schlüsseldateien verschiedener Stände nie mischen. Schlüsseldateien nicht zusätzlich einzeln kopieren. Aufbewahrungsdauer der Sicherungen höchstens so lang wie die zugesagte Löschfrist. Ohne Sicherung macht der Verlust von `keys/subjects.kdb` den ganzen Store unlesbar.
 
 ### 4.4 System
@@ -109,4 +112,4 @@ Die folgenden Hinweise dienen der technischen und organisatorischen Einordnung b
 
 ## 6. Soll (nicht zugesagt, nicht verfügbar)
 
-Löschliste mit Nachlauf nach Rücksicherung (`B-782`), Löschabgleich mit der Quelle (`B-1204`), Personensuche mit bestätigter Trefferliste (`B-766`), Server mit eigenem Fristtakt (`B-1202`). Stand: [`BACKLOG.md`](../BACKLOG.md).
+Löschabgleich mit der Quelle (`B-1204`), Personensuche mit bestätigter Trefferliste (`B-766`), Server mit eigenem Fristtakt (`B-1202`). Stand: [`BACKLOG.md`](../BACKLOG.md).

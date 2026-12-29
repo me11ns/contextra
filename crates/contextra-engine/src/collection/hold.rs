@@ -67,8 +67,8 @@ impl CollectionHandle {
                 hold_id,
                 reason,
             )
-            .await
-            .map(|_| ())
+            .await?;
+        self.vermerke_hold(doc_key, hold_id, true).await
     }
 
     /// Hebt einen Hold auf. War es der letzte und wurde inzwischen eine Löschung verlangt, wird
@@ -93,6 +93,7 @@ impl CollectionHandle {
             self.storage
                 .release_legal_hold(tenant, self.col.as_u32(), doc_key.as_bytes(), hold_id)
                 .await?;
+            self.vermerke_hold(doc_key, hold_id, false).await?;
         }
         let state = self.hold_state(doc_key).await?;
         if state.restricted && state.holds.is_empty() {
