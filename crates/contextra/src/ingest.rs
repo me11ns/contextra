@@ -173,9 +173,15 @@ pub(crate) async fn run(
 
     // Mehrere Dokumente können dieselbe URI tragen (`B-778`).
     let mut known: BTreeMap<String, Vec<DocKey>> = BTreeMap::new();
-    for (key, source, _) in col.source_keys()? {
+    let mut restricted = Vec::new();
+    for (key, source, doc_labels) in col.source_keys()? {
+        if !doc_labels.is_empty() {
+            restricted.push((key.clone(), doc_labels));
+        }
         known.entry(source.uri).or_default().push(key);
     }
+    // Erst beim ersten neuen Dokument ohne Angabe gelesen.
+    let mut restricted_content = None;
 
     let mut report = IngestReport {
         skipped: listing.unreadable.clone(),
@@ -208,7 +214,7 @@ pub(crate) async fn run(
             None => doc_key_for(col, &uri)?,
         };
         let existing = col.stored_acl_labels(&key).await?;
-        let wanted = labels
+        let mut wanted = labels
             .clone()
             .unwrap_or_else(|| existing.clone().unwrap_or_default());
         let read = {
@@ -275,6 +281,19 @@ pub(crate) async fn run(
                 report.removed += 1;
             }
             continue;
+        }
+        // Ein neu angelegtes Dokument mit dem Inhalt eines beschränkten (umbenannt, kopiert)
+        // erbt dessen Labels, statt ihn stillschweigend freizugeben (`B-784`).
+        if labels.is_none() && existing.is_none() && !restricted.is_empty() {
+            if restricted_content.is_none() {
+                restricted_content = Some(labels_by_content(col, &restricted).await?);
+            }
+            if let Some(inherited) = restricted_content
+                .as_ref()
+                .and_then(|map| map.get(content_hash(&hash)))
+            {
+                wanted.clone_from(inherited);
+            }
         }
         let write = match document(col, provider, key, uri, extracted, &hash).await {
             Ok(mut write) => {
@@ -531,6 +550,26 @@ async fn stored_hash(
             Some(MetadataScalar::Str(hash)) => Some(hash.clone()),
             _ => None,
         }))
+}
+
+/// Labels beschränkter Dokumente je Inhalts-Hash. Gesperrte (Legal Hold) sind nicht lesbar
+/// und fehlen.
+async fn labels_by_content(
+    col: &CollectionHandle,
+    restricted: &[(DocKey, BTreeSet<String>)],
+) -> Result<BTreeMap<String, BTreeSet<String>>, ContextraError> {
+    let mut map: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (key, labels) in restricted {
+        match stored_hash(col, key, Some(labels)).await {
+            Ok(Some(hash)) => map
+                .entry(content_hash(&hash).to_string())
+                .or_default()
+                .extend(labels.iter().cloned()),
+            Ok(None) | Err(ContextraError::NotFound(_)) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(map)
 }
 
 async fn document(

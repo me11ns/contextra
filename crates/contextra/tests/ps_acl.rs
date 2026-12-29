@@ -151,3 +151,28 @@ async fn zu_viele_labels_blenden_nichts_aus() {
     assert_eq!(hits(&db).await, (1, 1));
     db.close().await.unwrap();
 }
+
+/// `B-784`: Umbenannt oder kopiert bleibt ein beschränkter Inhalt beschränkt.
+#[tokio::test]
+async fn umbenannt_oder_kopiert_bleibt_beschraenkt() {
+    let data = tempfile::tempdir().unwrap();
+    let docs = tempfile::tempdir().unwrap();
+    let alt = docs.path().join("akte.txt");
+    std::fs::write(&alt, format!("Gehalt {CANARY}.")).unwrap();
+    let db = open_as(data.path(), &[]).await;
+    contextra::ingest_path_with_labels(&db, &name(), docs.path(), labels(&["geheim"]))
+        .await
+        .unwrap();
+
+    std::fs::copy(&alt, docs.path().join("kopie.txt")).unwrap();
+    std::fs::rename(&alt, docs.path().join("neu.txt")).unwrap();
+    let report = db.ingest_path(&name(), docs.path()).await.unwrap();
+    assert_eq!((report.added, report.removed), (2, 1), "{report:?}");
+    assert_eq!(hits(&db).await, (0, 0));
+    db.close().await.unwrap();
+
+    let db = open_as(data.path(), &["geheim"]).await;
+    // `recall` fasst textgleiche Passagen zusammen.
+    assert_eq!(hits(&db).await, (2, 1));
+    db.close().await.unwrap();
+}

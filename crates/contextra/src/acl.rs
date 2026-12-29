@@ -40,9 +40,10 @@ pub fn maintenance_principal(col: &CollectionHandle) -> Result<Principal, Contex
 /// Wie [`Contextra::ingest_path`], gibt aber allen Dokumenten unter `root` genau diese
 /// Labels, auch unveränderten. Eine leere Menge gibt sie ausdrücklich frei.
 ///
-/// Ein beschränktes Verzeichnis ist **stets** so einzulesen: `ingest_path` behält zwar die
-/// Labels vorhandener Dokumente, legt neue (auch umbenannte oder nach einer Abweisung
-/// wieder aufgenommene) aber unbeschränkt an.
+/// Ein beschränktes Verzeichnis ist **stets** so einzulesen: `ingest_path` behält die Labels
+/// vorhandener Dokumente und vererbt sie an neue mit unverändertem Inhalt (umbenannt,
+/// kopiert). Geänderte neue Dateien und nach einer Abweisung wieder aufgenommene legt es
+/// unbeschränkt an.
 ///
 /// # Errors
 /// `InvalidInput` bei leeren oder mehr als [`MAX_ACL_LABELS`] Labels, sonst wie
