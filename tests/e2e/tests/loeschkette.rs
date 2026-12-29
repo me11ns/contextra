@@ -570,10 +570,13 @@ mod frist {
             // Während der Server schreibt, kann eine Datei zwischen Liste und Lesen verschwinden;
             // ein Fehler der Suche zählt deshalb nur als „noch nicht sauber“.
             // Frist nach Wanduhr, nicht nach Durchläufen: Eine Suche kann Sekunden dauern.
+            #[expect(clippy::disallowed_methods, reason = "Testharness: Frist messen")]
             let deadline = Instant::now() + Duration::from_secs(10);
             let clean = loop {
                 let clean = assert_absent(store.data.path(), &[RETIRED], &[], "ruhend").is_ok();
-                if clean || Instant::now() >= deadline {
+                #[expect(clippy::disallowed_methods, reason = "Testharness: Frist messen")]
+                let abgelaufen = Instant::now() >= deadline;
+                if clean || abgelaufen {
                     break clean;
                 }
                 thread::sleep(Duration::from_millis(100));
