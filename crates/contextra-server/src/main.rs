@@ -1,4 +1,6 @@
 //! Binary `contextra-server <konfiguration.toml>`. Ende mit SIGTERM oder SIGINT.
+//! `contextra-server schluessel` erzeugt einen Zugriffsschlüssel und den Hash für die
+//! Konfiguration.
 //!
 //! Exit-Codes: 0 sauber beendet, 1 Start oder Abschluss gescheitert, 2 Aufruf oder
 //! Konfiguration falsch.
@@ -9,15 +11,18 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use contextra_server::{Config, Server, ServerError};
+use contextra_server::{generate_access_key, Config, Server, ServerError};
 
-const USAGE: &str = "Aufruf: contextra-server <konfiguration.toml>";
+const USAGE: &str = "Aufruf: contextra-server <konfiguration.toml> | schluessel";
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let (Some(path), None) = (args.next().map(PathBuf::from), args.next()) else {
         return fail(2, USAGE);
     };
+    if path.as_os_str() == "schluessel" {
+        return new_key();
+    }
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::fmt()
@@ -38,6 +43,17 @@ fn main() -> ExitCode {
     match runtime.block_on(run(config)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e @ ServerError::Config(_)) => fail(2, &e.to_string()),
+        Err(e) => fail(1, &e.to_string()),
+    }
+}
+
+/// Die einzige Stelle, an der ein Schlüssel je erscheint.
+fn new_key() -> ExitCode {
+    let Some((key, hash)) = generate_access_key() else {
+        return fail(1, "kein Zufall vom System");
+    };
+    match writeln!(std::io::stdout(), "Schlüssel: {key}\nsha256 = \"{hash}\"") {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => fail(1, &e.to_string()),
     }
 }

@@ -5,17 +5,21 @@
 //! Er komponiert ausschließlich über die Fassade `contextra` (I-FAS-1); der Kern bekommt keinen
 //! Netzwerkport (`INV-EGRESS-1`).
 //!
-//! **Ohne Anmeldung (bis `B-1201`):** Jede Anfrage hat keine eigenen Rechte. Sichtbar sind nur
-//! Dokumente mit einem Label aus `access.public_labels` und, nur wenn konfiguriert, Dokumente
-//! ohne Label. Ohne ausdrückliche Einstellung lauscht der Server nur auf Loopback.
+//! **Anmeldung (`B-1201`, `D-243` Nr. 3):** OIDC für Menschen, Zugriffsschlüssel für Programme,
+//! vier Rollen, Gruppen auf Labels, „ohne Recht unsichtbar“ (`INV-ACL-1`). Kennwörter gibt es
+//! nicht. Ohne Anmeldung antwortet der Server nur auf ausdrückliche Einstellung und nur auf
+//! Loopback; dann sind allein die Freigaben aus `[access]` sichtbar.
 
 #![forbid(unsafe_code)]
 
 mod api;
+mod auth;
 pub mod config;
 mod net;
+mod oidc;
 mod schedule;
 mod server;
 
+pub use auth::generate_access_key;
 pub use config::{Config, ConfigError};
 pub use server::{Server, ServerError};

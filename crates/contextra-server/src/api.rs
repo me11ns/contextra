@@ -3,6 +3,9 @@
 //! **Zweck:** `GET /v1/health` und `POST /v1/search` mit den Grenzen je Anfrage (`B-45f`,
 //! `D-243` Nr. 2). Innerhalb von `/v1` wird nur ergänzt. Suchtexte und Inhalte stehen in keinem
 //! Protokoll (`D-244` Nr. 4).
+//!
+//! Die Anmeldung wirkt vor dem Lesen des Körpers. Was außerhalb der Rechte liegt, antwortet wie
+//! etwas, das es nicht gibt (`INV-ACL-1`).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -10,17 +13,18 @@ use std::time::Duration;
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use contextra::{
     CollectionName, ContextraError, Principal, ProviderStatus, SearchBudget, TokioDeadlineTimer,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
+use crate::auth::{Auth, AuthError, Identity};
 use crate::config::{Access, Limits};
 use crate::schedule::{Store, StoreState};
 
@@ -29,18 +33,21 @@ const DEFAULT_K: usize = 10;
 pub(crate) struct App {
     pub(crate) stores: Arc<Vec<Store>>,
     pub(crate) access: Access,
+    pub(crate) auth: Auth,
     pub(crate) limits: Limits,
     pub(crate) clock: Arc<dyn contextra::Clock>,
     pub(crate) searches: Arc<Semaphore>,
     /// `false`, sobald der Fristtakt nicht mehr läuft.
     pub(crate) schedule_alive: Arc<AtomicBool>,
-    /// Nur Loopback ohne Anmeldung: Der `Host` muss selbst Loopback sein (DNS-Rebinding).
-    pub(crate) loopback_hosts_only: bool,
 }
 
 pub(crate) fn router(app: Arc<App>) -> Router {
     let search = post(search)
         .layer(DefaultBodyLimit::max(app.limits.max_body_bytes))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&app),
+            authenticate,
+        ))
         .layer(middleware::from_fn_with_state(Arc::clone(&app), deadline))
         .layer(middleware::from_fn_with_state(Arc::clone(&app), admission));
     Router::new()
@@ -85,7 +92,8 @@ fn is_loopback_host(host: &str) -> bool {
 }
 
 async fn host(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
-    if app.loopback_hosts_only {
+    // Ohne Anmeldung muss der `Host` selbst Loopback sein (DNS-Rebinding).
+    if app.auth.anonymous_allowed() {
         let ok = request
             .headers()
             .get(header::HOST)
@@ -99,6 +107,58 @@ async fn host(State(app): State<Arc<App>>, request: Request, next: Next) -> Resp
         }
     }
     next.run(request).await
+}
+
+/// Inhalt von `Authorization: Bearer`; alles andere in diesem Kopf ist eine ungültige
+/// Anmeldung, kein Zugang ohne Anmeldung.
+fn bearer(headers: &HeaderMap) -> Result<Option<&str>, AuthError> {
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let (Some(value), more) = (values.next(), values.next()) else {
+        return Ok(None);
+    };
+    let text = value.to_str().map_err(|_| AuthError::Unauthorized)?;
+    text.split_once(' ')
+        .filter(|(scheme, token)| {
+            more.is_none() && scheme.eq_ignore_ascii_case("bearer") && !token.is_empty()
+        })
+        .map(|(_, token)| Some(token))
+        .ok_or(AuthError::Unauthorized)
+}
+
+async fn identify(app: &App, headers: &HeaderMap) -> Result<Identity, AuthError> {
+    app.auth.identify(bearer(headers)?).await
+}
+
+fn rejected(error: AuthError) -> Response {
+    match error {
+        AuthError::Unauthorized => {
+            let mut response = failure(
+                StatusCode::UNAUTHORIZED,
+                "unauthorized",
+                "Anmeldung fehlt oder ist ungültig",
+            );
+            response.headers_mut().insert(
+                header::WWW_AUTHENTICATE,
+                header::HeaderValue::from_static("Bearer"),
+            );
+            response
+        }
+        AuthError::Unavailable => failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "issuer_unavailable",
+            "Anmeldung zurzeit nicht prüfbar",
+        ),
+    }
+}
+
+async fn authenticate(State(app): State<Arc<App>>, mut request: Request, next: Next) -> Response {
+    match identify(&app, request.headers()).await {
+        Ok(identity) => {
+            request.extensions_mut().insert(identity);
+            next.run(request).await
+        }
+        Err(e) => rejected(e),
+    }
 }
 
 /// Begrenzt gleichzeitige Suchen ohne Warteschlange.
@@ -135,6 +195,8 @@ struct Health {
     status: &'static str,
     version: &'static str,
     schedule_running: bool,
+    /// Nur für die Rolle Verwaltung: Die Zähler verraten, was im Bestand geschieht.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     stores: Vec<StoreHealth>,
 }
 
@@ -147,7 +209,15 @@ struct StoreHealth {
     state: StoreState,
 }
 
-async fn health(State(app): State<Arc<App>>) -> Response {
+/// Ohne Anmeldung nur der Gesamtzustand, für die Überwachung.
+async fn health(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    let identity = match bearer(&headers) {
+        Ok(None) => Identity::default(),
+        _ => match identify(&app, &headers).await {
+            Ok(identity) => identity,
+            Err(e) => return rejected(e),
+        },
+    };
     let schedule_running = app.schedule_alive.load(Ordering::Acquire);
     let mut stores = Vec::with_capacity(app.stores.len());
     let mut degraded = !schedule_running;
@@ -166,6 +236,9 @@ async fn health(State(app): State<Arc<App>>) -> Response {
             degraded |= !state.healthy;
         }
         degraded |= state.purge_failure.is_some() || text_index_incomplete;
+        if !identity.administers(&store.name) {
+            continue;
+        }
         stores.push(StoreHealth {
             name: store.name.clone(),
             embedding,
@@ -230,21 +303,30 @@ impl Drop for CancelOnDrop {
 
 async fn search(
     State(app): State<Arc<App>>,
+    Extension(identity): Extension<Identity>,
     body: Result<Json<SearchRequest>, JsonRejection>,
 ) -> Response {
+    if !identity.may_search() {
+        return failure(StatusCode::FORBIDDEN, "forbidden", "Kein Leserecht");
+    }
     let request = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return failure(rejection.status(), "bad_request", rejection.body_text()),
     };
+    // Stores ohne Leserecht gibt es für diesen Aufrufer nicht.
+    let mut visible = app.stores.iter().filter(|s| identity.sees_store(&s.name));
     let store = match &request.store {
-        Some(name) => app.stores.iter().find(|s| &s.name == name),
-        None if app.stores.len() == 1 => app.stores.first(),
+        Some(name) => visible.find(|s| &s.name == name),
         None => {
-            return failure(
-                StatusCode::BAD_REQUEST,
-                "bad_request",
-                "'store' angeben: Der Server hat mehrere",
-            )
+            let first = visible.next();
+            if visible.next().is_some() {
+                return failure(
+                    StatusCode::BAD_REQUEST,
+                    "bad_request",
+                    "'store' angeben: Es stehen mehrere zur Wahl",
+                );
+            }
+            first
         }
     };
     let Some(store) = store else {
@@ -273,14 +355,12 @@ async fn search(
         );
     };
 
+    let Some(view) = identity.view(&store.name, collection.as_str(), &app.access) else {
+        return unknown_collection();
+    };
     let mut principal = Principal::for_tenant(store.db.tenant());
-    principal.require_label = !app.access.unlabeled_visible;
-    principal.labels = app
-        .access
-        .public_labels
-        .iter()
-        .map(|l| l.clone().into_boxed_str())
-        .collect();
+    principal.require_label = !view.unlabeled;
+    principal.labels = view.labels;
 
     // Früher als die harte Grenze, damit ein Teilergebnis noch ankommt.
     let timeout = app.limits.request_timeout();
@@ -334,9 +414,7 @@ async fn search(
                 .collect(),
         })
         .into_response(),
-        Err(ContextraError::NotFound(_)) => {
-            failure(StatusCode::NOT_FOUND, "not_found", "Collection unbekannt")
-        }
+        Err(ContextraError::NotFound(_)) => unknown_collection(),
         Err(ContextraError::InvalidInput(why)) => {
             failure(StatusCode::BAD_REQUEST, "bad_request", why.to_string())
         }
@@ -349,6 +427,11 @@ async fn search(
             )
         }
     }
+}
+
+/// Dieselbe Antwort für „gibt es nicht“ und „außerhalb der Rechte“.
+fn unknown_collection() -> Response {
+    failure(StatusCode::NOT_FOUND, "not_found", "Collection unbekannt")
 }
 
 #[cfg(test)]

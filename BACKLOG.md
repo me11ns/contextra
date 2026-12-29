@@ -31,9 +31,9 @@ Die Kundengespräche (`B-1220`) beginnen **jetzt**, nicht erst nach Stufe 1.
 
 | Fähigkeit | Stand am Code | Weg | Auftrag | Stufe |
 | --- | --- | --- | --- | --- |
-| Mehrbenutzer-Server | Prozess mit TLS, Zustand und Suche, ohne Anmeldung | Rechte und Schnittstellen ergänzen | `B-1201`, `B-1203` | 1 |
-| Anmeldung, Gruppen | fehlt | einbinden (OIDC) | `B-1201` | 1 |
-| Rechte je Dokument | Labels in Kern, Fassade, MCP und CLI (`D-232`) | bauen | `B-1201` | 0, 1 |
+| Mehrbenutzer-Server | Prozess mit TLS, Zustand, Suche, Anmeldung und Rechten | Schnittstellen ergänzen | `B-1203` | 1 |
+| Anmeldung, Gruppen | OIDC, Zugriffsschlüssel, vier Rollen; nicht gegen Keycloak oder Entra erprobt | erproben | `B-1259` | 1 |
+| Rechte je Dokument | Labels in Kern, Fassade, MCP, CLI und Server (`D-232`) | aus Quellen übernehmen | `B-1204` | 1 |
 | REST, MCP über HTTP | nur stdio | bauen, `rmcp` prüfen | `B-1203` | 1 |
 | Dateifreigabe mit Lösch- und Rechteabgleich | nur einmaliges Einlesen | bauen | `B-1204` | 1 |
 | Rücksicherung ohne Wiederkehr gelöschter Daten | Löschliste mit Nachlauf (`D-193`) | vorhanden; Rest `B-787` | `L-10` | 0 |
@@ -59,7 +59,6 @@ Die Kundengespräche (`B-1220`) beginnen **jetzt**, nicht erst nach Stufe 1.
 | `B-1211` | P2 | Profile `Micro` und `Edge` entfernen (types, engine, store, cli). Eine alte Angabe endet mit klarer Meldung, nicht mit stillem Ersatz. | — | `D-192` | Soll |
 | `B-1212` | P1 | Die Ausnahmen in `tests/arch` (`ALLOWLIST`: Test-Harness und `tokio` als Dev-Dependency) laufen am 2027-04-30 ab, dann ist die CI rot: dauerhaft zulassen oder auflösen. `E29` in `deny.toml` ist erledigt. | — | `D-241` Nr. 2 | Statisch geprüft |
 | `B-1200` | P1 | **`CSG2` entfernen** (store, engine, text, vector): `B-536`, `B-537`, `B-557`. Fertig, wenn kein Produktionscode es mehr liest oder schreibt und alle Löschtests grün sind. Danach `docs/SPEC-IMPL-8R.md` löschen. | `B-537`, `B-557` | `D-241` Nr. 3 | Soll |
-| `B-1201` | P1 | **Anmeldung und Rechte im Server:** OIDC, Zugriffsschlüssel nur gehasht, Gruppen auf Labels, „ohne Recht unsichtbar“, vier Rollen. Rechtematrix als Test über jede Oberfläche, auch Zähler und Fehlertexte (`INV-ACL-1`); mit Rot-Probe. | `B-1202` | `D-243` Nr. 3 | Soll |
 | `B-1203` | P1 | **REST `/v1` mit OpenAPI 3.1 und MCP über Streamable HTTP**, zuerst nur Lesewerkzeuge. Derselbe Suchfall liefert über beide Wege dieselben Fundstellen. Eigenbau gegen `rmcp` nach geprüftem Aufwand entscheiden. | `B-1202` | `D-243` Nr. 2 | Soll |
 | `B-1204` | P1 | **Abgleich einer Dateifreigabe:** neu, geändert, umbenannt, gelöscht, Rechte geändert; dauerhafter Fortschritt; Ausfall oder leer eingehängtes Verzeichnis löscht nichts (`INV-SYNC-1`), ungewöhnlich viele Löschungen warten auf Bestätigung. Rechte zuerst aus einer Zuordnungsdatei. | `B-1202` | `D-243` Nr. 4, `SPEC §10.2` P-3 | Soll |
 | `B-1205` | P1 | **Schnellstart:** Container, Beispielbestand, Anleitung deutsch und englisch, Anschluss an Open WebUI. Fertig, wenn eine fremde Person in 30 Minuten vom leeren Linux-Rechner zur ersten Fundstelle kommt; Zeit und Stolperstellen protokollieren. | `B-1201`, `B-1203`, `B-1204` | `SPEC §10.2` P-4 | Soll |

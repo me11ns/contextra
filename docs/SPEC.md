@@ -97,7 +97,7 @@ Abhängigkeiten zeigen in denselben oder einen niedrigeren Ring (`INV-LAYER-1`).
 | 2 | `contextra-infer-http` | Embeddings über `localhost` oder Unix-Socket |
 | 3 | `contextra-engine` | Collections, Vorfilter, Hybridsuche, Fusion, Packer, Löschkette, `_ctx.relations` |
 | 4 | `contextra`, `contextra-cli`, `contextra-mcp` | Fassade, CLI, MCP über stdio |
-| 4 | `contextra-server` | Ist: HTTP/TLS mit `/v1/health` und `/v1/search`, Fristtakt. Soll: Anmeldung, Rechteabbildung, Quellenabgleich, Verwaltungsseite |
+| 4 | `contextra-server` | Ist: HTTP/TLS mit `/v1/health` und `/v1/search`, Fristtakt, Anmeldung (OIDC, Zugriffsschlüssel), Rechteabbildung. Soll: Quellenabgleich, Verwaltungsseite |
 | Tooling | `contextra-testkit`, `tests/arch`, `tests/e2e`, `contextra-bench`, `storebench` | Fehlerinjektion, Gates, Abnahme, Messung |
 
 ---
@@ -166,7 +166,7 @@ Abhängigkeiten zeigen in denselben oder einen niedrigeren Ring (`INV-LAYER-1`).
 | `INV-EGRESS-1` | Im Kern existiert kein Code-Pfad für Datenabfluss außerhalb von `localhost` / Unix-Socket. |
 | `INV-CFG-1` | Ungültige Konfigurationskombinationen verhindern den Start fail-closed; nie stille Degradation. |
 | `INV-CFG-2` | Es gibt keine Store-Konfiguration ohne Profil. |
-| `INV-ACL-1` | **Soll (`B-1201`):** Im Server sieht niemand ein Dokument, auch nicht seine Existenz oder Trefferzahl, ohne ein passendes Recht (`D-243`). |
+| `INV-ACL-1` | Im Server sieht niemand ein Dokument, auch nicht seine Existenz oder Trefferzahl, ohne ein passendes Recht (`D-243`). Belegt für `/v1/health` und `/v1/search` (`contextra-server/tests/anmeldung.rs`); Grenzen: `B-1253`, `B-1254`. |
 | `INV-SYNC-1` | **Soll (`B-1204`):** Ein nicht erreichbares Quellsystem ist nie ein Löschsignal; eine bestätigte Löschung in der Quelle ist immer eines. |
 
 ---
@@ -235,7 +235,7 @@ Jedes Signal ist einzeln abschaltbar; **reine Textsuche** ist ein vollwertiger B
 
 ## 7. Contextra Server (Soll, `D-243`)
 
-Nichts in diesem Abschnitt ist gebaut.
+Gebaut sind Nr. 1, Nr. 3 und Nr. 4 (ohne sichtbaren Rückstand, `B-1256`), aus Nr. 2 `/v1/health` und `/v1/search`, aus Nr. 7 TLS, Zustandsprüfung, Herunterfahren und Fristtakt.
 
 1. **Ein Prozess besitzt die Stores.** CLI-Befehle gegen einen laufenden Server gehen über die Schnittstelle.
 2. **REST** mit OpenAPI 3.1 unter `/v1`; innerhalb von `/v1` wird nur ergänzt. **MCP** über Streamable HTTP mit denselben Rechten, zuerst nur lesend.

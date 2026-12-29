@@ -20,7 +20,11 @@ use tokio_rustls::rustls::{self, ServerConfig};
 use tokio_rustls::TlsAcceptor;
 
 use crate::api::{router, App};
-use crate::config::{Config, ConfigError, EmbeddingKind, Profile, StoreConfig, TlsConfig};
+use crate::auth::Auth;
+use crate::config::{
+    Config, ConfigError, EmbeddingKind, OidcConfig, Profile, StoreConfig, TlsConfig,
+};
+use crate::oidc::Oidc;
 use crate::schedule::{self, Store, StoreState};
 
 /// Gründe, aus denen der Server nicht startet oder nicht sauber endet.
@@ -32,6 +36,9 @@ pub enum ServerError {
     /// Zertifikat oder Schlüssel unbrauchbar.
     #[error("TLS: {0}")]
     Tls(String),
+    /// Anmeldung nicht einzurichten.
+    #[error("Anmeldung: {0}")]
+    Auth(String),
     /// Adresse nicht belegbar.
     #[error("Adresse {addr} nicht belegbar: {source}")]
     Bind {
@@ -110,6 +117,10 @@ impl Server {
             Some(tls) => Some(acceptor(tls).await?),
             None => None,
         };
+        let oidc = match &config.auth.oidc {
+            Some(oidc) => Some(issuer(oidc, Arc::clone(&clock)).await?),
+            None => None,
+        };
         let bind_error = |source| ServerError::Bind {
             addr: config.listen,
             source,
@@ -146,11 +157,11 @@ impl Server {
         let app = Arc::new(App {
             stores: Arc::clone(&stores),
             access: config.access.clone(),
+            auth: Auth::new(&config.auth, oidc, Arc::clone(&clock)),
             limits: config.limits.clone(),
             clock,
             searches: Arc::new(Semaphore::new(config.limits.max_concurrent_requests)),
             schedule_alive: alive,
-            loopback_hosts_only: !config.allow_unauthenticated_remote,
         });
         let net = tokio::spawn(crate::net::serve(
             listener,
@@ -266,6 +277,19 @@ async fn open(config: &StoreConfig, clock: Arc<dyn Clock>) -> Result<Store, Serv
         profile,
         state: RwLock::new(StoreState::default()),
     })
+}
+
+async fn issuer(config: &OidcConfig, clock: Arc<dyn Clock>) -> Result<Oidc, ServerError> {
+    let ca = match &config.ca_file {
+        Some(path) => Some(tokio::fs::read(path).await.map_err(|source| {
+            ServerError::Config(ConfigError::Read {
+                path: path.clone(),
+                source,
+            })
+        })?),
+        None => None,
+    };
+    Oidc::new(config, ca.as_deref(), clock).map_err(ServerError::Auth)
 }
 
 async fn acceptor(config: &TlsConfig) -> Result<TlsAcceptor, ServerError> {

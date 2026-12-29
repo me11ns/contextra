@@ -27,6 +27,14 @@ Neues Crate `contextra-server` in Ring 4 auf der Fassade. Er ist der einzige Bes
 - Ein KI-Werkzeug fragt im Namen der Person, nie mit einem Sammelkonto. Kann es das nicht, sieht es nur, was für alle freigegeben ist.
 - Rollen: Lesen, Pflegen, Datenschutz (Personensuche, Löschen, Hold, Protokoll), Verwaltung.
 
+**Umsetzung (`B-1201`, 2026-12-29):**
+
+- Ein Recht ist Rollen, Labels, Stores und wahlweise Collections; es wirkt nur in diesem Bereich. `stores` ist Pflicht. Die Gruppe `*` gilt für jede angemeldete Person; ohne passende Gruppe gibt es kein Recht.
+- Suchen dürfen Lesen und Verwaltung. Der Zustand zeigt ohne Verwaltung nur `status`, `version` und `schedule_running`.
+- Ohne Anmeldung nur mit `auth.anonymous_loopback = true` und nur auf Loopback. `allow_unauthenticated_remote` ist gestrichen: Ein Netzzugang ohne Anmeldung widerspricht „ohne Recht unsichtbar“.
+- JWT über `jsonwebtoken`, Signaturprüfung über `ring` (nur RSA und ECDSA). Grund: Der mitgelieferte Anbieter `rust_crypto` zieht `rsa` mit `RUSTSEC-2023-0071`, `aws_lc_rs` einen C-Bau mit Lizenzausnahme; `jsonwebtoken` 9 hat eine bekannte Schwäche bei `nbf` und `exp`.
+- Zugriffsschlüssel haben 256 Bit Zufall und stehen als SHA-256 in der Konfiguration.
+
 ### 4. Quellen
 
 Reihenfolge: Dateifreigabe (SMB/NFS als eingehängtes Verzeichnis mit Rechten aus einer Zuordnungsdatei, danach aus den ACLs), Microsoft 365, danach nach Nachfrage. Jeder Konnektor liefert vier Dinge oder wird nicht ausgeliefert: Inhalt, Rechte, Änderungen, **Löschungen**. Abgleich mit dauerhaftem Fortschrittsstand; ein nicht erreichbares Quellsystem ist nie ein Löschsignal. OCR und schwierige PDF laufen über einen getrennten Prozess (Docling oder Tesseract), nicht im Kern.

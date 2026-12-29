@@ -18,6 +18,13 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
 # `ring` statt `aws-lc-rs`: Lizenzen bestehen `cargo deny` ohne Ausnahme.
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+# Anmeldung (`B-1201`): Die Bibliothek liest und prüft JWTs, die Signatur rechnet `ring`.
+# Ohne die mitgelieferten Anbieter: `rust_crypto` zieht `rsa` (RUSTSEC-2023-0071), `aws_lc_rs`
+# einen C-Bau mit Lizenzausnahme.
+jsonwebtoken = { version = "12", default-features = false }
+ring = "0.17"
+# Nur Discovery und JWKS des Ausstellers (`INV-EGRESS-1`).
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
@@ -34,6 +41,7 @@ ingest-office = ["contextra/ingest-office"]
 [dev-dependencies]
 tempfile = { workspace = true }
 # Testzertifikat zur Laufzeit; kein Schlüssel im Repository.
+base64 = "0.22"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 

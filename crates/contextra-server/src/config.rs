@@ -36,18 +36,17 @@ pub struct Config {
     /// Lausch-Adresse (`IP:Port`, kein Rechnername).
     #[serde(default = "default_listen")]
     pub listen: SocketAddr,
-    /// Ausdrückliche Freigabe, ohne Anmeldung auf einer Nicht-Loopback-Adresse zu lauschen.
-    /// Verlangt zusätzlich `[tls]`.
-    #[serde(default)]
-    pub allow_unauthenticated_remote: bool,
     /// TLS; ohne Abschnitt nur Klartext auf Loopback.
     pub tls: Option<TlsConfig>,
     /// Grenzen je Anfrage (`B-45f`).
     #[serde(default)]
     pub limits: Limits,
-    /// Sichtbarkeit ohne Anmeldung.
+    /// Freigaben unabhängig von Gruppen und Schlüsseln.
     #[serde(default)]
     pub access: Access,
+    /// Anmeldung (`D-243` Nr. 3). Ohne einen Weg darin startet der Server nicht.
+    #[serde(default)]
+    pub auth: AuthConfig,
     /// Abstand der Prüfung auf fällige Löschfristen; nie länger als die halbe Frist.
     #[serde(default = "default_purge_check_ms")]
     pub purge_check_ms: u64,
@@ -110,14 +109,135 @@ impl Limits {
     }
 }
 
-/// Was eine Anfrage ohne Anmeldung sehen darf (`D-243` Nr. 3).
+/// Was für alle mit Leserecht freigegeben ist (`D-243` Nr. 3).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Access {
-    /// Auch Dokumente ohne Label zeigen. Vorgabe: nein.
+    /// Ohne Anmeldung auch Dokumente ohne Label zeigen. Vorgabe: nein. Verlangt
+    /// `auth.anonymous_loopback`; Angemeldeten zeigt Unbeschriftetes nur die Rolle Verwaltung.
     pub unlabeled_visible: bool,
     /// Labels, deren Dokumente für alle freigegeben sind.
     pub public_labels: BTreeSet<String>,
+}
+
+/// Wege der Anmeldung. Kennwörter gibt es nicht.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct AuthConfig {
+    /// Anfragen ohne Anmeldung zulassen; nur auf einer Loopback-Adresse.
+    pub anonymous_loopback: bool,
+    /// Menschen: Bearer-JWT eines OIDC-Ausstellers.
+    pub oidc: Option<OidcConfig>,
+    /// Gruppen aus dem Token und ihre Rechte.
+    #[serde(rename = "group")]
+    pub groups: Vec<GroupConfig>,
+    /// Programme: Zugriffsschlüssel.
+    #[serde(rename = "key")]
+    pub keys: Vec<KeyConfig>,
+}
+
+/// OIDC-Aussteller (Entra ID, Keycloak).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OidcConfig {
+    /// Aussteller, genau wie im Claim `iss`; `https`, `http` nur auf Loopback.
+    pub issuer: String,
+    /// Erwarteter Claim `aud`.
+    pub audience: String,
+    /// Claim mit der Liste der Gruppen.
+    #[serde(default = "default_groups_claim")]
+    pub groups_claim: String,
+    /// Zugelassene Signaturverfahren; nur asymmetrische sind angebbar.
+    #[serde(default = "default_algorithms")]
+    pub algorithms: Vec<SignatureAlgorithm>,
+    /// Zusätzliches Wurzelzertifikat (PEM) für einen Aussteller mit eigener CA.
+    pub ca_file: Option<PathBuf>,
+    /// Frist je Abruf.
+    #[serde(default = "default_fetch_timeout_ms")]
+    pub fetch_timeout_ms: u64,
+    /// Größte Antwort je Abruf.
+    #[serde(default = "default_fetch_max_bytes")]
+    pub fetch_max_bytes: usize,
+    /// Toleranz für `exp` und `nbf`.
+    #[serde(default = "default_leeway_s")]
+    pub leeway_s: u64,
+    /// Ab diesem Alter werden die Schlüssel neu geholt.
+    #[serde(default = "default_keys_refresh_s")]
+    pub keys_refresh_s: u64,
+    /// Ist der Aussteller nicht erreichbar, gelten bekannte Schlüssel höchstens so lange.
+    #[serde(default = "default_keys_expire_s")]
+    pub keys_expire_s: u64,
+    /// Mindestabstand zweier Abrufe, auch bei unbekannter Schlüsselkennung.
+    #[serde(default = "default_keys_min_interval_s")]
+    pub keys_min_interval_s: u64,
+}
+
+/// Signaturverfahren. `none` und symmetrische Verfahren sind nicht darstellbar.
+#[allow(missing_docs, clippy::upper_case_acronyms)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum SignatureAlgorithm {
+    RS256,
+    RS384,
+    RS512,
+    PS256,
+    PS384,
+    PS512,
+    ES256,
+    ES384,
+}
+
+/// Die vier Rollen (`D-243` Nr. 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    /// Suchen.
+    Lesen,
+    /// Quellen und Dokumente pflegen (noch ohne Oberfläche).
+    Pflegen,
+    /// Personensuche, Löschen, Hold, Protokoll (noch ohne Oberfläche).
+    Datenschutz,
+    /// Zustand samt Zählern; sieht auch Dokumente ohne Label.
+    Verwaltung,
+}
+
+/// Rechte einer Gruppe.
+#[derive(Debug, Clone, Deserialize)]
+pub struct GroupConfig {
+    /// Wert im Gruppen-Claim; `*` gilt für jede angemeldete Person.
+    pub name: String,
+    /// Rechte.
+    #[serde(flatten)]
+    pub grant: Grant,
+}
+
+/// Ein Zugriffsschlüssel. Erzeugen mit `contextra-server schluessel`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct KeyConfig {
+    /// Name für die Verwaltung.
+    pub name: String,
+    /// SHA-256 des Schlüssels, hexadezimal. Der Schlüssel selbst steht nirgends.
+    pub sha256: String,
+    /// Ablauf in Unix-Sekunden.
+    pub expires_unix_s: Option<u64>,
+    /// Rechte.
+    #[serde(flatten)]
+    pub grant: Grant,
+}
+
+/// Rollen und ihr Bereich. `serde` kann bei `flatten` keine unbekannten Schlüssel ablehnen;
+/// deshalb prüft [`Config::load`] sie selbst.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Grant {
+    /// Rollen.
+    pub roles: BTreeSet<Role>,
+    /// Labels, deren Dokumente sichtbar sind.
+    #[serde(default)]
+    pub labels: BTreeSet<String>,
+    /// Stores, für die das gilt.
+    pub stores: BTreeSet<String>,
+    /// Einschränkung auf Collections; leer: alle dieser Stores.
+    #[serde(default)]
+    pub collections: BTreeSet<String>,
 }
 
 /// Ein Store.
@@ -173,6 +293,38 @@ pub enum EmbeddingKind {
     Openai,
 }
 
+fn default_groups_claim() -> String {
+    "groups".into()
+}
+
+fn default_algorithms() -> Vec<SignatureAlgorithm> {
+    vec![SignatureAlgorithm::RS256]
+}
+
+fn default_fetch_timeout_ms() -> u64 {
+    4_000
+}
+
+fn default_fetch_max_bytes() -> usize {
+    256 * 1024
+}
+
+fn default_leeway_s() -> u64 {
+    30
+}
+
+fn default_keys_refresh_s() -> u64 {
+    3_600
+}
+
+fn default_keys_expire_s() -> u64 {
+    86_400
+}
+
+fn default_keys_min_interval_s() -> u64 {
+    30
+}
+
 fn default_listen() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 8480))
 }
@@ -194,6 +346,7 @@ impl Config {
             source,
         })?;
         let mut config: Self = toml::from_str(&text)?;
+        check_grant_keys(&text)?;
         if let Some(base) = path.parent() {
             config.resolve_paths(base);
         }
@@ -210,6 +363,9 @@ impl Config {
         if let Some(tls) = &mut self.tls {
             resolve(&mut tls.cert);
             resolve(&mut tls.key);
+        }
+        if let Some(file) = self.auth.oidc.as_mut().and_then(|o| o.ca_file.as_mut()) {
+            resolve(file);
         }
         for store in &mut self.stores {
             resolve(&mut store.data_dir);
@@ -229,11 +385,9 @@ impl Config {
     pub fn validate(&self) -> Result<(), ConfigError> {
         let invalid = |why: String| Err(ConfigError::Invalid(why));
         if !self.listen.ip().is_loopback() {
-            if !self.allow_unauthenticated_remote {
+            if self.auth.anonymous_loopback {
                 return invalid(format!(
-                    "listen = \"{}\" ist keine Loopback-Adresse. Der Server hat noch keine \
-                     Anmeldung (B-1201); jeder im Netz könnte suchen. Entweder auf 127.0.0.1 \
-                     lauschen oder allow_unauthenticated_remote = true setzen",
+                    "auth.anonymous_loopback gilt nur auf Loopback, nicht auf \"{}\"",
                     self.listen
                 ));
             }
@@ -283,8 +437,115 @@ impl Config {
                 return invalid(format!("Store-Name \"{}\" doppelt", store.name));
             }
         }
+        self.validate_auth(&names)
+    }
+
+    fn validate_auth(&self, stores: &BTreeSet<&str>) -> Result<(), ConfigError> {
+        let invalid = |why: String| Err(ConfigError::Invalid(why));
+        let auth = &self.auth;
+        if !auth.anonymous_loopback && auth.oidc.is_none() && auth.keys.is_empty() {
+            return invalid(
+                "keine Anmeldung eingerichtet: [auth.oidc] oder [[auth.key]] angeben, oder \
+                 ausdrücklich auth.anonymous_loopback = true (B-1201)"
+                    .into(),
+            );
+        }
+        if self.access.unlabeled_visible && !auth.anonymous_loopback {
+            return invalid("access.unlabeled_visible verlangt auth.anonymous_loopback".into());
+        }
+        if auth.oidc.is_none() && !auth.groups.is_empty() {
+            return invalid("[[auth.group]] verlangt [auth.oidc]".into());
+        }
+        if let Some(oidc) = &auth.oidc {
+            if crate::oidc::issuer_url(&oidc.issuer).is_none() {
+                return invalid(
+                    "auth.oidc.issuer muss eine https-Adresse sein (http nur auf Loopback)".into(),
+                );
+            }
+            if oidc.audience.is_empty()
+                || oidc.groups_claim.is_empty()
+                || oidc.algorithms.is_empty()
+            {
+                return invalid("auth.oidc: audience, groups_claim und algorithms angeben".into());
+            }
+            if oidc.fetch_timeout_ms == 0
+                || oidc.fetch_max_bytes == 0
+                || oidc.keys_refresh_s == 0
+                || oidc.keys_expire_s < oidc.keys_refresh_s
+                || oidc.leeway_s > 300
+            {
+                return invalid(
+                    "auth.oidc: Grenzen größer als 0, keys_expire_s nicht kleiner als \
+                     keys_refresh_s, leeway_s höchstens 300"
+                        .into(),
+                );
+            }
+        }
+        let grant = |what: &str, g: &Grant| {
+            if g.roles.is_empty() || g.stores.is_empty() {
+                return invalid(format!("{what}: roles und stores angeben"));
+            }
+            if let Some(store) = g.stores.iter().find(|s| !stores.contains(s.as_str())) {
+                return invalid(format!("{what}: Store \"{store}\" gibt es nicht"));
+            }
+            if g.labels.iter().any(|l| l.trim().is_empty()) {
+                return invalid(format!("{what}: leeres Label"));
+            }
+            Ok(())
+        };
+        let mut groups = BTreeSet::new();
+        for group in &auth.groups {
+            if group.name.is_empty() || !groups.insert(group.name.as_str()) {
+                return invalid(format!("Gruppe \"{}\" leer oder doppelt", group.name));
+            }
+            grant(&format!("Gruppe \"{}\"", group.name), &group.grant)?;
+        }
+        let (mut names, mut hashes) = (BTreeSet::new(), BTreeSet::new());
+        for key in &auth.keys {
+            if key.name.is_empty() || !names.insert(key.name.as_str()) {
+                return invalid(format!("Schlüssel \"{}\" leer oder doppelt", key.name));
+            }
+            let Some(hash) = crate::auth::parse_hash(&key.sha256) else {
+                return invalid(format!(
+                    "Schlüssel \"{}\": sha256 hat keine 64 Hex-Zeichen",
+                    key.name
+                ));
+            };
+            if !hashes.insert(hash) {
+                return invalid(format!("Schlüssel \"{}\": sha256 doppelt", key.name));
+            }
+            grant(&format!("Schlüssel \"{}\"", key.name), &key.grant)?;
+        }
         Ok(())
     }
+}
+
+/// Unbekannte Schlüssel in `[[auth.group]]` und `[[auth.key]]`: Ein vertippter `collections`
+/// gäbe sonst still alle Collections frei.
+fn check_grant_keys(text: &str) -> Result<(), ConfigError> {
+    const GRANT: [&str; 4] = ["roles", "labels", "stores", "collections"];
+    let table: toml::Table = toml::from_str(text)?;
+    for (kind, own) in [
+        ("group", &["name"][..]),
+        ("key", &["name", "sha256", "expires_unix_s"][..]),
+    ] {
+        let entries = table
+            .get("auth")
+            .and_then(|auth| auth.get(kind))
+            .and_then(toml::Value::as_array);
+        for entry in entries.into_iter().flatten() {
+            let unknown = entry.as_table().and_then(|t| {
+                t.keys()
+                    .find(|k| !GRANT.contains(&k.as_str()) && !own.contains(&k.as_str()))
+            });
+            if let Some(key) = unknown {
+                return Err(ConfigError::Invalid(format!(
+                    "unbekannter Schlüssel \"{key}\" in [[auth.{kind}]]"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -294,17 +555,28 @@ mod tests {
 
     fn parse(text: &str) -> Result<Config, ConfigError> {
         let config: Config = toml::from_str(text)?;
+        check_grant_keys(text)?;
         config.validate()?;
         Ok(config)
     }
 
     const STORE: &str = "[[store]]\nname = \"a\"\ndata_dir = \"/x\"\n";
+    const ANONYM: &str = "[auth]\nanonymous_loopback = true\n";
+
+    fn key(extra: &str) -> String {
+        format!(
+            "{STORE}[[auth.key]]\nname = \"k\"\nsha256 = \"{}\"\nroles = [\"lesen\"]\n{extra}",
+            "0".repeat(64)
+        )
+    }
 
     #[test]
     fn vorgaben_sind_eng() {
-        let c = parse(STORE).unwrap();
+        let c = parse(&format!("{ANONYM}{STORE}")).unwrap();
         assert!(c.listen.ip().is_loopback());
         assert!(!c.access.unlabeled_visible && c.access.public_labels.is_empty());
+        let err = parse(STORE).unwrap_err().to_string();
+        assert!(err.contains("keine Anmeldung"), "{err}");
     }
 
     #[test]
@@ -315,20 +587,46 @@ mod tests {
             "[::]:1",
             "[::ffff:127.0.0.1]:1",
         ] {
-            let err = parse(&format!("listen = \"{listen}\"\n{STORE}")).unwrap_err();
-            assert!(err.to_string().contains("B-1201"), "{err}");
+            let err = parse(&format!("listen = \"{listen}\"\n{ANONYM}{STORE}")).unwrap_err();
+            assert!(err.to_string().contains("nur auf Loopback"), "{err}");
         }
-        let ohne_tls =
-            format!("listen = \"0.0.0.0:1\"\nallow_unauthenticated_remote = true\n{STORE}");
+        let ohne_tls = format!("listen = \"0.0.0.0:1\"\n{}", key("stores = [\"a\"]"));
         let err = parse(&ohne_tls).unwrap_err();
         assert!(err.to_string().contains("[tls]"), "{err}");
     }
 
     #[test]
     fn tippfehler_und_nullgrenzen_werden_abgelehnt() {
-        assert!(parse(&format!("lisen = \"x\"\n{STORE}")).is_err());
-        assert!(parse(&format!("[limits]\nmax_results = 0\n{STORE}")).is_err());
+        let store = format!("{ANONYM}{STORE}");
+        assert!(parse(&format!("lisen = \"x\"\n{store}")).is_err());
+        assert!(parse(&format!("[limits]\nmax_results = 0\n{store}")).is_err());
         assert!(parse("").is_err());
-        assert!(parse(&format!("{STORE}{STORE}")).is_err());
+        assert!(parse(&format!("{store}{STORE}")).is_err());
+    }
+
+    #[test]
+    fn rechte_ohne_bereich_oder_mit_tippfehler_werden_abgelehnt() {
+        assert!(parse(&key("stores = [\"a\"]")).is_ok());
+        for (extra, grund) in [
+            ("", "stores"),
+            ("stores = []", "stores"),
+            ("stores = [\"fehlt\"]", "gibt es nicht"),
+            (
+                "stores = [\"a\"]\ncollection = [\"x\"]",
+                "unbekannter Schlüssel",
+            ),
+            ("stores = [\"a\"]\nlabels = [\"\"]", "leeres Label"),
+        ] {
+            let err = parse(&key(extra)).unwrap_err().to_string();
+            assert!(err.contains(grund), "{extra}: {err}");
+        }
+        let symmetrisch = format!(
+            "[auth.oidc]\nissuer = \"https://a.example\"\naudience = \"c\"\nalgorithms = [\"HS256\"]\n{STORE}"
+        );
+        assert!(parse(&symmetrisch).is_err());
+        for issuer in ["http://a.example", "a.example", "https://u:p@a.example"] {
+            let text = format!("[auth.oidc]\nissuer = \"{issuer}\"\naudience = \"c\"\n{STORE}");
+            assert!(parse(&text).is_err(), "{issuer}");
+        }
     }
 }

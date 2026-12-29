@@ -1,5 +1,5 @@
 //! Tests gegen den laufenden Server (`B-1202`): Zustand, Suche, TLS, Ende, Grenzen, Fristlauf,
-//! Abweisung fremder Adressen.
+//! Abweisung fremder Adressen. Anmeldung und Rechte prüft `anmeldung.rs`.
 
 #![allow(
     clippy::unwrap_used,
@@ -21,6 +21,9 @@ use reqwest::StatusCode;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+
+/// Zugriffsschlüssel der Verwaltung: Nur sie sieht den Zustand der Stores.
+const ADMIN: &str = "ctx_test-verwaltung";
 
 /// Bestand mit einem unbeschrifteten, einem freigegebenen und einem beschränkten Dokument.
 struct Fixture {
@@ -68,6 +71,13 @@ impl Fixture {
     /// Schreibt die Konfiguration; `top` steht vor den Abschnitten, `tables` danach.
     fn config_file(&self, top: &str, tables: &str) -> PathBuf {
         let path = self.dir.path().join("server.toml");
+        let sha256 = contextra::encode_hex(
+            ring::digest::digest(&ring::digest::SHA256, ADMIN.as_bytes()).as_ref(),
+        );
+        let tables = format!(
+            "{tables}\n[auth]\nanonymous_loopback = true\n[[auth.key]]\nname = \"admin\"\n\
+             sha256 = \"{sha256}\"\nroles = [\"verwaltung\"]\nstores = [\"akten\"]"
+        );
         let text = format!(
             "listen = \"127.0.0.1:0\"\n{top}\n{tables}\n[[store]]\nname = \"akten\"\ndata_dir = \"daten\"\n"
         );
@@ -130,6 +140,7 @@ async fn visible(addr: SocketAddr) -> BTreeSet<String> {
 async fn health(addr: SocketAddr) -> Value {
     let response = client()
         .get(format!("http://{addr}/v1/health"))
+        .bearer_auth(ADMIN)
         .send()
         .await
         .unwrap();
@@ -382,7 +393,7 @@ async fn fremde_adresse_und_fehlender_bestand() {
     let fixture = Fixture::new().await;
     let remote = fixture.config_file("listen = \"0.0.0.0:0\"", "");
     let err = Config::load(&remote).unwrap_err().to_string();
-    assert!(err.contains("Loopback") && err.contains("B-1201"), "{err}");
+    assert!(err.contains("nur auf Loopback"), "{err}");
     // Auch eine im Programm gebaute Konfiguration wird abgewiesen.
     let mut config = fixture.config("", "");
     config.listen = SocketAddr::from(([0, 0, 0, 0], 0));
