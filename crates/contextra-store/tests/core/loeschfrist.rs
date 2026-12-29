@@ -12,6 +12,7 @@ use contextra_store::record::{
     StagedDocumentManifest,
 };
 use contextra_store::{LsmConfig, LsmStorage};
+use contextra_testkit::sim_clock::SimClock;
 use contextra_testkit::ManualClock;
 use contextra_types::{
     CatalogColId, ChunkSlot, CollectionName, ContextraError, DeploymentProfile, DocKey,
@@ -55,9 +56,9 @@ fn config(dir: &Path, clock: Arc<dyn Clock>, tick: Duration) -> LsmConfig {
     config
 }
 
-async fn open_with_mode(
+async fn open_with_mode<C: Clock + 'static>(
     dir: &Path,
-    clock: &Arc<ManualClock>,
+    clock: &Arc<C>,
     durability: DurabilityMode,
 ) -> LsmStorage {
     let mut cfg = config(dir, Arc::clone(clock) as _, HOUR);
@@ -372,7 +373,9 @@ async fn b599_frist_entfernt_alte_generation_nach_neustart_ohne_flush_nach_cutov
 
 async fn alte_generation_verschwindet_zur_frist(durability: DurabilityMode, ablauf: B599Ablauf) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let clock = Arc::new(ManualClock::default());
+    // Getrennte Uhren: Die Frist rechnet mit der Wanduhr, das Snapshot-Alter (`D-103`, 60 s)
+    // mit der monotonen Uhr.
+    let clock = Arc::new(SimClock::new(1_000_000_000, 0));
     let mut store = open_with_mode(dir.path(), &clock, durability).await;
 
     let tenant = TenantId::try_new(1).expect("tenant");
@@ -487,7 +490,9 @@ async fn alte_generation_verschwindet_zur_frist(durability: DurabilityMode, abla
             clock.advance(HOUR * 24);
         }
         B599Ablauf::Offen => {
-            clock.advance(HOUR * 24);
+            // Nur die Wanduhr: Sonst wäre der Snapshot abgelaufen, und der Wartungstakt der
+            // Registry widerriefe ihn je nach Zeitpunkt vor dem Fristlauf.
+            clock.jump_forward(HOUR * 24);
             let err = store
                 .run_deadline_maintenance()
                 .await

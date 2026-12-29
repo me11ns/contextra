@@ -1134,10 +1134,10 @@ async fn deleted_after_pin(
 ) -> (
     LsmStorage,
     contextra_store::txn::SnapshotGuard,
-    Arc<contextra_testkit::ManualClock>,
+    Arc<contextra_testkit::sim_clock::SimClock>,
 ) {
     let now = contextra_ports::Clock::now_unix_nanos(&SystemClock::new());
-    let clock = Arc::new(contextra_testkit::ManualClock::new(now));
+    let clock = Arc::new(contextra_testkit::sim_clock::SimClock::new(now, 0));
     let mut cfg = config(disk, false);
     cfg.env.clock = Arc::clone(&clock) as Arc<dyn contextra_ports::Clock>;
     let store = open_delta(cfg).await;
@@ -1169,7 +1169,8 @@ async fn deleted_after_pin(
         store.pin_current()
     };
     assert!(!live_metadata(disk).is_empty(), "Positivkontrolle");
-    clock.advance(std::time::Duration::from_secs(8 * 24 * 3_600));
+    // Nur die Wanduhr: Die monotone Uhr misst das Snapshot-Alter (`D-103`, 60 s).
+    clock.jump_forward(std::time::Duration::from_secs(8 * 24 * 3_600));
     (store, pin, clock)
 }
 
