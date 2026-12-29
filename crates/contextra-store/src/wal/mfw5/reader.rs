@@ -42,6 +42,8 @@ pub struct Mfw5SegmentReader {
     finished: bool,
     /// Nullfüllung vor dem zuletzt gelieferten Frame.
     last_padding: usize,
+    /// Offset und Länge einer beschädigten Füllung vor der letzten Gruppe.
+    damaged_padding: Option<(u64, usize)>,
 }
 
 impl Mfw5SegmentReader {
@@ -123,6 +125,7 @@ impl Mfw5SegmentReader {
             expected_seq: None,
             finished: false,
             last_padding: 0,
+            damaged_padding: None,
         })
     }
 
@@ -188,7 +191,10 @@ impl Mfw5SegmentReader {
                 }
             }
 
-            let padding = padding_before_frame(self.header.seg_id, self.offset, self.remaining());
+            let padding = match self.damaged_padding {
+                Some((at, len)) if at == self.offset => len,
+                _ => padding_before_frame(self.header.seg_id, self.offset, self.remaining()),
+            };
             self.last_padding = padding;
             self.offset = self.offset.saturating_add(padding as u64);
             self.buf_pos = self.buf_pos.saturating_add(padding);
@@ -319,6 +325,25 @@ impl Mfw5SegmentReader {
         if tail.confirmed || self.facts.sealed || self.offset < self.facts.confirmed_to {
             return Err(self.corruption(format!("confirmed MFW5 frame is damaged: {reason}")));
         }
+        if let Some(len) = tail.damaged_padding(self.remaining()) {
+            tracing::warn!(
+                segment = self.header.seg_id,
+                offset = self.offset,
+                "beschädigte WAL-Füllung übergangen, die Gruppe dahinter bleibt"
+            );
+            self.damaged_padding = Some((self.offset, len));
+            // Neu laden: Der Puffer kann hinter `read_pos` eine Lücke haben.
+            self.buf.clear();
+            self.buf_pos = 0;
+            self.read_pos = self.offset;
+            self.eof_reached = false;
+            return self.next_batch();
+        }
+        // Eine übergangene Füllung gehört zu dem Ende, das jetzt fällt.
+        let end = match self.damaged_padding {
+            Some((at, len)) if at.saturating_add(len as u64) == self.offset => at,
+            _ => self.offset,
+        };
         if !tail.is_torn(self.header) {
             if self.tail_policy == WalTailPolicy::Fail {
                 return Err(tail_ambiguous(self.header.seg_id, self.offset, reason));
@@ -328,10 +353,10 @@ impl Mfw5SegmentReader {
                 &*self.file,
                 &self.quarantine_dir,
                 self.header.seg_id,
-                self.offset..tail.data_end,
+                end..tail.data_end,
             )?);
         }
-        self.file.set_len(self.offset)?;
+        self.file.set_len(end)?;
         self.file.sync_all()?;
         self.report.wal_torn_tail_total = self.report.wal_torn_tail_total.saturating_add(1);
         if self.durability_mode == DurabilityMode::Buffered {

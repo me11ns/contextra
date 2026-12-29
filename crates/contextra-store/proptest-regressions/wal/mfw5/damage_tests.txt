@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 72a5d51324313548c951daa92740ea7e0bf5064b9f47fe7c0af4206fbb6122f2 # shrinks to segments = [[[0], [20, 679]]], damages = [Flip { at: 9909, mask: 1 }, Zero { at: 662458, len: 797 }], encrypted = false, fail_policy = false

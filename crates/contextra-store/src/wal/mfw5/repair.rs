@@ -4,7 +4,8 @@ use super::frame::{FrameHead, Mfw5Header, FRAME_HEAD_LEN};
 use super::reader::{scan_frames, Mfw5SegmentReader};
 use super::{
     Mfw5ReplayReport, OpenReport, WalSegmentInspection, WalTailLossReport, WalTailPolicy,
-    MFW5_FORMAT_VERSION, MFW5_HEADER_LEN, MFW5_MAGIC, MFW5_WRITE_ALIGN, STREAM_READ_CHUNK_BYTES,
+    MFW5_FORMAT_VERSION, MFW5_FRAME_SYNC, MFW5_HEADER_LEN, MFW5_MAGIC, MFW5_WRITE_ALIGN,
+    STREAM_READ_CHUNK_BYTES,
 };
 use crate::io_seam::{parent_dir, temp_path_for, DurableRewrite, IoWriteCategory, RewriteTarget};
 use contextra_crypto::KeyManager;
@@ -205,6 +206,21 @@ pub(super) struct TailScan {
 }
 
 impl TailScan {
+    /// Länge einer beschädigten Füllung vor der letzten Gruppe, sonst `None` (`B-589`): An der
+    /// nächsten Grenze steht der erste Kopf des folgenden Schreibvorgangs und nennt `start` als
+    /// bestätigt, in der Lücke stand also kein Frame. Ihr Inhalt trägt nichts, und die Gruppe
+    /// dahinter kann eine Löschung tragen. Eine Frame-Marke in `gap` spricht gegen Füllung.
+    pub(super) fn damaged_padding(&self, gap: &[u8]) -> Option<usize> {
+        let aligned = self.start.next_multiple_of(MFW5_WRITE_ALIGN);
+        let (at, head) = self.first_head?;
+        let Ok(len) = usize::try_from(aligned - self.start) else {
+            return None;
+        };
+        let sync = MFW5_FRAME_SYNC.to_le_bytes();
+        let only_padding = gap.get(..len)?.windows(4).all(|w| w != sync);
+        (len > 0 && at == aligned && head.durable_to == self.start && only_padding).then_some(len)
+    }
+
     fn holds_no_frame(&self) -> bool {
         self.first_head.is_none() && !self.confirmed
     }

@@ -20,7 +20,9 @@
 //! Ein Gruppencommit ist ein `write` und ein `fsync`. Fällt der Strom dazwischen, überlebt eine
 //! beliebige Teilmenge der Sektoren, und ein gültiger Frame kann hinter einem abgerissenen
 //! stehen. `durable_to` ist das Ende des letzten Frames, den ein `fsync` vor diesem
-//! Schreibvorgang bestätigt hat; die Füllung bis zur nächsten Seite zählt zur neuen Gruppe. Im
+//! Schreibvorgang bestätigt hat; die Füllung bis zur nächsten Seite zählt zur neuen Gruppe. Ihr
+//! Inhalt trägt nichts: Ist sie vor der letzten Gruppe beschädigt, wird sie übergangen, solange
+//! keine Frame-Marke in ihr steht (`B-589`). Im
 //! ersten Schreibvorgang eines Segments ist es 0, denn der Datei-Header gehört dazu.
 //!
 //! Steht an einer Stelle kein gültiger Frame, gilt:

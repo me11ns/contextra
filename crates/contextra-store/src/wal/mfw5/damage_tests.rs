@@ -291,7 +291,8 @@ fn damaged_byte_is_never_a_silent_loss() {
         let log = sample_log(km);
         let files = log.files();
         let keep = log.before_last_group();
-        let mut quarantined = 0;
+        let first_of_last_group = log.frames[keep].start;
+        let (mut quarantined, mut padding) = (0, 0);
         for (&seg_id, bytes) in &log.segments {
             for (at, &old) in bytes.iter().enumerate() {
                 let mut frames = log.frames.iter().filter(|f| f.seg_id == seg_id);
@@ -310,6 +311,10 @@ fn damaged_byte_is_never_a_silent_loss() {
                     let got = judge(&log, &damaged, WalTailPolicy::Quarantine);
                     if (seg_id, at) < log.last_group || in_header {
                         assert!(got.is_err(), "{ctx}: bestätigter Schaden, {got:?}");
+                    } else if at < first_of_last_group {
+                        // `B-589`: Die Füllung trägt nichts, die Gruppe dahinter bleibt.
+                        assert_eq!(got, Ok(log.frames.len()), "{ctx}");
+                        padding += 1;
                     } else {
                         // Der Schaden kostet höchstens die letzte Gruppe ab der Stelle.
                         let intact = log
@@ -324,6 +329,56 @@ fn damaged_byte_is_never_a_silent_loss() {
             }
         }
         assert!(quarantined > 100, "{quarantined}");
+        assert!(padding > 0, "keine Probe in der Füllung der letzten Gruppe");
+    });
+}
+
+/// `B-589`: Eine beschädigte Füllung darf einen abgerissenen Schreibvorgang nicht aufwerten.
+/// Gelesen werden genau die vollständigen Frames, wie bei unversehrter Füllung.
+#[test]
+fn damaged_padding_adopts_nothing_from_a_torn_group() {
+    both(|km| {
+        let log = sample_log(km);
+        let (seg_id, start) = log.last_group;
+        let aligned = start.next_multiple_of(4096);
+        for cut in aligned..=log.segments[&seg_id].len() {
+            let complete = log
+                .frames
+                .iter()
+                .filter(|f| f.seg_id < seg_id || f.end <= cut)
+                .count();
+            for truncate in [false, true] {
+                let mut files = log.files();
+                let bytes = files.get_mut(&seg_id).unwrap();
+                if truncate {
+                    bytes.truncate(cut);
+                } else {
+                    bytes[cut..].fill(0);
+                }
+                bytes[aligned - 1] = 1;
+                let ctx = format!("Schnitt {cut}, gekürzt: {truncate}");
+                let got = judge(&log, &files, WalTailPolicy::Quarantine);
+                assert_eq!(got, Ok(complete), "{ctx}");
+                if let Ok(n) = judge(&log, &files, WalTailPolicy::Fail) {
+                    assert_eq!(n, complete, "{ctx}");
+                }
+            }
+        }
+    });
+}
+
+/// Restgrenze (`B-589`): Steht in der Lücke eine Frame-Marke, gilt sie nicht als Füllung.
+#[test]
+fn a_frame_marker_in_the_padding_is_not_skipped() {
+    both(|km| {
+        let log = sample_log(km);
+        let (seg_id, start) = log.last_group;
+        let mut files = log.files();
+        files.get_mut(&seg_id).unwrap()[start + 8..start + 12]
+            .copy_from_slice(&MFW5_FRAME_SYNC.to_le_bytes());
+        let keep = log.before_last_group();
+        assert_eq!(judge(&log, &files, WalTailPolicy::Quarantine), Ok(keep));
+        assert!(judge(&log, &files, WalTailPolicy::Fail).is_err());
     });
 }
 

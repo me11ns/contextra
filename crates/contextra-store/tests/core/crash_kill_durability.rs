@@ -462,7 +462,12 @@ async fn test_crash_kill_durability() {
                     if let Ok(meta) = std::fs::metadata(&path) {
                         if meta.len() > 16 {
                             if let Ok(mut data) = std::fs::read(&path) {
-                                let offset = data.len() / 2;
+                                // Im letzten Frame, nicht in Füllung oder Vorabfüllung: nur
+                                // dort ist ein gekipptes Byte sicher ein Schaden.
+                                let Some(last) = data.iter().rposition(|&b| b != 0) else {
+                                    continue;
+                                };
+                                let offset = last.saturating_sub(8);
                                 data[offset] ^= 0xFF;
                                 if std::fs::write(&path, &data).is_ok() {
                                     found_file_to_corrupt = true;
@@ -481,7 +486,7 @@ async fn test_crash_kill_durability() {
             "CRASH DURABILITY TEST: kein WAL-Segment (wal_*.wal) mit >16 Bytes im Datenverzeichnis gefunden, Gegenbeweis wäre leer (Iteration {iter}/{num_iters}, Seed {seed})"
         );
 
-        // `B-589`: Schaden an der letzten Gruppe (samt Füllung davor) ist nicht sicher von einem
+        // `B-589`: Schaden an der letzten Gruppe ist nicht sicher von einem
         // abgerissenen Schreibvorgang zu unterscheiden. Fail-closed ist die Politik `Fail`;
         // die Vorgabe `Quarantine` darf öffnen, muss den Verlust dann aber ausweisen.
         let corrupt_config = LsmConfig {

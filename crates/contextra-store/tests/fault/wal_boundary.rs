@@ -3,7 +3,7 @@
 //! `fsync`.
 
 use crate::fsync_sites::{ack, assert_all, keys, put_req, value_len, Disk};
-use contextra_ports::{CommitOutcome, StorageEngine, Vfs};
+use contextra_ports::{CommitOutcome, CommitRequest, StagedOp, StorageEngine, Vfs};
 use contextra_store::wal::{Action, Latch, TxMatch};
 use contextra_store::{CompactionConfig, LsmConfig, LsmStorage};
 use contextra_testkit::crash_vfs::{CrashPolicy, ErrKind};
@@ -116,6 +116,39 @@ async fn a_torn_rest_behind_the_boundary_opens() {
         s.close().await.expect("close");
     }
     assert!(torn > 0, "kein Seed hinterließ einen Rest");
+}
+
+/// Ein gekipptes Byte in der Füllung vor der letzten Gruppe beschädigt keinen Frame. Die Gruppe
+/// trägt hier eine Löschung: Sie bleibt, auch unter der Vorgabe `Quarantine` (`B-589`).
+#[tokio::test]
+async fn a_flipped_padding_byte_keeps_the_acknowledged_delete() {
+    let mut disk = Disk::new();
+    let (s, mut acked) = two_tables_and_a_wal(&disk).await;
+    let (gone, _) = acked.pop().expect("WAL-Commit");
+    let delete = CommitRequest::SubmitBatch {
+        ops: vec![StagedOp::KvDelete {
+            key: gone.clone().into_bytes().into(),
+        }],
+    };
+    let out = s.submit_commit(delete).await;
+    assert!(matches!(out, CommitOutcome::Committed(_)), "{out:?}");
+    disk.power_loss();
+    drop(s);
+
+    let wal = last_wal(&disk);
+    let mut bytes = disk.vfs.inner.read(&wal).expect("read");
+    let padding = last_write(&bytes) - 1;
+    assert_eq!(bytes[padding], 0, "Vorbedingung: Füllung");
+    bytes[padding] = 1;
+    disk.vfs.inner.write_atomic(&wal, &bytes).expect("write");
+
+    for round in ["erstes Öffnen", "zweites Öffnen"] {
+        let s = disk.open(cfg(&disk)).await;
+        assert!(s.open_report().wal_tail_loss.is_none(), "{round}");
+        assert_eq!(value_len(&s, &gone).await, None, "{round}: Löschung lebt");
+        assert_all(&s, &acked).await;
+        s.close().await.expect("close");
+    }
 }
 
 /// Ein `MANIFEST`, das während eines laufenden Schreibvorgangs entsteht, bezeugt ihn nicht:
