@@ -131,6 +131,9 @@ pub struct StoreConfig {
     /// Betriebsprofil, bestimmt auch die Löschfrist.
     #[serde(default)]
     pub profile: Profile,
+    /// Löschliste außerhalb des `data_dir` (`D-193`). Ohne Angabe gilt die, an die der Bestand
+    /// schon gebunden ist; ohne Liste startet der Server nicht.
+    pub deletion_list: Option<PathBuf>,
     /// Datei mit der Passphrase eines verschlüsselten Stores.
     pub passphrase_file: Option<PathBuf>,
     /// Embedding-Provider auf Loopback; ohne Abschnitt nur Volltextsuche.
@@ -210,6 +213,9 @@ impl Config {
         }
         for store in &mut self.stores {
             resolve(&mut store.data_dir);
+            if let Some(file) = &mut store.deletion_list {
+                resolve(file);
+            }
             if let Some(file) = &mut store.passphrase_file {
                 resolve(file);
             }

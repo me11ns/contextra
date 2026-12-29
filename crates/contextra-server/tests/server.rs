@@ -34,7 +34,12 @@ impl Fixture {
         };
         std::fs::create_dir(fixture.data()).unwrap();
         std::fs::create_dir(fixture.dir.path().join("quelle")).unwrap();
-        let db = contextra::open(fixture.data()).await.unwrap();
+        // Der Server verlangt eine Löschliste (`D-193`); der Bestand merkt sich ihren Pfad.
+        let db = ContextraBuilder::new(fixture.data())
+            .with_deletion_list(fixture.dir.path().join("loeschliste"))
+            .build()
+            .await
+            .unwrap();
         let col = collection();
         db.ingest_path(&col, fixture.source("offen", "Bescheid ohne Etikett"))
             .await
@@ -389,6 +394,15 @@ async fn fremde_adresse_und_fehlender_bestand() {
     let err = Server::start(config).await.unwrap_err();
     assert!(err.to_string().contains("vertippt"), "{err}");
     assert!(!fixture.dir.path().join("vertippt").exists());
+}
+
+/// `P-2`, `D-193`: Ohne Löschliste startet der Server nicht und nennt den Grund.
+#[tokio::test(flavor = "multi_thread")]
+async fn ohne_loeschliste_kein_start() {
+    let fixture = Fixture::new().await;
+    std::fs::remove_file(fixture.dir.path().join("loeschliste")).unwrap();
+    let err = Server::start(fixture.config("", "")).await.unwrap_err();
+    assert!(err.to_string().contains("Löschliste"), "{err:?}");
 }
 
 /// Wanduhr, zehn Tage voraus: Jede Löschfrist ist überschritten.

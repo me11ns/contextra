@@ -233,7 +233,11 @@ async fn open(config: &StoreConfig, clock: Arc<dyn Clock>) -> Result<Store, Serv
     };
     let mut builder = ContextraBuilder::new(&config.data_dir)
         .with_profile(profile)
-        .with_clock(clock);
+        .with_clock(clock)
+        .require_deletion_list();
+    if let Some(path) = &config.deletion_list {
+        builder = builder.with_deletion_list(path);
+    }
     if let Some(path) = &config.passphrase_file {
         let text = tokio::fs::read_to_string(path).await.map_err(|source| {
             ServerError::Config(ConfigError::Read {
