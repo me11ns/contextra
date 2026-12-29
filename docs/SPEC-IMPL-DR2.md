@@ -1,5 +1,7 @@
 # SPEC-IMPL-DR2: Implementierungsspezifikation Retrieval-Engine, Indizes, SIMD, Edge-Security, Benchmarks und 1.0/1.1-Produktreife
 
+> **Nicht normativ seit 2026-12-29 (`D-241`).** Nachschlagewerk zu vorhandenem Code, auf den Kommentare und Backlogs verweisen. Kein Auftrag; bei Widerspruch gelten SPEC und Entscheidungen. Entfällt mit `B-1210`.
+
 Diese Implementierungsspezifikation (`SPEC-IMPL-DR2`) definiert die verbindliche, entscheidungsreife Zielarchitektur für den oberen Stack von **Contextra** (Teil 2 der Release-1.0-Produktionsreife, Bezugsstand Git HEAD `557a91ed5` vom 2026-12-22, Rust `1.89.0` stabil, `--locked`) über die Crates `contextra-simd`, `contextra-vector`, `contextra-text`, `contextra-engine`, `contextra-ingest`, `contextra-infer-http`, `contextra`, `contextra-mcp`, `contextra-cli`, `benchmarks/contextra-bench`, `tools/storebench`, `tests/e2e` und `tests/arch` `[V][cite: 1, 2]. Sie setzt strikt auf dem Port-Vertrag aus` contextra-ports `(`KvRead`,` KvCursor`,` BorrowingScan`,` CommitSink`,` CommitTicket`,` IndexCache`,` BackupSource`,` BootClock`,` DeadlineTimer`,` ReadGate`) sowie` contextra-types `auf und bildet das unmittelbare Gegenstück zur unteren Store-/Plattform-Spezifikation DR-1 (`Single-Truth-8R`)` [V]. Alle offenen Entwurfsentscheidungen der Workstreams `WS-0`, `WS-1`, `WS-2`, `WS-5`-Oberteil, `WS-7` und `WS-8` sind ohne Interpretationsspielraum bis auf Byte-Layouts, Rust-`1.89.0`-Quelltext, Lock-Grenzen und topologische Commit-Folgen festgelegt `[D]`.
 
   

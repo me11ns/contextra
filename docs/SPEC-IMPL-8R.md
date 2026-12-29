@@ -1,8 +1,8 @@
 # Vollständige Technische Implementierungsspezifikation `SPEC-IMPL-8R` für CONTEXTRA (`O7 — Single-Truth-8R`)
 
-> **Verbindlicher Rang:** Technische Implementierungsspezifikation zu [`D-211`](entscheidungen/D-211-single-truth-8r-architekturentscheid.md) (Rang unter [`docs/SPEC.md`](SPEC.md), maßgeblich für alle Implementierungen der Phasen 0 bis 4). Format 9S ([`docs/Contextra-Store_Format_9S.md`](Contextra-Store_Format_9S.md)) bleibt ausschließlich bedingter Fallback (`O2`) gemäß `D-207 §1.5` / `D-211`.
+> **Geltung seit 2026-12-29 (`D-241`):** Verbindlich sind nur noch die Teile, die `CSG2` entfernen und Tabellen, Manifest und Löschung beschreiben: §4.1, §6.1, §6.4, §7. **Überholt und kein Auftrag:** Phasenplan und Zeilenbudget (§1.1, §12), §3.4 (Eskalation), §6.2 (`DeletionProofV4`, im Code nicht vorhanden), §8 (Kern ohne `tokio`), §9 (Abnahme, jetzt `D-207` und `D-241`), §11 (`Blob-V6`, 1.1-Anker) sowie jede Nennung von Format 9S. Der Text bleibt bis zum Ende des Rückbaus (`B-1200`) stehen und wird dann gelöscht.
 
-**Bezugsstand:** Commit `82611d4e0743ccb58741e2160a0a9ab73f7eea4f` (`2026-12-21`); Rust `1.89.0` stabil (`--locked`); verbindlicher Architekturentscheid **`O7 — Single-Truth-8R`** (`D-211`). **Nachtrag Ist-Stand (`2026-12-28`, `b226079ef`):** Siehe Korrekturkasten in §1.1 (tatsächliche LoC-Bilanz, `ACT7`/`catalog_state.rs`, `use_mmap`/`ahash`).
+**Bezugsstand:** Commit `82611d4e0` (2026-12-21), Nachtrag zum Ist-Stand vom 2026-12-28 in §1.1.
 
 **Evidenz-Legende:** `[V]` Verifiziert am Code / in `evidence/` · `[Q]` Primärquelle / Norm · `[D]` Verbindliche Designfestlegung · `[S]` Aufwands-/Budgetschätzung · `[H]` Hypothese (experimentell zu prüfen).
 

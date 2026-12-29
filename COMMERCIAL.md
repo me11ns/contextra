@@ -5,7 +5,9 @@ Copyright (c) 2026 tfufuz1
 Contextra ist doppelt lizenziert (`AGPL-3.0-only OR LicenseRef-Contextra-Commercial`). Du wählst eine der beiden Möglichkeiten:
 
 1. **GNU Affero General Public License, Version 3** ([`LICENSE`](LICENSE)): kostenlos, auch für kommerzielle Nutzung. Wer Contextra weitergibt oder eine veränderte Fassung über ein Netzwerk anbietet, muss den vollständigen zugehörigen Quellcode unter derselben Lizenz bereitstellen.
-2. **Kommerzielle Lizenz**: für den Einbau in Produkte, deren Quellcode nicht offengelegt werden soll (OEM). Für Startups und Piloten ist eine gebührenfreie, befristete Evaluierungslizenz vorgesehen.
+2. **Kommerzielle Lizenz**: für den Einbau in Produkte, deren Quellcode nicht offengelegt werden soll (OEM). Für die Bewertung ist eine gebührenfreie, befristete Evaluierungslizenz vorgesehen.
+
+Geplant, noch nicht verfügbar (`D-240`): bezahlte Piloten, ein Jahresabo für **Contextra Server** mit gepflegten, signierten Fassungen und Unterstützung, geschlossene Zusatzteile (Konnektor für Microsoft 365, Warmstandby) sowie Verträge für Softwarehersteller. Kern, Server, Dateifreigabe-Abgleich, Rechte und Löschung bleiben unter der AGPLv3 nutzbar. Preise stehen in keinem Angebot, bevor Piloten sie bestätigt haben.
 
 **Diese Datei räumt keine Rechte ein.** Eine kommerzielle Lizenz oder Evaluierungslizenz (`LicenseRef-Contextra-Commercial`) entsteht nur durch eine gesonderte schriftliche Vereinbarung mit dem Rechteinhaber. Ohne sie gilt ausschließlich die AGPLv3. Anfragen über das GitHub-Profil [`tfufuz1`](https://github.com/tfufuz1).
 

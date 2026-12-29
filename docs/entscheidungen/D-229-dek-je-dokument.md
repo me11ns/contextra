@@ -1,6 +1,6 @@
 # D-229 — Ein DEK je Dokument im Schreibpfad (`AP3`)
 
-**Status:** Angenommen 2026-12-24. Umgesetzt sind die Teilschritte 1 bis 8 (2 und 3 mit den Abweichungen unten, 8 mit Stand unten); 4 bis 8 sind gegen ihre Abnahmezeilen geprüft (Abschnitt „Abnahme der Teilschritte 4 bis 8“). Die Reichweite von `crypto_erased` (Abschnitt „Offen für den Besitzer“) ist nicht bestätigt; bis dahin gilt die enge Fassung aus Nr. 2. · **Ergänzt:** `D-203`, `D-215`, `D-216`, `D-222`, `D-225` · **SPEC:** §9.1, §9.2, §9.2.1 (`L-7`) · **Backlog:** `AP3`, `B-304`, `B-308`, `B-573`, `B-596`
+**Status:** Angenommen 2026-12-24. Umgesetzt sind die Teilschritte 1 bis 8 (2 und 3 mit den Abweichungen unten, 8 mit Stand unten); 4 bis 8 sind gegen ihre Abnahmezeilen geprüft (Abschnitt „Abnahme der Teilschritte 4 bis 8“). Für `crypto_erased` gilt endgültig die enge Fassung aus Nr. 2 (`D-242`: Schlüsselwiderruf ergänzt, ersetzt nichts). · **Ergänzt:** `D-203`, `D-215`, `D-216`, `D-222`, `D-225` · **SPEC:** §9.1, §9.2, §9.2.1 (`L-7`) · **Backlog:** `AP3`, `B-304`, `B-308`, `B-573`, `B-596`
 
 Ist-Angaben sind am Stand `7bd7f0cd1` statisch geprüft, ohne Testlauf. Pfade ohne Präfix liegen unter `crates/`.
 
@@ -171,7 +171,7 @@ Nichts. Der Besitzer hat die vier Fragen am 2026-12-29 nach Stabilität und Sich
 
 1. **Reichweite der Kryptolöschung:** die enge Zusage aus Nr. 2. Die weite Fassung ist mit `D-203` nicht erfüllbar.
 2. **Bestandsstores** erhalten nie `crypto_erased`. `keys.hdr` v1 wird nicht automatisch migriert, denn die Übernahme ist nicht umkehrbar und macht `keys/subjects.kdb` zum neuen Totalverlustpfad.
-3. **Sicherung und Wiederherstellung:** nur das ganze `data_dir` samt `keys/`, bei geschlossenem Store, und nur als Ganzes zurückspielen ([`BETRIEB-LOESCHUNG.md`](../BETRIEB-LOESCHUNG.md) §4.3). Keine getrennten Kopien der Schlüsseldateien: Jede wäre ein weiterer Ort, an dem widerrufene Schlüssel überleben. Spätere Löschungen nach einer Wiederherstellung nachzuholen bleibt Betreiberpflicht, bis es das `ErasureLedger` gibt.
+3. **Sicherung und Wiederherstellung:** nur das ganze `data_dir` samt `keys/`, bei geschlossenem Store, und nur als Ganzes zurückspielen ([`BETRIEB-LOESCHUNG.md`](../BETRIEB-LOESCHUNG.md) §4.3). Keine getrennten Kopien der Schlüsseldateien: Jede wäre ein weiterer Ort, an dem widerrufene Schlüssel überleben. Spätere Löschungen nach einer Wiederherstellung nachzuholen bleibt Betreiberpflicht, bis es die Löschliste gibt (`D-193`, `B-782`).
 4. **Obergrenze:** 519.178 Dokumente je Store genügen für 1.0. An der Grenze muss das Anlegen mit einem Fehler scheitern (Test nachweisen).
 ## Abnahme
 

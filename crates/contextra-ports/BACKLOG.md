@@ -11,7 +11,6 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
 | `B-151` | P3 | `BootClock` hat noch keine Linux-Umsetzung über `contextra_sys::boot_id`/`boot_sample`. Sie gehört nach `contextra-store` (Ring 1, darf von `ports` und `sys` abhängen; `sys` hat `may_depend_on = []`, `ports` bleibt I/O-frei). Roter Test: unter Linux liefert `boot_uuid()` der Umsetzung `Some`. | — | `D-202` | Statisch geprüft |
-| `B-152` | P1 | Synchrone Ports für `Single-Truth-8R`: Teil A und B (`CommitSink`, `CommitHandle`, `KvCursor::advance_stoppable`, `PhysicalEraseOutcome`) angelegt. Offen: Umsetzung im Store (`DR1-16`, `KvCursor` für `BorrowingScan`), Gate gegen `commit_opaque_blocking` in Ring 3 (`DR1-20`), Konformanztest mit verzögertem VFS in `contextra-testkit`. `Vfs9` entfällt (`D-217`). | — | `D-207`, `D-209`, `D-211` | Statisch geprüft |
 | `B-153` | P2 | `StorageEngine` (27 `BoxFuture`-Methoden), `KvPair`, `MAX_SCAN_MERGE_ACCUMULATOR`, `FrozenViews` und `FrozenCollectionView` entfernen, sobald kein Aufrufer mehr existiert (`Single-Truth-8R` Phase 3 `C5.4`). | `B-537` | `D-194`, `D-207`, `D-211` | Soll |
 | `B-154` | P3 | `SyncTextIndex` hat seit `B-405` keine Umsetzung mehr (`TextTail` implementiert ihn nicht, die Engine nutzt `search_stoppable` direkt); nur `contextra-testkit` (`assert_text_index_contract`) und der `Arc`-Blanket hängen daran. Zusammen mit beiden entfernen. | — | `D-179` | Statisch geprüft |
 | `B-161` | P3 | `InMemoryMetricsSink`: Zahl der Label-Kombinationen unbegrenzt, `MetricKey::new` belegt je Aufruf neu (auch auf dem Lesepfad der Zähler). Erst messen (`B-162`), dann entscheiden. | `B-162` | — | Statisch geprüft |
@@ -23,22 +22,6 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 
 
 ## Spezifikationen
-
-### `B-152`: Synchrone Ports des Zielkerns (`SPEC` §5.9 ist verbindlich)
-
-- **Übergabe (`DR1-04`).** `src/commit_sink.rs`: `CommitHandle: Future<Output = CommitOutcome> + Send + Unpin`, `poll_seq -> CommitStatus` (offen, bestätigt, abgelehnt, unbekannt), Fristablauf = `DurabilityOutcomeUnknown`; `CommitSink` mit Weiterleitungen für `Arc`/`Box`. `advance_stoppable` hat bewusst keine Standardumsetzung (abweichend von `SPEC-IMPL-DR1.md §4.5`): Ohne Sicht auf übersprungene Einträge wäre der Abbruchvertrag nicht einhaltbar. Tests in `tests/port_vertraege.rs`.
-
-- **Kanonische Verträge.** `SPEC` §5.9 und `D-207` Abschnitte 3.2/3.3. Die frühere Fassung dieses Eintrags nannte nur `D-207` und blieb damit hinter dem Commit-Vertrag zurück; maßgeblich ist jetzt:
-  - `KvRead` (synchron: `seq`, `get`, `get_many_sorted` mit **Aufrufer-Puffer**, `cursor`), `KvCursor` (`advance`, `seek`).
-  - `CommitSink::submit_opaque(lane, ops) -> Result<Box<dyn CommitHandle>>` — **nicht-blockierend**. `CommitHandle` trägt `wait`, `wait_timeout` und `poll_seq`. Eine blockierende Bequemlichkeitsform (`commit_opaque_blocking`) ist als Default-Methode zulässig, aber auf Verwaltungs- und CLI-Pfade beschränkt.
-  - `IndexCache` (Persistenz ableitbarer Schichten mit `covered_seq` + `fingerprint`), `BackupSource`. Dateizugriff bleibt bei `Vfs` (`D-217`).
-- **Befund zum Ist-Stand (statisch geprüft).**
-  - `CommitApplier::apply_batch(&DurableBatch)` existiert bereits (`src/commit_applier.rs:375-379`); `DurableBatch` (Z. 237-243) führt `ops: Vec<WalOp>` — also **besitzende** Werte. Die verlangte Form mit geliehenen Werten ist daher keine Ergänzung an derselben Methode, sondern eine **zweite** Methode `apply_view(&DurableView<'_>)`. Der Eintrag forderte „nur ergänzen, nichts entfernen" und zugleich eine geänderte Signatur — das war in sich widersprüchlich und ist hiermit aufgelöst: `apply_batch` bleibt, bis `B-153` den alten Kern entfernt.
-  - `VfsFile::preallocate(offset, len)` existiert bereits als Default-Methode (`src/vfs.rs:174`). Offen ist nur `fs_class` — im Crate nicht vorhanden.
-- **Umsetzung.** Die neuen Traits in eigenen Modulen anlegen, nichts an bestehenden Traits ändern. `Vfs` erhält `fs_class(&self, path: &Path) -> Result<FsClass>`; `FsClass` existiert bereits in `contextra-types` (`src/error.rs` ab Z. 246) und wird **nicht** zweitdefiniert (`R-14`).
-- **Roter Test zuerst.** Ein Konformanztest in `contextra-testkit`, der gegen jeden `CommitSink` prüft: `submit_opaque` kehrt zurück, **bevor** die Dauerhaftigkeit feststeht (messbar über ein verzögertes Test-VFS), und `poll_seq` liefert vorher `CommitStatus::Pending`. Vor der Umsetzung rot.
-- **Abnahme.** `contextra-ports` bleibt frei von `tokio` (`INV-LAYER-2`, Gate in `tests/arch`); kein `async fn` und kein `BoxFuture` in den neuen Traits; `cargo test -p contextra-ports --locked` grün.
-- **Fallstricke.** `Box<dyn CommitHandle>` statt eines zugeordneten Typs ist Absicht: `CommitSink` muss objektsicher bleiben, weil Ring 3 ihn als `Arc<dyn CommitSink>` hält. `wait(self: Box<Self>)` verbraucht das Handle, damit ein Ticket nicht zweimal abgewartet wird.
 
 ### `B-151`: Linux-Umsetzung von `BootClock`
 

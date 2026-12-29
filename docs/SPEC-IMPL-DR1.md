@@ -1,5 +1,7 @@
 # SPEC-IMPL-DR1: Verbindliche Implementierungsspezifikation für Speicherkern (Single-Truth-8R), Durability, Sync-Concurrency, EU-Compliance-Krypto und Verifikation
 
+> **Nicht normativ seit 2026-12-29 (`D-241`).** Nachschlagewerk zu vorhandenem Code, auf den Kommentare und Backlogs verweisen. Kein Auftrag; bei Widerspruch gelten SPEC und Entscheidungen. Entfällt mit `B-1210`.
+
 Diese Spezifikation (`SPEC-IMPL-DR1`) legt den vollständigen, entscheidungsreifen und auslegungsfreien Bauplan für Teil 1 der Contextra-1.0-Produktionsreife auf Git HEAD `557a91ed5` (Stand 2026-12-22, Rust `1.89.0` stabil, `--locked`) fest [V]. Sie deckt die Ring-0- und Ring-1-Crates `contextra-types`, `contextra-ports`, `contextra-sys`, `contextra-crypto`, `contextra-store` sowie die Verifikations-Crates `contextra-testkit` und `tests/arch` über die Workstreams `WS-0`, `WS-3`, `WS-4`, `WS-5`, `WS-6` und den bedingten Anhang `Blob-V6` ab [V]. Alle Festlegungen folgen streng der normativen Rangordnung `docs/SPEC.md` (v10.2) > `docs/ENTSCHEIDUNGEN.md` (`D-180`–`D-211`) und `docs/SPEC-IMPL-8R.md` > `capabilities.toml` > `BACKLOG.md` > Bestandscode [V].
 
   

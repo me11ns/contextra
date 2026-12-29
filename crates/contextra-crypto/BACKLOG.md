@@ -11,8 +11,6 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
 | `B-300` | P2 | Rest: `ScopeKeyring` (`5eb77c97d`). Registratur, `keys.hdr` v2 und Recovery-Slot sind umgesetzt. Erst schreiben, wenn es einen Nutzer gibt. | erster Nutzer | `D-200`, `D-203`, `D-215` | Soll |
-| `B-301` | P2 | Rest: PII-freie HMAC-/Ed25519-Auditkette (`b44620591`). `DeletionProofV4` wurde als Eigennachweis entfernt (`8533f604e`). Erst schreiben, wenn es einen Nutzer gibt. | erster Nutzer | `D-203`, `D-216` | Soll |
-| `B-302` | P2 | Krypto-Härtung, Rest: TPM2 Signed PCR Policy (`systemd-pcrlock`, als weiterer Slot in `keys.hdr`, `D-215`) und RFC-9180-HPKE-Export/Import. | `B-300` | `D-203`, `D-211`, `D-215` | Soll |
 | `B-304` | P1 | Befunde der Angreiferprüfung außerhalb dieses Crates umsetzen (Liste unten unter „Befunde für `store`, `engine` und Doku“); SSTable-AAD erledigt. | — | `SPEC §9.1` | Statisch geprüft |
 | `B-308` | P3 | Rest: Ingest-Zeit vorher und nachher messen. `ensure_keys` steht (Sync-Werte unten); Aufrufer ist `LsmStorage::ensure_document_keys`, die noch kein Schreibpfad nutzt. | `D-229` Teilschritt 5 | `D-221`, `D-229` | Soll |
 | `B-319` | P3 | Bekannte Grenze: HMAC- und HKDF-Zwischenzustände (`sha2 0.10`, `hkdf 0.12`) werden beim Freigeben nicht genullt. | neue Version der Abhängigkeiten | `SPEC §4 R-2` | Statisch geprüft |
@@ -50,21 +48,6 @@ Alle statisch am Code geprüft, ohne Angriffstest.
   4. **`LegalHold`-Kollisionsfreiheit:** `rekey_for_legal_hold(doc_id, hold_id)` überträgt den Schutz auf einen `Hold-DEK(hold_id)` bevor der `Subject-DEK` vernichtet wird.
   5. **`emergency_wipe()`:** Zeroize aller RAM-Keys + Überschreiben/Löschen von `keys.hdr` (**alle** Slots inkl. Offline-Recovery-Slot) + `keys/subjects.kdb` + TPM2-Handle-Eviction.
 - **Tests:** Nach `revoke_subject` scheitert die Entschlüsselung selbst auf einer vor dem Widerruf gezogenen Kopie von Daten-SSTables; `LegalHold`-Dokument bleibt nach `Subject-DEK`-Widerruf lesbar; `emergency_wipe` verhindert Recovery auch mit bekanntem Recovery-Passwort.
-
-### `B-301`: EPAG-Anker
-
-- Verifizierte Git-Anker: `ea157f1cb` (`deletion_proof/verify.rs`), `a11f9e579` (`canon.rs`), `5b213a3b8` (`proof_v4_independent_verifier.rs`), `b44620591` (`chain.rs`), `e86159566` (`wp32_spec_tests.rs`), `5eb77c97d` (`scope_keyring.rs`).
-- **Purify:** Zero-Panic (`R-1`), keine `Clone`/`Default`/`Serialize` auf Schlüsseltypen (`R-2`), `checked_*`-Arithmetik.
-
-### `B-301`: Ed25519-`DeletionProof` v4 (historisch — entfernt in `8533f604e`)
-
-- **Hinweis:** `src/deletion_proof.rs` und `verify-proof` wurden in `8533f604e` als Eigennachweis entfernt; dieser Abschnitt dient nur als historischer Kontext.
-
-- **Inhalt.** Kanonisches TLV + `ErasureExtent`-Bindung, Anker v3/v4 (`ea157f1cb`, `a11f9e579`, `5b213a3b8`).
-- **Kanonizität ist die eigentliche Aufgabe.** Eine Signatur über eine nicht-kanonische Kodierung ist wertlos: Zwei Kodierungen desselben Sachverhalts ergäben zwei gültige Beweise, und ein Prüfer könnte den Umfang der Löschung nicht eindeutig rekonstruieren. Deshalb: feste Feldreihenfolge, längenpräfigierte Werte, keine optionalen Felder ohne festen Platz, Ablehnung unbekannter Tags (fail-closed) statt Überspringen.
-- **Kein Personenbezug im Beweis.** Der `DeletionProof` wird aufbewahrt, um eine Löschung zu belegen — er darf deshalb selbst keine Klartextkennung der betroffenen Person enthalten, sonst überlebt genau das die Löschung. Nur Hashes und `SubjectId`-Bezüge.
-- **Roter Test zuerst.** Ein Negativtest je Manipulation: geänderter Umfang, vertauschte Felder, unbekanntes Tag, abgeschnittene Nachricht — jeder muss die Prüfung scheitern lassen. Plus ein Test, der zwei Kodierungen desselben Sachverhalts als bytegleich erwartet.
-- **Garantiegrenze.** Der Beweis belegt, was Contextra getan hat, nicht was das Medium physisch tat (`SPEC` §9.2). Die Formulierung im Beweis und in der Doku darf nichts anderes behaupten (`D-101`, Gate `K7`).
 
 ## Wissen für Änderungen
 

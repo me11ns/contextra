@@ -2,7 +2,7 @@
 
 Dieses Glossar erklärt die Fachbegriffe der Contextra-Codebasis: Datenhaltung, Nebenläufigkeit, Löschung, Suche, Ingest, Sicherheit und Prüfwerkzeuge. Es richtet sich an Entwickler, die den Code lesen oder ändern. Jeder Eintrag nennt, wo der Begriff im Code oder in der Spezifikation vorkommt.
 
-**Stand:** SPEC v10.2, Register Rev. 25 (`D-180` bis `D-211`, 2026-12-21). Bei Abweichungen gelten SPEC und Register (`D-211` / [`docs/SPEC-IMPL-8R.md`](docs/SPEC-IMPL-8R.md)); danach der Code am HEAD.
+**Stand:** Begriffe zuletzt gegen SPEC v10.2 geprüft (2026-12-21). Die Abschnittsnummern (`§`) in den Tabellen meinen v10.2 und stimmen für v11.0 teils nicht. Bei Abweichungen gelten SPEC v11.0 und Register, danach der Code am HEAD. Einträge zu Robotik, Kognition, Format 9S und signierten Nachweisen beschreiben gestrichene Ziele (`D-240` bis `D-242`).
 
 ## Lesehilfe
 
@@ -24,7 +24,7 @@ Dieses Glossar erklärt die Fachbegriffe der Contextra-Codebasis: Datenhaltung, 
 
 | Begriff | Bedeutung | Fundort | Status |
 |---|---|---|---|
-| **Contextra** | Lokales Gedächtnis für KI-Assistenten. Es speichert Texte, findet passende Stellen per Suche und reicht sie als Kontext an ein Sprachmodell weiter. Läuft vollständig auf dem eigenen Rechner. | `README.md`, `CLAUDE.md` | Ist |
+| **Contextra** | Selbst betriebener Wissensdienst für Unternehmen (`D-240`). Er speichert Texte aus Unternehmensquellen, findet passende Stellen und reicht sie mit Fundstelle an Menschen und KI-Werkzeuge weiter. **Ist:** Bibliothek, CLI und MCP; der Server ist Soll. | `README.md`, `CLAUDE.md` | Ist |
 | **Mandant** (`TenantId`) | Ein strikt getrennter Datenbereich, etwa ein Projekt oder Kunde. `TenantId::DEFAULT` hat den Wert 1, `TenantId(0)` ist `SYSTEM`. Alle Schlüssel beginnen mit `t:{tenant}:`. | `crates/contextra-types`, SPEC §8.1 | Ist |
 | **Collection** | Benannte Sammlung von Dokumenten innerhalb eines Mandanten. Der Name (`CollectionName`) hat 1 bis 64 ASCII-Zeichen aus `[a-zA-Z0-9_-]`. Intern wird er auf eine dichte `CollectionId(u32)` abgebildet. | SPEC §5.1 | Ist |
 | **Dokument** (`DocKey`) | Vom Aufrufer vergebene Kennung eines Dokuments, höchstens 256 Byte UTF-8. Ein Dokument besteht aus einem oder mehreren Chunks. | SPEC §5.1 | Ist |

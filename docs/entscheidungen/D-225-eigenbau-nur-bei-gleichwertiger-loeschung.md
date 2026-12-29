@@ -1,6 +1,6 @@
 # D-225 — Eigenbau bleibt nur bei mindestens gleichwertiger Löschung; freigegebene Entfernungen
 
-**Status:** Angenommen 2026-12-24 (Weisung des Besitzers) · **Ergänzt:** `D-207`, `D-211`, `D-223`, `D-224` · **SPEC:** §9.2.1
+**Status:** Angenommen 2026-12-24 (Weisung des Besitzers), geändert 2026-12-29 durch `D-241` und `D-243` · **Ergänzt:** `D-207`, `D-211`, `D-223`, `D-224` · **SPEC:** §9.2.1
 
 ## Kontext
 
@@ -10,7 +10,7 @@ Die Prüfung der Ersetzbarkeit (Stand `11e42c202`) hat Kandidaten zum Ersetzen u
 
 Eine Komponente, auch der eigene Speicherkern, bleibt nur, wenn sie saubere DSGVO-Löschung (`SPEC §9.2.1`, `L-1` bis `L-9`) mindestens so gut leistet wie eine etablierte Lösung. „Besser“ oder „schlechter“ gilt nur gemessen. Solange nichts belegt ist, bleibt der Bestand.
 
-**Zum Ersetzen durch eine Fremdlösung ist derzeit nichts freigegeben.** Keine neue Abhängigkeit, kein neues Dateiformat und kein Adapter entsteht aus dieser Entscheidung.
+**Fremdlösungen sind zulässig**, wo sie Arbeit sparen und das Löschkriterium erfüllen: SQLite als Ausstieg nach `D-241` Nr. 5, HTTP-, TLS- und OIDC-Bibliotheken im Server (`D-243`).
 
 ## Freigegeben (nur Entfernen oder Vereinfachen)
 
@@ -19,8 +19,8 @@ Eine Komponente, auch der eigene Speicherkern, bleibt nur, wenn sie saubere DSGV
 Schon beschlossen (`D-211`, `D-223`). Zuständig: `contextra-store` (`B-537`, `B-557`), die Umsetzung liegt beim Store-Agenten.
 
 - **Entfällt:** Segmentschreiber und -leser `src/csg2.rs`, `src/lsm/ops/segment_merge.rs`, `src/lsm/ops/segment_restore.rs`, `src/erasure/purge_segments.rs`, `src/segments.rs`; der `ACT7`-Katalogsnapshot und die nur dafür dienenden Teile von `src/lsm/catalog_state.rs`; die `CSG2`-Zweige in `lsm/recovery.rs`, `lsm/health.rs`, `lsm/ops/compaction.rs`, `manifest/artifacts.rs`, `erasure/quarantine.rs`, `file_ledger.rs`; das Messfeature für „ohne `CSG2`“ in `Cargo.toml` (`B-1060`); das Fuzz-Ziel `fuzz_csg2_decode`; Tests, die nur das Format prüfen (`tests/core/csg2_format.rs`). Verweise in `contextra-engine`, `contextra-types`, `contextra-crypto`, `contextra-text` und `benchmarks/` ziehen im jeweiligen Crate nach.
-- **Nicht angetastet:** `MFW5`-WAL, `SSTable V5`, `MANIFEST` v3, die Schlüsselhülle `CSB1`, Text- und Vektorindex in der Engine, der Löschvertrag (`D-222`). Eine `ContextraError`-Variante wird nicht gestrichen. `txn/buffer.rs`, `tokio`, `ahash`, `rand` bleiben Sache von `B-537`; diese Entscheidung ändert daran nichts.
-- **Reihenfolge:** erst `IndexCache` in der Engine (`B-536`) und Schritt 6 von `B-585` (`MANIFEST` v3 liest den Katalog aus Zeilen), dann Schritt 7 (`ACT7` entfernen, danach der `CSG2`-Schreiber), Lethe/FADE (`B-535`) ersetzt `purge_segments.rs`. Kein Zustand, in dem ein Löschweg fehlt.
+- **Nicht angetastet:** `MFW5`-WAL, `SSTable V5`, `MANIFEST` v3, die Schlüsselhülle `CSB1`, Text- und Vektorindex in der Engine, der Löschvertrag (`D-222`). Eine `ContextraError`-Variante wird nicht gestrichen.
+- **Reihenfolge:** erst der Indexaufbau aus Tabellen in der Engine (`B-536`, ein Cache nur nach `D-184`) und Schritt 6 von `B-585` (`MANIFEST` v3 liest den Katalog aus Zeilen), dann Schritt 7 (`ACT7` entfernen, danach der `CSG2`-Schreiber), Lethe/FADE (`B-535`) ersetzt `purge_segments.rs`. Kein Zustand, in dem ein Löschweg fehlt.
 - **Pflichttests vorher und nachher (`L-2`, `L-3`):** Derselbe Befehl auf dem letzten Stand vor und dem ersten Stand nach der Entfernung.
   1. Löschkanarie: `storebench canary-run <Ordner> 5000 <Punkte> own`, unverschlüsselt und verschlüsselt, `SIGKILL` an den Schreib- und Entfernungsstellen, Bytesuche über alle Dateien mit Positivkontrolle.
   2. `crates/contextra-engine/tests/erase_residue.rs` und die Store-Ziele `core` und `fault`. Die dekodierende Suche in `CSG2` wird durch eine gleich strenge für die Nachfolgedateien (`IndexCache`, `SSTable V5`) samt Positivkontrolle ersetzt, nicht gestrichen.
@@ -48,22 +48,21 @@ Seit Rust 1.87 sind viele `std::arch`-Aufrufe innerhalb von `#[target_feature]`-
 
 - Ungenutzte `u8`/`f32_bytes`-Kerne und AVX-512 löschen (`SPEC §3`, `D-208`, `SPEC-IMPL-8R`).
 - `bench_all.py` streichen.
-- RaBitQ streichen (`SPEC` plant es für 1.2).
-- MCP-Dispatch, Batch und zweites Binary entfernen; Wechsel auf `rmcp` (jetzt).
+- MCP-Dispatch, Batch und zweites Binary entfernen. Über `rmcp` wird beim Bau des HTTP-Zugangs neu entschieden (`D-243` Nr. 2).
 - `redb` als Speicherkern (Klartext bleibt in freien Seiten); `fjall`, `sled` (keine belegte Löschzusage).
 - SQLCipher als Ersatz für Crypto-Shred (ein Schlüssel je Datenbank).
 
 ## Offen
 
-- LLM-Generierung entfernen (öffentliche API, `SPEC` plant Stufe 2 für 1.2).
+- LLM-Generierung entfernen (`B-1210`).
 - Globaler SQ8 (`B-373`, `B-375`).
 - `bench_micro`, `bench_scale`, `bench_overnight`, `tools/baseline`, `results_old` (`B-1051`).
-- **Speicherkern gegen `SQLite` als reinen KV-Speicher.** Entschieden wird mit dem Löschkanarien-Versuch (`storebench canary-run`): eine Tabelle `kv`, `WAL`, `synchronous=FULL`, `secure_delete=ON`, Merker und `wal_checkpoint(TRUNCATE)`; 5.000 Dokumente vor und nach der Kanarie, eine Altfassung, unverschlüsselt und verschlüsselt, `SIGKILL` an jeder Schreibstelle, danach Fortsetzen und Bytesuche.
+- **Speicherkern gegen `SQLite` als reinen KV-Speicher** (Versuchsaufbau; Ergebnis unten, Folge in `D-241`). Entschieden wurde mit dem Löschkanarien-Versuch (`storebench canary-run`): eine Tabelle `kv`, `WAL`, `synchronous=FULL`, `secure_delete=ON`, Merker und `wal_checkpoint(TRUNCATE)`; 5.000 Dokumente vor und nach der Kanarie, eine Altfassung, unverschlüsselt und verschlüsselt, `SIGKILL` an jeder Schreibstelle, danach Fortsetzen und Bytesuche.
   **Abbruchkriterium:** Ein Treffer nach dem Fortsetzen oder ein falsches `Purged` scheidet die Variante aus. Trifft es `SQLite`, ist `D-211` belegt und der Punkt endet. Bleibt `SQLite` bei 0 und der eigene Store nicht, wird `D-211` neu entschieden. Bestehen beide, entscheidet der Aufwand und der eigene Kern bleibt. Ein Befund, dessen Ursache bekannt und noch unbehoben ist, entscheidet nicht; nach der Behebung wird der Lauf wiederholt.
 
 ## Ergebnis des Löschkanarien-Versuchs (2026-12-24, `99dc2cab4`)
 
-Protokoll: [`evidence/2026-12-24-loeschkanarie`](../../evidence/2026-12-24-loeschkanarie/README.md). Weder der eigene Store noch `SQLite` als KV hatte nach dem Fortsetzen einen Treffer oder ein falsches `Purged`, unverschlüsselt und verschlüsselt. Damit entscheidet der Aufwand: **Der eigene Kern bleibt, `D-211` gilt.** Damit ist der Punkt unter „Offen“ erledigt.
+Protokoll: [`evidence/2026-12-24-loeschkanarie`](../../evidence/2026-12-24-loeschkanarie/README.md). Weder der eigene Store noch `SQLite` als KV hatte nach dem Fortsetzen einen Treffer oder ein falsches `Purged`, unverschlüsselt und verschlüsselt. Damit entscheidet der Aufwand: Der eigene Kern blieb; seit 2026-12-29 mit Frist und Ausstieg (`D-241`). Damit ist der Punkt unter „Offen“ erledigt.
 
 Der eigene Store ist darin nicht nachweislich besser: Nach den meisten Abbrüchen bleibt der Beleg `Unscanned` (`B-762`), und eine Einzellöschung schreibt ein Vielfaches. Für den verschlüsselten eigenen Store belegt die Bytesuche nur, dass kein Klartext entsteht. Ein neuer Versuch ist nötig, wenn diese Grenzen geschlossen werden sollen oder sich Löschweg oder Format ändern.
 
@@ -74,6 +73,3 @@ Statisch am Code und an Primärquellen geprüft, nicht gebaut. **Beide bleiben E
 - **MCP gegen `rmcp` 3.17.0:** geschätzt 0 bis 150 Produktivzeilen Ersparnis. Dagegen stehen drei Nachteile für die Löschkette: `trace!`/`debug!` schreiben Nachrichteninhalte ins Log; nach dem Verbindungsende wartet die Bibliothek 5 s und nicht auf laufende Handler, ein `erase` kann also abreißen; Anfragen laufen als eigene Tasks, `insert` und `erase` können sich überholen. Dazu drei Hauptversionen in einem Jahr.
 - **Ingest:** Dokumentschlüssel hängen nicht am Parser, der Text schon. Ein Parserwechsel ohne neue `CHUNKER_VERSION` lässt alten Text stehen, mit neuer Version werden alle Dateien neu geschrieben und die alten Fassungen warten auf die Bereinigung. Die geprüften Alternativen verlieren Schutzprüfungen (`pdf-extract`: `panic!`, keine Speichergrenze), verlangen ein neueres Rust als 1.89 oder sind ungeprüft jung. Einziger ernsthafter Kandidat ist `pulldown-cmark` für Markdown (rund 550 Zeilen), frühestens zusammen mit einem ohnehin fälligen Sprung der `CHUNKER_VERSION` und einem Korpusvergleich.
 
-Neu bewertet wird nur, wenn sich diese Gründe ändern.
-
-`SPEC` bleibt unverändert: Keine Festlegung widerspricht ihr. Offene Arbeit steht in der `BACKLOG.md` des jeweiligen Crates.

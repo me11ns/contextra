@@ -1,6 +1,6 @@
 # D-223 — Ergebnis von `EXP-1`: Single-Truth-8R wird gebaut, Schreibverstärkung sinkt vor der Abnahme
 
-**Status:** Angenommen 2026-12-23 · **Ergänzt:** `D-207` §1.5, `D-211` · **Grundlage:** `B-1060`, Rohdaten in `evidence/2026-12-23-exp1-schreibverstaerkung/`
+**Status:** Messprotokoll vom 2026-12-23, bleibt als Beleg. Die Schreibverstärkung ist seit `D-241` kein Gate mehr, `Blob-V6` ist gestrichen; Entscheidung Nr. 2 bis 4 gelten nicht mehr · **Ergänzt:** `D-207` §1.5, `D-211` · **Grundlage:** `B-1060`, Rohdaten in `evidence/2026-12-23-exp1-schreibverstaerkung/`
 
 ## Messung
 

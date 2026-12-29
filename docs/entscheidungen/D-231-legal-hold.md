@@ -1,6 +1,6 @@
 # D-231 — Legal Hold je Dokument im Löschkern (`AP4`)
 
-**Status:** Angenommen 2026-12-26. Store und Engine umgesetzt; Fassade, CLI und MCP fehlen. Die Umschlüsselung der Datensätze auf den `Hold-DEK` ist nicht gebaut (Abschnitt „Grenzen“). · **Ergänzt:** `D-203`, `D-222` (Nr. 11, 12), `D-229` · **SPEC:** §9.2, §9.2.1 (`L-8`) · **Backlog:** `AP4`
+**Status:** Angenommen 2026-12-26. Umgesetzt in Store, Engine, Fassade, CLI und MCP. Die Umschlüsselung auf den `Hold-DEK` ist gestrichen (`D-242`): Die Widerrufssperre in Nr. 4 genügt. · **Ergänzt:** `D-203`, `D-222` (Nr. 11, 12), `D-229` · **SPEC:** §9.2, §9.2.1 (`L-8`) · **Backlog:** `AP4`
 
 ## Kontext
 

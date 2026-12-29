@@ -10,7 +10,7 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
-| `B-851` | P2 | Rest von CLI-Löschbefehl und Nachweis (`SPEC §9.3`): `export`/`import` (HPKE, 1.0). Erledigt (`AP7`): `delete` = logisches Retire (`Retired`), `--stage crypto-erased` (+ `crypto_erased`), `erase_exit` = `EXIT_POLICY` (`10`) bei `Restricted`, globales `--profile` / `CONTEXTRA_PROFILE`. (`verify-proof`, `EXIT_PROOF_INVALID = 8`, `--proof-out`, `store_id`/`proof_verifying_key` in `doctor` wurden in `8533f604e` als Eigennachweis entfernt.) | `B-301`, `B-302` | `D-203` | Soll |
+| `B-851` | P2 | `export`: alle Dokumente, Metadaten und Protokolle einer Sammlung als JSON Lines, dazu Wiedereinlesen. HPKE ist gestrichen. | — | `D-243` Nr. 5 | Soll |
 | `B-852` | P2 | `contextra doctor` um Linux-Hardware-Prüfungen (`/proc/mounts` `barrier=1`/`data=ordered`, `/sys/block/<dev>/queue/fua`, NVMe-VWC, `fsync`-Latenzprobe `< 20 µs`, RTC-/NTS-Prüfung in `Regulated`) erweitern. | `B-203` | `D-201`, `D-203` | Soll |
 | `B-857` | P3 | Schlüssel auf unverschlüsseltem Bestand meldet der Store als `UnsupportedStoreVersion` „verschlüsselter Store ohne keys.hdr“ (`contextra-store/src/lsm/recovery.rs:preflight`), was in die Irre führt. CLI/MCP ergänzen nur einen Hinweis (`contextra-mcp/src/key_source.rs:explain_open_error`). | `store` | Audit F4 | Statisch geprüft |
 | `B-872` | P2 | CLI-Teil erledigt: `verify-erased` zeigt unter `LegalHold` `stage=restricted` und endet mit `10`. (`verify-proof` wurde in `8533f604e` entfernt.) | `contextra` | `L-7`, `L-8` | Statisch geprüft |

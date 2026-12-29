@@ -1,341 +1,115 @@
 # Contextra – Backlog
 
-Offene Arbeit steht genau einmal (`D-194`): in der `BACKLOG.md` des Crates, das geändert wird. Diese Datei enthält nur Regeln, Verträge über mehrere Crates und Arbeit ohne Crate.
+Offene Arbeit steht genau einmal (`D-194`): in der `BACKLOG.md` des Crates, das geändert wird. Diese Datei enthält Regeln, Roadmap, Aufträge über mehrere Crates und Verträge. Produkt und Reihenfolge legt [`D-240`](docs/entscheidungen/D-240-produkt-contextra-server.md) fest.
 
-Überblick über alles, was jetzt begonnen werden kann: `python3 tools/backlog.py` (ein Crate: `python3 tools/backlog.py contextra-store`).
+Was jetzt begonnen werden kann: `python3 tools/backlog.py` (ein Crate: `python3 tools/backlog.py contextra-store`).
 
 ## Regeln
 
-1. **Auswahl:** höchste Priorität zuerst, nur Einträge ohne offene Einträge unter „Wartet auf“. Eine Kennung, die in keinem Backlog mehr steht, ist erledigt.
-2. **Prioritäten:** **Zuerst die Löschkette** (Abschnitt unten, `D-224`), vor allen anderen P0- und P1-Arbeiten. Danach P0 Datenverlust oder Sicherheitslücke, P1 Fehler und Nachweise am vorhandenen Kern, P2 Pflicht für 1.0, P3 zurückgestellt ohne Zusage (früher Release 1.1), P4 Pflege ohne Termin.
+1. **Auswahl:** höchste Priorität zuerst, nur Einträge ohne offene Einträge unter „Wartet auf“. Eine Kennung, die in keinem Backlog mehr steht, ist erledigt oder gestrichen.
+2. **Prioritäten:** P0 Datenverlust, falscher Löscherfolg, Sicht ohne Recht. P1 Stufe 0 und 1. P2 Stufe 2 und 3. P3 erst mit zahlendem Kunden. P4 Pflege oder nur unter einer Bedingung.
 3. **Vor der Arbeit** den Befund am Code prüfen. Ist er schon behoben, Zeile entfernen und enden.
 4. **Erledigt:** Zeile im selben Commit entfernen, Commit-Nachricht nennt die Kennung. Teilweise erledigt: Zeile auf den Rest kürzen.
-5. **Neuer Befund:** in die Datei des Crates eintragen, in dem die Ursache liegt, mit Datei, rotem Test und Evidenzklasse. Kennung: nächste freie aus dem Bereich dieses Crates.
-6. **Evidenz:** **Verifiziert**, **Statisch geprüft**, **Soll** oder **Ungeprüft**. Nicht Prüfbares (Windows, macOS, R1) bleibt **Ungeprüft**.
+5. **Neuer Befund:** in die Datei des Crates, in dem die Ursache liegt, mit Datei, rotem Test und Evidenzklasse. Kennung: nächste freie aus dessen Bereich.
+6. **Evidenz:** **Verifiziert**, **Statisch geprüft**, **Soll** oder **Ungeprüft**.
+7. **Speicherkern eingefroren (`D-241`):** nur Datenverlust, Löschfehler, Sicherung und Entfernen von Code.
 
-## Übergabe 2026-12-28: hier weitermachen
+## Roadmap (`D-240` Nr. 7)
 
-Stand beim Anhalten auf Wunsch des Besitzers. `main` = Code von `f045851f5` plus Regelwerk (`252be6bc1`) und `D-225`-Nachtrag (`aa7f0ff8b`). **Fertiger, aber fast durchweg ungeprüfter Code liegt auf den lokalen Zweigen unten**, nicht auf `main` und nicht auf GitHub. Je Zweig ein Worktree `../contextra-wt/<Name>`; dessen Crate-Backlogs enthalten Befunde, Rotlauf-Anleitung und offene Reste und gelten erst nach der Integration.
-
-**Aufträge des Besitzers dazu:** Store-Plan ab M-4e zu Ende führen; Projekt wartbarer und schlanker machen, ohne Funktionen aus der SPEC zu verlieren; toten und nicht angeschlossenen Code löschen oder anschließen; Komponenten nur gegen gleichwertige tauschen (`D-225`: Speicherkern, MCP und Ingest bleiben eigen); echte Tests und Messungen; weniger Regeln für Agenten (erledigt).
-
-### Zweige in Reihenfolge der Integration
-
-**Übernommen auf `wt/integ` (2026-12-29), noch nicht auf `main`:** Nr. 12 `wt/opt-messen`, Nr. 1 `wt/fix-purge` (`B-749a`, `B-749b`), Nr. 2 `wt/fix-ci` samt Fix für `B-770`. Offen bleibt ein CI-Lauf für die Windows-, macOS- und Miri-Schritte. Außerdem übernommen und unter Linux geprüft: `wt/b781` (`B-781` Engine, `B-749d`), `wt/scheintests`, Nr. 9 `wt/opt-fassade` (`B-827`, `B-828`) und `wt/mcp-beleg` (`B-776`, `B-781` Fassade). Die Nummern der übrigen Zweige bleiben; ihre Konfliktfreiheit ist gegen den neuen Stand nicht erneut simuliert.
-
-**Zweite Übernahme auf `wt/integ` (2026-12-29):** Rest von `wt/scheintests` (`B-749c`, `B-737i`, `B-749e`, `erase_faults`) und `wt/e2e-abnahme`. `erase_faults` fand einen P0, der auch auf `main` liegt und hier behoben ist: Das Löschjournal las keinen Plan für `TenantId::SYSTEM`; ein Absturz während `drop_collection`/`erase_tenant` ließ den Store fail-closed öffnen. **Offen vor oder nach der Integration:** Rot-Proben zu `B-749c`, `B-737i`, `B-749e` (Engine, Fassade, `t08_purge_…` am Binary), übrige `loom`/`proc`-Ziele des Stores, `gate.sh arch`; alles auf Anweisung des Besitzers nicht gelaufen.
-
-Simuliert mit `git merge-tree` am 2026-12-28: in dieser Reihenfolge kein Textkonflikt. Ob der gemeinsame Stand übersetzt, ist offen.
-
-| Nr. | Zweig | Inhalt | Zuerst prüfen |
+| Stufe | Aufträge | Fertig, wenn | Abbruch |
 | --- | --- | --- | --- |
-| 3 | `wt/opt-bau` | schnellere Prüfläufe | vorher/nachher messen: `contextra-store --lib` 236 s, `--test core` 669 s (ein Thread) |
-| 4 | `wt/rf-crypto` | −207 Zeilen, fünf Commits T1 bis T5 | T1 (feste Bytes) **gegen den alten Code**, erst dann T2 bis T5 |
-| 5 | `wt/rf-text` | −302 Zeilen | Umlaut-Golden stammt aus einem Python-Nachbau: erster Commit allein gegen den alten Splitter |
-| 6 | `wt/rf-vector` | −660 Zeilen, alter `ScalarQuantizer` weg | mit und ohne `rabitq,adaptive-ef` |
-| 7 | `wt/rf-engine` | ein Vorbereitungsweg für Klartext und versiegelt | `commit::prepare`, Rot-Probe der zwei neuen Tests |
-| 8 | `wt/opt-ingest` | −1.288 Zeilen Ingest | **Differenztest alt gegen neu zuerst**, in `../contextra-wt/opt-ingest/target/diff-ingest`: `cargo test --manifest-path target/diff-ingest/Cargo.toml --release --offline -- --nocapture`. Jede Abweichung ist ein Fehler im neuen Stand, bis das Gegenteil belegt ist |
-| 10 | `wt/opt-simdsys` | −60 Zeilen, Tests gegen das echte Betriebssystem | AVX-512 und `aarch64` übersetzen, Rot-Probe |
-| 11 | `wt/rf-types` | −1.204 Zeilen | `cargo check --workspace --all-targets`, zuletzt, weil alles neu baut |
-| 13 | `wt/plattenfehler` | Prüfstand für echte Plattenfehler (`B-528`, `B-219`), 74 Fälle gegen das Release-Binary: Schreibfehler, verschluckte Schreibvorgänge, unlesbare Blöcke, volle Platte, Stromausfall je Sicherungsgrenze; klar und verschlüsselt | 18 Tests ohne root grün, **noch kein Lauf mit root**. Vor dem ersten root-Lauf die Sicherungen in `geraet.sh` gegenlesen, dann nur `^eio-schreiben-regulaer`, dann alle (grob 1,5 Stunden). Befehle und Bedeutung von UNGÜLTIG: `tools/README.md` auf dem Zweig. Es fehlen LazyFS und echte Stromtrennung |
+| **0 Fundament** | alle P0, `B-773`, `B-1215`, `B-782`, `B-1213`, `B-1210`, `B-1200` | Rechte wirken an CLI und MCP, kein Store sieht nach einem Fehler leer aus, Löschungen überstehen eine Rücksicherung, CI grün | — |
+| **1 Pilotfassung** | `B-1202`, `B-1201`, `B-1203`, `B-1204`, `B-766`, `B-1069`, `B-1205` | Pilot-Gate `SPEC §10.2` grün | kein weiterer Konnektor vor dem ersten Pilotvertrag |
+| **2 Bezahlte Piloten** | `B-1206`, `B-1207`, `B-1208`, `B-1209`, `B-1216`, `B-1217`, `B-1218` | drei Piloten laufen, zwei verlängern | bis 2027-03-31 weniger als 10 Gespräche und 3 schriftliche Zusagen: Funktionsarbeit hält an |
+| **3 Version 1.0** | `B-539`, `B-1003`, `B-1219` | Gate A `SPEC §10.2` grün | Kernabnahme verfehlt oder nach 2027-03-31 offen: `B-1214` |
 
-**Store-Umbau, getrennte Kette** (sammelt sich auf `wt/m4f-null-tokio`, erst nach M-4h auf `main`, sonst blockiert Datei-I/O den Tokio-Executor): `wt/m4f-blaetter` (M-4f-1, bis `04890e965`; **Verifiziert:** Store `--lib` 483 grün, `core` 438 grün und 1 bekannt rot (`no_untracked_spawn`), `fault` 122, `loom_gate` 6; Engine `legal_hold` 7, `drop_collection` 4, `erase` 38 grün und 1 rot (`wp5b`, 10 von 10 Läufen, auf `f045851f5` ebenso, mit `wt/fix-purge` behoben); noch nicht auf `wt/m4f-null-tokio` übernommen) → `wt/m4f-actor` (M-4f-2: `ctx-commit`/`ctx-apply` als Threads, ungeprüft; auf M-4f-1 umsetzen, behebt das rote Gate `no_untracked_spawn`) → M-4g → M-4h → M-5. Plan, Maßstab und Abbauliste: Store-Backlog auf `wt/m4f-null-tokio`, Abschnitt „Übernahmen aus Format 9S in die Refaktorisierung“. Die Fixes aus `wt/fix-purge` und `wt/fix-ci` (samt `B-770`) dorthin übernehmen.
+Die Kundengespräche (`B-1220`) beginnen **jetzt**, nicht erst nach Stufe 1.
 
-### Danach
+## Was zur vollwertigen Unternehmensintelligenz fehlt
 
-1. **Fehlende Tests der Löschkette** (Durchsicht 2026-12-28, Zuordnung nur gelesen): Siegelbedingungen `all_zero_remaining` und `!missing_or_disabled` (`contextra-store/src/erasure/seal.rs`) sowie `crypto_erased` nur mit `sealed_since_genesis` fing kein Test; EIO/ENOSPC an jeder Operation der Löschung; Hold gleichzeitig mit `erase`; `drop_collection`/`erase_tenant` mit Absturz an jeder Operation und verschlüsselt; Bitfehler in einer SSTable, dann löschen oder verdichten.
-2. **Scheintests ersetzen:** `chaos_matrix.rs`, `layer_conformance_selftest.rs` und `erasure_ports.rs` (prüfen einen nachgebauten Kern), `loom_gate.rs` (prüft den ungenutzten `HoldCoordinator`-Weg), `commit_flusher_window_single_writer.rs` (Option ohne Wirkung).
-3. **Dateigrößen-Gate:** rot mit 21 Dateien, nach den Paketen voraussichtlich 18. Grenze nicht anheben; Store-Dateien schrumpfen mit M-4g bis N-2, den Rest danach aufteilen.
-4. **`B-631`:** `.yaml`, `.toml`, `.csv` mit `# `-Zeile landen als Markdown im Index; erst mit dem nächsten Sprung der `CHUNKER_VERSION` beheben.
+| Fähigkeit | Stand am Code | Weg | Auftrag | Stufe |
+| --- | --- | --- | --- | --- |
+| Mehrbenutzer-Server | fehlt | bauen auf verbreiteter HTTP-Bibliothek | `B-1202` | 1 |
+| Anmeldung, Gruppen | fehlt | einbinden (OIDC) | `B-1201` | 1 |
+| Rechte je Dokument | Labels im Kern, Oberflächen in Arbeit | bauen | `B-773`, `B-1201` | 0, 1 |
+| REST, MCP über HTTP | nur stdio | bauen, `rmcp` prüfen | `B-1203` | 1 |
+| Dateifreigabe mit Lösch- und Rechteabgleich | nur einmaliges Einlesen | bauen | `B-1204` | 1 |
+| Rücksicherung ohne Wiederkehr gelöschter Daten | fehlt | bauen | `B-782` | 0 |
+| Auskunft und Löschung zu einer Person | fehlt | bauen | `B-766` | 1 |
+| Chat-Oberfläche, Modelle | fehlt, Nicht-Ziel | an Open WebUI und andere anschließen | `B-1205` | 1 |
+| Gemessene Suchgüte auf Deutsch | fehlt | messen | `B-1069` | 1 |
+| Verwaltung ohne Kommandozeile | fehlt | schmale Seite bauen | `B-1206` | 2 |
+| Scans, Tabellen, Excel, PowerPoint | fehlt | Docling oder Tesseract als eigener Prozess | `B-1207` | 2 |
+| Reranker | fehlt | fremdes Modell über HTTP | `B-1208` | 2 |
+| Microsoft 365 | fehlt | bauen (geschlossener Zusatz) | `B-1209` | 2 |
+| Python-Anbindung | fehlt | aus OpenAPI erzeugen | `B-1216` | 2 |
+| Kennzahlen, Protokollweitergabe | teils | Prometheus, JSON-Protokoll | `B-1217` | 2 |
+| Ausfallsicherheit | fehlt | Warmstandby, kein Cluster | `B-1218` | 2, mit Vertrag |
+| Signierte Auslieferung, Stückliste, Sicherheitsmeldungen | teils | vorhandene Werkzeuge | `B-1219` | 3 |
 
-5. **Messwerte vor 2026-12-28 nur eingeschränkt verwenden:** `bench_micro` meldete Ziele ohne Criterion als bestanden; Stress, Miri, ASan und TSan mit 0 Tests ebenso; der Nachtbericht nannte Werte aus roten Schritten; `eval_germanquad` konnte ein altes Binary messen; Panik-Zählungen waren zu niedrig. Behoben (`wt/opt-messen`, übernommen).
-6. **`B-1083` (P1, Zweig `wt/werkzeuge`, Commit `84e0052fc`, Python-Tests grün):** behoben; `bench_all.py` misst die Wurzel aus dem Skriptpfad, Klon nur mit `--klonen`. Ebenfalls offen: Echtheit der Rust-Messprogramme (`B-1084`), testkit (`B-915`). `bench_all.py` ist zerlegt (`B-1085`, Rest: Löschentscheidung und Dubletten).
-7. **Toter Code, neue Zählung auf `main`** (ohne Nutzer / nur Tests und Benches / nur Re-Export): store 19/108/4, testkit 11/48/0, types 6/79/4, engine 3/26/1, vector 1/21/1, text 1/15/0, crypto 1/11/0, mcp 1/11/0, sys 0/11/2, infer-http 0/10/0, ports 0/8/1, simd 0/7/0, contextra 0/2/0, cli 0/1/0, ingest 0/1/0. Kandidaten, kein Urteil; nach der Integration neu zählen.
-8. **Besitzer entscheidet:** `export_notebooklm.py` und `tools/baseline` löschen?
-
-### Arbeitsweise und Umgebung
-
-- Prüfen ist der Engpass (10 GB RAM): nur ein Agent baut oder testet, die anderen schreiben. Gemeinsames `CARGO_TARGET_DIR=../contextra-wt/m4f-null-tokio/target`; nach einem Wechsel des Worktrees gilt die `touch`-Regel aus `AGENTS.md` (die Falle ist belegt: ein Basisvergleich lief gegen das falsche Binary; die Regel selbst ist ungeprüft, im Zweifel eigenes Zielverzeichnis).
-- **CI auf `main` ist rot** (Lauf 52279788859 auf `96ee88a61`, ebenso der laufende 52352470073 auf `aa7f0ff8b`); Ursachen decken Nr. 1, Nr. 2 und Punkt 3 unter „Danach“ ab. Offen: `b599…compact_cutover` unter Windows.
-- Root: Der Besitzer hat `sudo` für Plattenfehler-Tests erlaubt, nur auf eigenen Abbilddateien; Passwort beim Besitzer erfragen. `dm_flakey`, `dm_log_writes` und `dm_dust` lassen sich laden.
-- Hilfsdateien (Patches, Baseline, Größenliste, Differenztest ohne den alten Stand) liegen in `../contextra-prompts/uebergabe-2026-12-28/`, die fünf Refaktorisierungspläne in `docs/refactor/` (seit `2f094a2b7` im Repository, vom Besitzer). Sie sind in Teilen überholt und falsch, Hinweis steht jeweils oben; maßgeblich sind die Zweige und Backlogs. Nach der Integration der Zweige kann der Ordner entfallen.
-
-## Löschkette (oberste Priorität, `D-224`)
-
-**Sichtbar aus dem Store-Backlog:** `B-589` (P3): Ein gekipptes Byte in der WAL-Füllung vor der letzten bestätigten Gruppe verwirft unter `Quarantine` die ganze Gruppe; damit kann auch eine bestätigte Löschung nach dem letzten Flush verloren gehen (gemeldet in `wal_tail_loss`; Folgerung für die Löschung nur statisch). Außerdem dort: fail-closed geöffneter Store sieht leer aus (P1).
-
-Release-Gate ist `SPEC §10` A-9 mit den Kriterien `L-1` bis `L-9` aus `SPEC §9.2.1`: keine Reste, verschlüsselt und unverschlüsselt, auch nach Absturz, und nie Erfolg ohne Nachweis. Reihenfolge nach dem Audit am Stand `a183a5d01`; die Arbeit selbst steht im Backlog des Crates.
-
-| Befund | Inhalt | Stand | Kriterium |
-| --- | --- | --- | --- |
-| F1 | **Kritisch:** `Purged` scheitert im verschlüsselten Store. | Löschlauf erledigt (`d19d4ec53`), Beleg verschlüsselt und nach Abbruch erreichbar (`D-226`, `basis=seal`); Rest `B-762` | `L-1`, `L-2` |
-| F2 | Löschfrist (`INV-DELETE-5`). | Frist ab Retire-Commit über Neustarts mit simulierter Uhr belegt (`D-227`); Reste `B-761`, `B-812`, Grabsteine `B-593` | `L-4` |
-| F3 | Crypto-Shred am Store anschließen (`DeletionProofV4` und CLI `verify-proof` als Eigennachweis entfernt, `8533f604e`). | `AP4`-Hold-Kopplung & `--stage crypto-erased`-Durchreichung offen | `L-7` |
-| F4 | Verschlüsselung in CLI und MCP. | geschrieben, **Ungeprüft** | `L-6` |
-| F5 | Reste in `segment-loss/`. | erledigt (`65995cb71`) | `L-3` |
-| F6 | Plattenprüfung ist nur eine Stichprobe. | offen (`B-760`) | `L-3`, `L-5` |
-| F7 | `LegalHold` und `drop_collection`. | `drop_collection` & `erase_tenant` in Store/Engine umgesetzt (`AP6`); `LegalHold` (`D-231`) in Store/Engine, Fassade/CLI/MCP-Anbindung offen | `L-8` |
-
-Weitere offene Punkte (2026-12-29):
+## Aufträge
 
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
-| `B-782` | P1 | **Zurückgespielte Sicherung macht spätere Löschungen rückgängig** (`docs/BETRIEB-LOESCHUNG.md` §4.3): Das `ErasureLedger` außerhalb des `data_dir` und der Löschnachlauf beim Öffnen fehlen. Bis dahin führt der Betreiber die Liste gelöschter Quellen selbst. | — | `SPEC §9.2`, `INV-BACKUP-1` | Statisch geprüft |
-| `B-783` | P1 | **DEK-Obergrenze (519.178 Dokumente je Store) am Schreibpfad nachweisen:** Das Anlegen muss an der Grenze mit Fehler scheitern. Belegt ist nur der Schlüsselspeicher (`contextra-crypto/tests/subject_keys_leaves.rs`, `obergrenze_wird_vor_jedem_schreibzugriff_…`); ein Test, dass der Fehler über Store und Fassade ankommt und nichts geschrieben wird, fehlt. | — | `D-229` Nr. 4 | Statisch geprüft |
+| `B-782` | P0 | **Löschliste mit Nachlauf** (store, Fassade): dauerhafte Liste außerhalb des `data_dir`, geschrieben vor der Erfolgsmeldung; beim Öffnen werden Löschungen nachgeholt, die der Bestand nicht kennt, bevor gelesen werden kann; fehlt die Liste, verweigert `Regulated` und der Server den Start mit Grund. Holds der Liste gelten ebenso. Roter Test: sichern, löschen, zurückspielen, öffnen (`L-10`). | — | `D-193`, `D-242` Nr. 3 | Statisch geprüft |
+| `B-1215` | P0 | **Nach einem Fehler gesperrter Store sieht leer aus:** Suche und Auflistung müssen einen Fehler liefern, nie eine leere Trefferliste. In Arbeit bei einem anderen Agenten; hier nur als Bedingung der Stufe 0. | — | `D-240` Nr. 7 | Ungeprüft |
+| `B-1213` | P1 | **CI auf `main` grün** (Linux; `P-5`): Dateigrößen-Gate, Windows-Sperrfehler 33, Clippy unter Windows und macOS. Grenzen nicht anheben. Windows und macOS dürfen danach nur mit benanntem Grund `continue-on-error` behalten. | — | `SPEC §10.2` P-5 | Statisch geprüft |
+| `B-1210` | P1 | **Gestrichenes entfernen**, je Crate ein Commit ohne Verhaltensänderung: Robotik- und Kognitionstypen, RaBitQ, `adaptive-ef`, `CommitSink`/`KvRead`, 9S-Konstanten, `MergeOperator`, `find_paths`/Hyperkanten, Rest der LLM-Generierung. Vor jedem Löschen Aufrufer zählen; `derived_from`, `supersedes` und deren Löschkaskade bleiben. Zuletzt `docs/SPEC-IMPL-DR1.md` und `docs/SPEC-IMPL-DR2.md` samt Verweisen im Code. | — | `D-240` Nr. 5, `D-241` | Soll |
+| `B-1211` | P2 | Profile `Micro` und `Edge` entfernen (types, engine, store, cli). Eine alte Angabe endet mit klarer Meldung, nicht mit stillem Ersatz. | — | `D-192` | Soll |
+| `B-1212` | P1 | Befristete Ausnahme `E29` in `deny.toml` in eine dauerhafte mit Begründung umwandeln, sonst wird die CI am 2027-04-30 rot. | — | `D-241` Nr. 2 | Statisch geprüft |
+| `B-1200` | P1 | **`CSG2` entfernen** (store, engine, text, vector): `B-536`, `B-537`, `B-557`. Fertig, wenn kein Produktionscode es mehr liest oder schreibt und alle Löschtests grün sind. Danach `docs/SPEC-IMPL-8R.md` löschen. | `B-537`, `B-557` | `D-241` Nr. 3 | Soll |
+| `B-1202` | P1 | **Crate `contextra-server`** (Ring 4): ein Prozess als einziger Besitzer der Stores, Konfigurationsdatei, TLS, geordnetes Ende, Zustandsabfrage, eigener Takt für Löschfristen (`B-761`), Grenzen je Anfrage (`B-45f`). Zuerst nur Suche und Zustand, damit der Weg früh steht. Im selben Commit `Cargo.toml`, `capabilities.toml`, Workspace-Karte und eigene Backlogdatei. | `B-773` | `D-243` Nr. 1 | Soll |
+| `B-1201` | P1 | **Anmeldung und Rechte im Server:** OIDC, Zugriffsschlüssel nur gehasht, Gruppen auf Labels, „ohne Recht unsichtbar“, vier Rollen. Rechtematrix als Test über jede Oberfläche, auch Zähler und Fehlertexte (`INV-ACL-1`); mit Rot-Probe. | `B-1202` | `D-243` Nr. 3 | Soll |
+| `B-1203` | P1 | **REST `/v1` mit OpenAPI 3.1 und MCP über Streamable HTTP**, zuerst nur Lesewerkzeuge. Derselbe Suchfall liefert über beide Wege dieselben Fundstellen. Eigenbau gegen `rmcp` nach geprüftem Aufwand entscheiden. | `B-1202` | `D-243` Nr. 2 | Soll |
+| `B-1204` | P1 | **Abgleich einer Dateifreigabe:** neu, geändert, umbenannt, gelöscht, Rechte geändert; dauerhafter Fortschritt; Ausfall oder leer eingehängtes Verzeichnis löscht nichts (`INV-SYNC-1`), ungewöhnlich viele Löschungen warten auf Bestätigung. Rechte zuerst aus einer Zuordnungsdatei. | `B-1202` | `D-243` Nr. 4, `SPEC §10.2` P-3 | Soll |
+| `B-1205` | P1 | **Schnellstart:** Container, Beispielbestand, Anleitung deutsch und englisch, Anschluss an Open WebUI. Fertig, wenn eine fremde Person in 30 Minuten vom leeren Linux-Rechner zur ersten Fundstelle kommt; Zeit und Stolperstellen protokollieren. | `B-1201`, `B-1203`, `B-1204` | `SPEC §10.2` P-4 | Soll |
+| `B-1206` | P2 | Schmale Verwaltungsseite: Quellen, Zustand, Personensuche, Löschaufträge, Holds, Protokoll. Kein Chat. | `B-1201`, `B-766` | `D-243` Nr. 5 | Soll |
+| `B-1207` | P2 | Scans, Tabellen, Excel und PowerPoint über einen getrennten Prozess mit Zeit- und Speichergrenze. Zwischendateien gehören zur Löschung. | `B-1204` | `D-243` Nr. 4 | Soll |
+| `B-1208` | P2 | Reranker über HTTP wie der Embedder; nur einschalten, wenn `B-1069` einen Gewinn zeigt. Fällt er aus, bleibt die Suche mit Hinweis nutzbar. | `B-1069` | `D-202` | Soll |
+| `B-1209` | P2 | Konnektor für Microsoft 365 (SharePoint, OneDrive) mit Gruppen, Änderungen und Löschungen, geschlossen in getrenntem Repository. Beginn erst mit unterschriebenem Pilotvertrag, der ihn verlangt. | `B-1204`, `B-1220` | `D-240` Nr. 3 | Soll |
+| `B-1216` | P2 | Python-Client aus der OpenAPI-Beschreibung und ein Retriever-Beispiel für LangChain oder LlamaIndex. | `B-1203` | `D-243` Nr. 2 | Soll |
+| `B-1217` | P2 | Kennzahlen im Prometheus-Format und inhaltsfreies Protokoll als JSON Lines für das zentrale Log des Kunden. | `B-1202` | `D-242` Nr. 7 | Soll |
+| `B-1218` | P3 | Warmstandby: Sicherung, Löschliste und Quellabgleich auf einem zweiten Rechner, Umschaltung von Hand; eine Löschung gilt erst nach Quittung beider Knoten als überall erledigt. Kein Cluster, kein eigenes Konsensprotokoll. | `B-782`, `B-1204`, `B-1220` | `D-243` Nr. 6 | Soll |
+| `B-1219` | P2 | Auslieferung: signierte Programme und Container, CycloneDX-Stückliste, Weg für Sicherheitsmeldungen und Korrekturen, Prüfung der Aktualisierung von der vorigen Fassung. | `B-1205` | `D-243` Nr. 5, `R-7` | Soll |
+| `B-1214` | P4 | **Nur bei verfehlter Abnahme:** Speicherkern durch SQLite als Schlüssel-Wert-Speicher hinter dem heutigen Commit-Vertrag ersetzen. | `B-539` | `D-241` Nr. 5 | Soll |
+| `B-1221` | P4 | Doku aufräumen: `docs/OFFENE_BEFUNDE_UND_BENCHMARKS.md`, `docs/agents/` und Glossareinträge zu gestrichenen Zielen prüfen, offene Befunde ins Crate-Backlog, Rest löschen. | — | `D-194` | Soll |
+| `B-33` | P4 | Windows und macOS für Bibliothek und CLI in der CI, ohne Zusage; Fuzzing und Sanitizer wöchentlich. | `B-1213` | `R-11` | Ungeprüft |
+| `B-38` | P4 | `tools/cc/gate.sh` über `tools/cc/iso.sh` leiten, sobald der Speicherbedarf der Workspace-Läufe gemessen ist. | — | `D-194` | Soll |
+| `B-49` | P4 | Colab-Lauf (`colab_bench.py`: `kompat`, `bench`) einmal vollständig grün, Befunde in die Crate-Backlogs. Anleitung: `tools/bench/README.md`. | — | `D-194` | Ungeprüft |
 
-Zum Abschluss: E2E-Abnahme `B-1003` gegen das Release-Binary (`L-9`).
+## Löschkette
 
-Befunde aus der CI zu `2b8b1bdb8` (Lauf `51743666288`, 2026-12-25), die in die Löschkette gehören und noch nicht behoben sind:
+Niveau und Reihenfolge: `D-242`. Kriterien `L-1` bis `L-10`: `SPEC §9.2.1`. Neue Härtung nur für einen belegten Fehler; vorhandene Tests werden nicht schwächer.
+
+**Beim Ändern beachten:** Reihenfolge Lesesperre dauerhaft → Hold prüfen → Schlüssel widerrufen → `MANIFEST`-Epoche → alten Schlüsselplatz überschreiben → physisch bereinigen → Siegel → `Completed` → Beleg. Schlüsselwiderruf allein ist nie `Purged`. Ein Entfernen ohne gesichertes Verzeichnis verhindert `Completed`. Jede neue Dateiart wird in `crates/contextra-store/src/erasure/inventory.rs` angemeldet.
 
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
-| `B-769` | P1 | **Windows: `erase` und `verify-erased` bei geöffneter Datenbank: behoben 2026-12-25 (`4c34c5d51`).** Die Byte-Scans öffnen leere Sperrdateien (`.dirlock`, `LOCK`) nicht mehr. Offen: Windows-CI-Lauf; `contextra-cli/tests/erase_batch.rs` schreibt Text nach `.dirlock` und wird dort voraussichtlich mit Exit 1 statt 7 scheitern. | — | CI zu `2b8b1bdb8` | Verifiziert |
-| `B-770` | P1 | **Flatternder Store-Differentialtest und HNSW-Tests (`edaf5554d`, `bd609eff3`):** Testfehler behoben, Differentialtest 10/10 grün. Offen: die Ursache des einmaligen `No such file or directory` aus der CI ist nicht nachgestellt. | — | CI zu `2b8b1bdb8` | Ungeprüft |
-| `B-771` | P2 | **Weitere rote Tests auf Windows: behoben 2026-12-25 (bis `d2015065d`)**, u. a. erkannte `CrashVfs` Windows-Wurzeln nicht. Offen: Windows-CI-Lauf; Miri an `parking_lot_core 0.9.12`. | — | CI zu `2b8b1bdb8` | Statisch geprüft |
-| `B-772` | P0 | **Bau von `main` (`e2119e242`) repariert und die abgebrochene Aktivierung (`AP3` Teilschritt 8) fertiggestellt, 2026-12-25:** `B-599` verdrahtet; `fmt` und `wal_altsegment_0x01_…` behoben (fester Commit-Zeitstempel von 2023 machte die eingespielte MemTable überfällig); die Fassade bildet `doc_key` wieder wie der Store (MAC); Tests, die auf Store-Ebene Klartext schreiben, laufen auf einem übernommenen Bestand (`tests/support/bestand.rs`), weil ein neuer verschlüsselter Store sie nach `D-229` ablehnt. Verifiziert lokal unter Linux: `contextra-store` (`fault-injection`: `lib`, `core`, `fault`, `differential`, `sync_facade`, `txn`), `contextra-engine`, `contextra`, `clippy -D warnings` workspaceweit, Zero-Panic-Gate. Offen: CI ungeprüft; nur macOS rot `proc_resource_leaks` und `hnsw_build_runs_without_tokio_runtime`; Ingest-Messung zu Teilschritt 8 nicht gemacht; `AP7` wurde in der abgebrochenen Sitzung nicht begonnen. Offen: CI-Lauf; verschlüsselte Store-Tests laufen auf einem übernommenen Bestand und decken den strengen neuen Store nicht ab (Umstellung auf versiegeltes Schreiben). | — | CI zu `e2119e242` | Verifiziert |
+| `B-783` | P1 | **Grenze von 519.178 Dokumenten je verschlüsseltem Store am Schreibweg nachweisen:** Fehler kommt über Store und Fassade an, nichts wird geschrieben. Belegt ist nur der Schlüsselspeicher (`contextra-crypto/tests/subject_keys_leaves.rs`). | — | `D-229` Nr. 4 | Statisch geprüft |
+| `B-769` | P3 | Windows: `erase` und `verify-erased` bei geöffneter Datenbank behoben (`4c34c5d51`), Windows-Lauf fehlt; `contextra-cli/tests/erase_batch.rs` schreibt Text nach `.dirlock` und scheitert dort voraussichtlich. | `B-1213` | CI zu `2b8b1bdb8` | Statisch geprüft |
+| `B-771` | P3 | Weitere Windows-Tests behoben (bis `d2015065d`), Windows-Lauf fehlt; Miri an `parking_lot_core 0.9.12`. | `B-1213` | CI zu `2b8b1bdb8` | Statisch geprüft |
+| `B-772` | P1 | Verschlüsselte Store-Tests laufen auf einem übernommenen Bestand (`tests/support/bestand.rs`) und decken den strengen neuen Store nicht ab: auf versiegeltes Schreiben umstellen. | — | `D-229` | Statisch geprüft |
+| `B-1222` | P1 | **Fehlende Löschtests:** Siegelbedingungen `all_zero_remaining`, `!missing_or_disabled` und `sealed_since_genesis` (`contextra-store/src/erasure/seal.rs`); `EIO` und `ENOSPC` an jeder Operation; Hold gleichzeitig mit `erase`; `drop_collection` und `erase_tenant` mit Absturz, auch verschlüsselt; Bitfehler in einer Tabelle, dann löschen. | — | `L-3`, `L-9` | Statisch geprüft |
+| `B-1223` | P2 | **Scheintests ersetzen oder löschen:** `chaos_matrix.rs`, `layer_conformance_selftest.rs`, `erasure_ports.rs`, `loom_gate.rs` (ungenutzter Hold-Weg), `commit_flusher_window_single_writer.rs`. Rot-Proben zu `B-749c`, `B-737i`, `B-749e` und `t08_purge_…` nachholen. | — | `R-12` | Statisch geprüft |
+| `B-1224` | P2 | Prüfstand für echte Plattenfehler mit root laufen lassen (Anleitung `tools/README.md`), zuerst nur `^eio-schreiben-regulaer`. Nur eigene Abbilddateien. | — | `R-11` | Ungeprüft |
 
-## Audit Reduzierungspotenzial & Abhängigkeiten (2026-12-28, Stand `6cd66953c`)
+## Nur der Besitzer kann das
 
-Systematische Bestandsaufnahme von `crates/*/src/**/*.rs`: **178.806 LoC** in 435 Dateien (**134.201 Prod-LoC** + **44.605 Test-LoC**). `contextra-store/src` liegt mit **45.476 Prod-LoC** um **+15.476 Prod-LoC** über dem `SPEC-IMPL-8R`-Zielbudget (`≤ 30.000 Prod-LoC`). `use_mmap`/`memmap2` sind bereits vollständig entfernt; 0 verwaiste `.rs`-Dateien in `src/`; `python3 tools/ctx.py checks` 6/6 grün.
-
-- **Messwerte (`evidence/`):** `D-225` (Löschkanarie) bestätigt eigenen Kern (0 Reste, 0 falsche `Purged` bei beiden Seiten), aber Einzellöschung kostet im eigenen Store **44–51 MB / 4,5–4,9 s** (vs. SQLite 0,48–0,61 MB / 46–53 ms) und 105–110/120 Abbrüche ohne `Purged`-Beleg (`B-762`). `EXP-1` nach `B-584`: `wa_total = 4,91×` (`group=1`), `ACT7`-`katalog_snapshot` = `0,11×` (30,9 MB). Bench-Lauf `84e82026e` wegen Swap-Thrashing abgebrochen (`MemAvailable=1506,2 MiB`, 62 Schritte `ABGEBROCHEN`).
-- **Haupthebel (`8R`, nicht isoliert löschbar):** ~5.126 LoC in `csg2.rs`, `catalog_state.rs`, `txn/buffer.rs`, `purge_segments.rs`, `segment_merge.rs`, `segments.rs` sowie `tokio`/`tokio-util`/`ahash`/`rand` hängen an `B-535`/`B-536`/`B-537`/`B-541`.
-- **Umgesetzte/verteilte Audit-Einträge:** `contextra-store` (`B-567`, `B-568`), `contextra-types` (`B-115`), `contextra-engine` (`B-749`), `contextra-cli` (`B-875`), `contextra-crypto` (`B-321`).
-- **Tranche 1 umgesetzt (2026-12-28, nach `b226079ef`, nicht committet):**
-  - *Tranche 1A (`Cargo.toml`, `store`, `ports`):* ungenutzte Workspace-Deps `itoa` & `regex` entfernt; leerer Stub `contextra-store/src/engine/mod.rs` samt `pub mod engine;` gelöscht; `ahash v0.8.12` komplett aus `contextra-store/src/txn/buffer.rs`, `Cargo.toml` und `Cargo.lock` entfernt (`DetBuildHasher`/`DetSet`). Verifiziert: `ports` 41/41 + 7 + 12, `store --lib` 423/423, `clippy --lib --bins -D warnings` grün. `CacheReader` bewusst behalten (eigener Fehlertyp `CacheMiss`, `count`/`rest`/`finish`).
-  - *Tranche 1B (`engine`, `crypto`):* privates `hex_key` in `contextra-engine/src/collection/mod.rs` auf `contextra_types::encode_hex` umgestellt; `contextra-crypto/src/{keys_file,keys_v2}.rs` auf `contextra_types::codec::{seal_crc, open_crc}` vereinheitlicht und `crc32fast` nach `[dev-dependencies]` verschoben. Verifiziert: `crypto --lib` 63/63 (`clippy --all-targets` grün), `engine --lib` 155/155 (`clippy --all-targets` grün). Bewusst belassen: `contextra-vector/src/codec.rs::Cursor` (`pos`/`f32_le`) und `contextra-infer-http/src/traits.rs::Embedder` (öffentliche API).
-  - *Tranche 1C (`cli`, `mcp`):* `validate_collection_name` in `contextra-mcp/src/validation.rs` auf `CollectionName::try_new` abgesichert (behält explizites `:`, `/`, `\0`-Verbot); 4 Duplikate (`resolve_data_dir`, `shutdown_signal`, `EXIT_FINDING`/`close_conflict_message`, Lösch-Label-Helfer) in `contextra-mcp/src/runtime_helpers.rs` gebündelt (`-337 / +131` in Bestandsdateien, `+237` neues Modul). Verifiziert: `clippy --all-targets -D warnings`, `mcp` 157/157 + 6 + 1 + 66, `cli` 43/43 + 12 + 1 + 11 + 7 + 1.
-  - *Folgeschnitte erledigt (2026-12-28):* `B-164` (`contextra-ports/src/checkpoint.rs`, Re-Export und `assert_checkpoint_contract` in `contextra-testkit/src/contract/conformance.rs` entfernt; `clippy --all-targets -D warnings`, `ports` + `testkit --lib` grün); `encode_hex` über `contextra::encode_hex` re-exportiert und privates `fn encode_hex` in `contextra-cli/src/output.rs` entfernt (`clippy --all-targets -D warnings`, `cli --lib` 43/43 grün); alle vorbestehenden `unreachable_pub`-Fehler in `contextra-store/tests/support/{manifest_v3,mod}.rs` (16 Stellen) und `contextra-engine/tests/support/{mod,loeschmatrix}.rs` (33 Stellen) behoben (`clippy --all-targets -D warnings` auf beiden Crates grün).
-  - *Doku-Korrektur in `docs/SPEC-IMPL-8R.md §1.1`:* tatsächlicher Stand `contextra-store/src` ist **43.557 Prod-LoC**; `ACT7`/`ACT8` ist entfernt (`catalog_state.rs` ist live In-Memory-Zustandsmaschine); Budget-Gap nach Übergangs-Löschungen `~9.970 Prod-LoC`.
-
-## Abgebrochene Prüfwelle 2026-12-26 (Produktionsreife je Crate): hier weitermachen
-
-Auf Wunsch des Besitzers wurden alle Agenten gestoppt. Vorgabe für die Fortsetzung: Jeder Agent schließt seine Aufgaben vollständig ab; jeder Befund steht im Crate-Backlog erledigt (Hash, Test) oder offen mit Grund.
-
-**In `main` integriert und je Crate geprüft:** `contextra-text` (`d4d351dfe`), `contextra-types` (`08df506ad`), `contextra-sys` (`04c042990`). Ein Workspace-Abschluss-Gate über den Gesamtstand lief nicht.
-
-**Nachtrag 2026-12-27:** `B-737a`–`c` und `B-737h` sind in `main` erledigt (`9cd7d5995`, `e9eac5a3c`, `208674454`); neu offen ist `B-737i` (P1, Engine-Backlog). Die `wt/`-Zweige unten liegen nicht auf GitHub.
-
-**E2E-Lauf 2026-12-27 (historischer Stand `4dd4c5d5d`, Linux, Testprofil `opt-level=2`):** Release-Gate ohne Fault-Code, E2E-0 bis E2E-3 und `b1003` 6/6 grün. `acceptance_t01_t12` (`B-1005`) war dort 5/8: T-01, T-06 und T-09 rot. **Nachtrag (`e51b39812`, `d0df72781`):** `T-01`-Ursache in `crates/contextra/src/erase.rs` (`B-1011`) behoben; `T-06`/`T-09`-Erwartungen in `acceptance_t01_t12.rs` auf `B-765` und fail-closed `doctor` (`wal inspect --json`) berichtigt. Frischer Release-Binary-E2E-Lauf auf aktuellem HEAD steht noch aus.
-
-**Nicht in `main`** (Worktrees `../contextra-wt/prod-<name>`; der letzte Commit `WIP …` ist ungeprüft):
-
-| Zweig | Spitze | Stand |
-| --- | --- | --- |
-| `wt/prod-crypto` | `30d4400bd` | B-311, B-315 bis B-318 und B-320 samt Benches und Tests sind committet. Der Prüflauf wurde abgebrochen, ein Abschlussbericht fehlt: als ungeprüft behandeln. Vor dem Merge alle Läufe einschließlich store und engine wiederholen. |
-| `wt/prod-simd` | `bc46df5e2` | Code für B-255 bis B-261 geschrieben (nur rustfmt). |
-| `wt/prod-vector` | `7f2a1403e` | Code für B-376 bis B-380 geschrieben (nur rustfmt). |
-| `wt/prod-testkit` | `bd9520850` | Code für B-906 bis B-912 geschrieben (nur rustfmt). FaultVfs/CrashVfs werden strenger: store, engine, crypto mitprüfen. |
-| `wt/prod-ingest` | `469a2a368` | Code für B-615 bis B-625, B-628 geschrieben (nur rustfmt). Nur zusammen mit CHUNKER_VERSION 4 (Zweig wt/prod-contextra) integrieren. |
-| `wt/prod-mcp` | `dce872d59` | Code für B-815 bis B-822 und Teile von B-825 geschrieben (nur rustfmt; Python-Launcher-Tests 11/11). B-822 nutzt keyed BLAKE3 statt HMAC. |
-| `wt/prod-infer-http` | `cfe553722` | Code für B-652 bis B-660 geschrieben (nur rustfmt). |
-| `wt/prod-store` | `a2bdbc532` | Mitten in der Arbeit abgebrochen (actor.rs, Fault-Test drop_collection_replay, wal_systematic_crash.rs). Kann halbfertig sein. B-914 und die Textsegmentkette nach Analyzer-Wechsel sind offen. |
-| `wt/prod-engine` | `3ba3b1804` | Mitten in der Arbeit abgebrochen (collection/drop.rs u. a.). Kann halbfertig sein und nicht übersetzen. Offen: source_keys ohne ACL-Filter, Byte-Scan für den DropCollection-Absichtswert, B-381, B-105. |
-| `wt/prod-contextra` | `3111ed103` | Code geschrieben (nur rustfmt), darunter Löschen aller Dokumente je Quelle statt nur eines (dort als B-770 geführt). Die Kennungen B-770 bis B-772 des Zweigs sind schon im Wurzel-Backlog vergeben: vor dem Merge umnummerieren. |
-| `wt/prod-cli` | `fa03af04f` | Mitten in der Arbeit abgebrochen. Kann halbfertig sein. Die run_stdio_until-Anbindung braucht wt/prod-mcp. |
-| `wt/prod-ports` | `5d9539dc1` | Code für B-155 bis B-160 geschrieben (nur rustfmt). |
-| `wt/prod-bench` | `a67a88906` | Mitten in der Arbeit abgebrochen (contextra-bench und storebench). |
-| `wt/prod-e2e` | `3673bca65` | Code für tests/e2e und tests/arch geschrieben (nur rustfmt). L-4, L-8, L-9 sind unbelegt. |
-
-Reihenfolge beim Fortsetzen: `types`/`ports` vor `store` vor `engine` vor `contextra` vor `cli`/`mcp`; `ingest` mit `contextra`. Cargo immer nur in einem Agenten, gemeinsames Target `../contextra-wt/target-prod`.
-
-## Aufträge des Besitzers: Stand und offene Arbeit (2026-12-25)
-
-**Zuerst „Übergabe 2026-12-28“ oben lesen.** Diese Liste fasst alle Aufträge zusammen; Einzelheiten stehen im genannten Abschnitt oder Crate-Backlog. Sie wird mit jeder erledigten Aufgabe nachgeführt, erledigte Zeilen entfallen.
-
-### Die Aufträge
-
-| Nr. | Auftrag | Maßgeblich | Stand |
-| --- | --- | --- | --- |
-| 1 | Contextra 1.0 produktionsreif: Wellen 0 bis 6 mit Sonnet-Implementierern, Haiku-Zuarbeit, Review-Gate. Priorität Löschkette → Dauerhaftigkeit → Retrieval → Altlasten | „Wellen-Protokoll“ | Welle 1 läuft |
-| 2 | Vollständige Löschkette (Gate A-9): `AP0` bis `AP8`, `L-1` bis `L-9`, je mit Rot-Probe | „Auftrag Löschkette“, `SPEC §9.2.1` | `AP3` Teilschritt 8 aktiviert (`B-772`); Abnahme der Teilschritte 4 bis 7 und Ingest-Messung offen |
-| 3 | Löschung nach dem Prüfbericht sauber dokumentieren und implementieren | „Maßnahmen aus dem Prüfbericht“, `docs/kontext/pruefbericht-2026-12-24.md` (nur lokal, im Repository nicht vorhanden) | offen, s. u. |
-| 4 | Google Colab einbinden, System vollständig test- und messbar machen | [`tools/bench/README.md`](tools/bench/README.md) „Google Colab“, `B-49` | Verbindung steht, noch kein Lauf nachgewiesen |
-| 5 | Push nach erledigten Aufgaben ohne Rückfrage | `D-228` (Nachtrag) | gilt |
-
-Vorgaben, die für alles gelten: Implementierung läuft ohne Rückfragen weiter; Testläufe sind dem Besitzer zu langsam (granular prüfen, Workspace-Läufe nur als Wellenabschluss); Erfolg nie ohne Nachweis; Berichte trennen Verifiziert, Statisch geprüft, Soll, Ungeprüft.
-
-**Messwerkzeug (2026-12-25, Zweig `wt/fix-messwerkzeug`):** Messfehler der Kette behoben. Als Messwert zählt nur eine Zeile mit `belastbar` ungleich `nein`; rote, alte oder leere Ergebnisse und `smoke` sind nie belastbar, ein roter Build steht als **BUILD ROT** oben; Vergleiche verschiedener Maschinen, Compiler oder Profile enden mit Exit 2; Nachtlauf, `micro`, `scale` und `verify` enden bei Befunden, Lücken oder Abbruch nicht mehr mit 0; das Colab-Notebook fährt `--profil max --teile kompat,bench`. Verifiziert: `python3 -m unittest discover -s tools/tests`, betroffene Rust-Tests. Ungeprüft: kein Messlauf, kein Colab-Lauf. Offene Reste: `B-1075`.
-
-**Messwerkzeug, Nachtrag aus dem Colab-Lauf `8d43c9118` (2026-12-25, Zweig `wt/fix-messwerkzeug2`):** Nur im `ign`-Lauf rote Tests zählen; Testausgabe vor `ok` ist kein „flaky“ mehr; nicht lesbare Messbedingungen heißen `UNGEPRUEFT` mit wahrem Grund (belastbar höchstens `eingeschraenkt`); der Feature-Rückfall meldet die erste Ursache; `features-einzeln` ohne `--no-dev-deps`; absichtlich rote Tests (`#[ignore]` plus Name `v0_red_…` oder Begründung „offen“) stehen als `absicht-rot` im Flake-Bericht. Produktfehler dabei behoben: Cloud-Sync-Ordner auf `overlayfs`/`tmpfs` wurden nicht erkannt (`contextra-sys`); `SameDevicePolicy::Reject` griff auf `overlayfs` nicht (`contextra-crypto`). Ungeprüft: kein Mess- oder Colab-Lauf.
-
-### Nächste Sitzung: Stand 2026-12-25, nachrangig zur Übergabe 2026-12-28
-
-**Ziel des Besitzers:** `tools/bench/bench_all.py` läuft in Colab, um das System maximal zu messen und zu testen (`B-49`). Dafür wird alles Nötige fertiggestellt.
-
-**A. Fristfix (`B-593`, `L-4`/`L-5`):** **Erledigt und auf `main` integriert (2026-12-25).** `run_deadline_maintenance` und `close` melden nur `Ok`, wenn keine vorgemerkte Datei und keine Tabelle mit überfälliger Löschung stehen bleiben; `contextra-cli` meldet Exit 7 mit Ursache (Befunde `B-859`, `B-806` eingetragen). Verifiziert: `fmt`, `ctx.py checks` (6/6), `contextra-cli` (47/47), `contextra --test ps_loeschen` (23/23), `contextra-engine --test erase_recovery l01_neustart_setzt_ohne_aufruf_fort` (1/1), `contextra-store` (`b511_*` 1/1 + 12/12 Frist-/Pending-Fault-Tests), beide Clippy-Gates (inkl. Zero-Panic `-F`), Rot-Probe auf `ensure_no_remnants` (`close_meldet_nicht_entfernbare_datei` rot).
-
-**B. Rechner vorbereiten.** Claude Code neu gestartet haben (der Colab-Server erbte sonst `BROWSER=chromium`; Browser ist nur Firefox). Besitzer, mit Passwort: `BROWSER=firefox` in `/etc/environment` und `update-alternatives` für `x-www-browser`/`gnome-www-browser` auf `/usr/bin/firefox`.
-
-**C. Colab-Lauf.**
-1. `open_colab_browser_connection` (öffnet den Tab).
-2. Besitzer im Browser: **Laufzeit verbinden** (CPU, möglichst viele Kerne und viel RAM; GPU ungenutzt) und in einer Zelle `from google.colab import drive; drive.mount('/content/drive')` zustimmen.
-3. Erst `!echo ok` in einer Zelle. Am 2026-12-25 antwortete zweimal keine Zelle (nach 600 s abgebrochen); Ursache ungeklärt (Laufzeit nicht verbunden oder blockierende Startzelle). Ohne Antwort nichts starten.
-4. Läuft schon ein Lauf (`!pgrep -af colab_bench`, `!python3 /content/colab_bench.py status`), keinen zweiten starten.
-5. Sonst:
-   ```sh
-   !curl -sSfL https://raw.githubusercontent.com/tfufuz1/contextra/main/tools/bench/colab_bench.py -o /content/colab_bench.py
-   !python3 /content/colab_bench.py start --teile kompat,bench --profil max
-   !python3 /content/colab_bench.py warten    # wiederholen, je höchstens 9 Minuten
-   !python3 /content/colab_bench.py paket
-   ```
-   Gemessen wird nur, was auf GitHub liegt. Funktionstest vorab: `-- --profil smoke`. Abbruch: `start --fortsetzen`.
-6. Ergebnisse: `/content/colab-bench/evidence/lauf-*/` (Matrix `kompat/kompat.md`). Jeden roten Schritt als Befund mit Kennung ins Crate-Backlog, beheben, neu messen, bis alles grün oder begründet offen ist. Danach Laufzeit trennen und löschen.
-
-**Parallel ohne Colab:** `B-1004` (roter E2E-Test) mit aktuellem Release-Binary neu laufen lassen.
-
-### Danach: nächste Schritte in dieser Reihenfolge
-
-1. **Frage an den Besitzer:** Soll der Wortlaut des Prüfberichts (`docs/kontext/pruefbericht-2026-12-24.md`, im Repository nicht vorhanden) ins öffentliche Repository? Bis dahin nicht committen.
-2. **`AP3` Abnahme** (`D-229`, „Teilschritt 8: Stand“): Teilschritte 4 bis 7 (`ab587d2fd`) gegen ihre Abnahmezeilen mit Rot-Probe prüfen, Ingest-Messung (`B-308`).
-3. **`AP4`** LegalHold vor jedem Widerruf (`Restricted`, Rust-API, CLI, MCP).
-4. **`AP5`** Crypto-Shred/Widerruf und `AP4`-Hold-Kopplung (`DeletionProofV4`, `verify-proof`, `B-313` und `B-314` wurden in `8533f604e` als Eigennachweis entfernt).
-5. **`AP6`** `drop_collection` und Mandant über denselben Journalautomaten; `DerivedPolicy::Keep` absichern (`B-765`).
-6. **`AP7`** Schnittstellen: `Regulated` wählbar (`B-598`, `B-812`), neue Felder in MCP (`B-813`), `B-810`, `B-811`, `B-851`, Frist-Reste (`B-761`), Beleg-Frist (`B-764`).
-7. **`AP8`** Abnahme: Testplan `T-01` bis `T-12` automatisiert (`B-1005`), `SIGKILL`-Matrix (`B-1003`), roter E2E-Test (`B-1004`, neuer Lauf mit aktuellem Binary steht aus), `AB-6` messen (`B-590`).
-8. **Welle 1 abschließen:** Workspace-Gate, `fault`, Loom, `deny`, E2E; Rot-Proben der alten `DR`-Commits (Rest von Welle 0).
-9. **Wellen 2 bis 6** laut Wellen-Protokoll.
-
-Weitere offene Löschpunkte außerhalb dieser Reihe: `B-748` (Engine-Reste), `B-760` (Plattenscan bleibt Stichprobe), `B-766` (keine Personensuche, in der Betriebsanleitung benennen).
-
-### Aus dem Prüfbericht, über die `AP` hinaus
-
-- **Hersteller, empfohlen:** optionaler Wartungs-Worker für die Fristen; Umbau auf `Single-Truth-8R` (Welle 2 und später); hybride Signaturen nach `B-313`.
-- **Hersteller, optional:** Traversal-Audit für HNSW und PII-Filter vor dem Embedding (nicht eingeplant, nach 1.0); signiertes Abgleich-Manifest gegen Wiederherstellungen (heute macht eine zurückgespielte Sicherung Löschungen rückgängig).
-- **Werbeaussagen (Abschnitt 7):** `README.md` und Produkttexte vor jeder Freigabe dagegen prüfen; „DSGVO-konform“, „zertifiziert“, „rückstandsfrei“ und „automatische Fristen“ sind unzulässig.
-
-### Nur der Besitzer kann das
-
-- **Entscheiden (`D-229`, vor `AP5`):** Reichweite von `crypto_erased`; Sicherungs- und Wiederherstellweg für `keys/subjects*.kdb`; reichen 519.178 Dokumente je Store?
-- **Beauftragen:** externes Code- und Kryptografie-Audit; die acht Rechtsfragen aus Abschnitt 8 des Berichts an eine Fachanwaltschaft.
-- **Betrieb (Abschnitt 5 A, Nr. 6 bis 9):** Zuordnung Person → Dokumente, externer Fristen-Scheduler mit Alarm, Schlüssel und Sicherungen trennen, OS härten, DSFA und Löschkonzept.
-- **Prüfen:** 713 uncommittete Löschungen unter `evidence/` im Hauptarbeitsbaum, nicht von den Agenten; Agenten fassen sie nicht an.
-- **Colab:** Laufzeit im Browser verbinden und Drive freigeben (beides kann der MCP-Server nicht).
+| ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
+| --- | --- | --- | --- | --- | --- |
+| `B-1220` | P1 | **10 Gespräche** mit Systemhäusern und IT-Leitungen, **3 schriftliche Zusagen** über einen bezahlten Piloten bis 2027-03-31. Fragen: Wer bezahlt, welche Quelle zuerst, Reaktion auf 7.500 € Pilot und 18.000 € im Jahr, wie werden heute Löschanträge in KI-Werkzeugen erledigt? | — | `D-240` Nr. 8 | Soll |
+| `B-1225` | P1 | **Fachanwalt** vor dem ersten bezahlten Vertrag: Schutzfähigkeit des KI-erzeugten Codes und Tragfähigkeit der Doppellizenz, Herstellerpflichten nach dem Cyber Resilience Act, Haftung, Auftragsverarbeitung bei Fernwartung, zulässige Löschaussagen. | — | `D-240` Nr. 8 | Soll |
+| `B-1226` | P2 | Externe Prüfung von Rechten und Löschweg vor Version 1.0. | `B-1201` | `SPEC §10.2` A-10 | Soll |
+| `B-1227` | P1 | **`AGENTS.md` freigeben:** Die Datei nennt noch das alte Produkt, die Löschkette als Vorrang vor allem und den Store-Umbau als laufend. Sie steuert die Agenten und wurde deshalb nicht ohne Zustimmung geändert. Vorschlag: Produktsatz und Prioritäten aus `D-240` bis `D-242` übernehmen, `docs/SPEC-IMPL-8R.md` nur noch als Rückbauanleitung nennen. | — | `D-240` | Statisch geprüft |
+| `B-1228` | P2 | Zweig `wt/m4f-actor` (21 Commits, gestrichener Umbau): als Tag sichern, dann löschen? Vorher einzelne Fehlerkorrekturen auf `main` übernehmen. Ebenso entscheiden: `tools/extract/export_notebooklm.py` und `tools/baseline/` löschen; Wortlaut des Prüfberichts vom 2026-12-24 (im Repository nicht vorhanden) veröffentlichen? | — | `D-241` Nr. 2 | Statisch geprüft |
 
 ## Parallel arbeiten
 
-Worktrees, Prüf-Token, Cargo über `iso.sh`, Commit und Push: [`AGENTS.md`](AGENTS.md), „Prüfen“ und „Orchestrierung und Git“. Zusätzlich:
+Worktrees, Cargo über `iso.sh`, Commit und Push: [`AGENTS.md`](AGENTS.md). Zusätzlich:
 
-1. Ein Agent bearbeitet in der Regel genau ein Crate und ändert nur dessen Verzeichnis. Braucht er etwas aus einem anderen Crate, trägt er dort eine Zeile ein und nimmt sich den nächsten Eintrag.
-2. Die Verträge unten legen Schnittstellen vorab fest. Wer davon abweichen muss, ändert zuerst den Vertrag hier.
+1. Ein Agent bearbeitet in der Regel genau ein Crate. Braucht er etwas aus einem anderen, trägt er dort eine Zeile ein.
+2. Die Verträge unten legen Schnittstellen vorab fest. Wer abweicht, ändert zuerst den Vertrag.
 3. Öffentliche Schnittstellen in drei Schritten ändern: Neues ergänzen, Aufrufer umstellen, Altes entfernen. `main` übersetzt nach jedem Commit.
-4. Wurzeldateien (`Cargo.toml`, `capabilities.toml`, `clippy.toml`, `docs/`, diese Datei) nur kurz anfassen und sofort committen.
-
-## Wellen-Protokoll (Produktionsreife 1.0)
-
-Ein Orchestrator plant die Wellen, Sonnet-Agenten setzen um, Haiku-Agenten messen und pflegen Doku. Klassen: **V** verifiziert (Befehl und Ausgabe), **S** statisch geprüft, **U** ungeprüft.
-
-| Welle | Inhalt | Voraussetzung | Stand |
-| --- | --- | --- | --- |
-| 0 | Baseline, Re-Verifikation (inkl. `AP0`), Spec-Addendum, `D-228`, Wellenplan (seriell) | — | bis auf Rot-Proben der alten Commits erledigt; E2E mit einem roten Test (`B-1004`); Welle 1 auf Weisung vorgezogen |
-| 1 | **Löschkette** `AP1` bis `AP8` (Abschnitt „Auftrag Löschkette“); darin `DR1-12` (Rest), `DR1-13` (Fristverdichtung), Anschluss `DR1-08`/`-09` | Welle 0 | läuft (`AP3`) |
-| 2 | Synchroner Speicherkern: `DR1-11` (Rest), `-14` bis `-17`, `DR1-13` (Rest) | Welle 1 | offen |
-| 3 | `DR2-01`/`-02` (Reste), `B-536` im Store (`DR1-M2`) | Welle 2 | offen |
-| 4 | Vektor, SIMD, Engine-Suche: `DR2-05` bis `-11` | Welle 3, `DR1-M2` | offen |
-| 5 | `DR1-18`, `-19` (`DR1-M3`), dann `DR2-12` bis `-19` | Welle 4 | offen |
-| 6 | Verifikation und Abnahme: `DR1-20` bis `-22`, `DR2-20` | alle vorherigen | offen |
-
-**Abweichungen vom Vorschlag, gegen die Spalte „Vorgänger“ der Specs geprüft:**
-
-- Welle 1 ist die Löschkette nach `D-224`, nicht eine Liste von `DR1`-Commits. Die Vorgänger `DR1-05`/`-06`, die erst für Welle 2 vorgesehen waren, sind schon umgesetzt.
-- `DR1-18`/`-19` rücken von Welle 3 nach Welle 5: Sie löschen `CSG2`, und dafür muss die Engine den `IndexCache` nutzen (`DR2-09`, Welle 4; `B-536`, `B-713`). `DR2-13` setzt wiederum `DR1-M3` voraus.
-- `DR1-M1` (`B-545`, `B-203`) ist erreicht (**S**).
-
-### Baseline vom 2026-12-24 (Rust-Stand `c0fc0cff2`; `ee6071576` ändert nur `.claude/`, `tools/`)
-
-Befehle: `target/reports/welle/messung.sh` (jeder Cargo-Lauf über `tools/cc/iso.sh`), Logs daneben.
-
-| Prüfung | Ergebnis | Klasse |
-| --- | --- | --- |
-| `fmt --check`, Clippy `--all-targets -D warnings`, Zero-Panic-Clippy `-F` (`--workspace`) | grün | V |
-| `cargo test --workspace --locked --no-fail-fast` (inkl. `tests/arch`) | 2912 grün, 0 rot, 30 ignoriert | V |
-| Store `--test fault` (`fault-injection`) | 84 grün | V |
-| Loom `loom_gate` | 3 grün | V |
-| `cargo deny check`, `ctx.py checks` (6/6), Workspace-Karte, Git-Hygiene, Release ohne Fault-Code | grün | V |
-| Release-Build | grün | V |
-| E2E gegen das Release-Binary (Stand vor `AP1`) | 11 von 12 grün; `b1003_cli_erase_survives_sigkill` rot ohne Löschrest (nur 3 von 10 `SIGKILL` trafen, `B-1004`); 19.655 s | V |
-| `ctx.py ringe` / `unsafe` | 0 Ringverstöße; 0 `unsafe` außerhalb der Inseln, 0 ohne `SAFETY` | V |
-| `ctx.py panics` (Heuristik, verbindlich bleibt `clippy -F`) | 22 Meldungen im Produktionscode, noch nicht gesichtet | U |
-| Kern-LoC `contextra-store` / `-engine` | 52.448 / 18.927 (Ziel Store `<= 30.000` Prod-LoC) | V |
-| `tokio::` / `csg2` in `contextra-store/src` | 363 / 157 Zeilen | V |
-
-### Auftrag Löschkette (`AP0` bis `AP8`, Vorgabe des Besitzers vom 2026-12-24)
-
-**Fertig, wenn:** jedes Kriterium `L-1` bis `L-9` (`SPEC §9.2.1`) einen automatisierten Test **mit belegter Rot-Probe** hat, E2E gegen das Release-Binary grün ist (`B-1003`), kein Weg `Purged` oder `CryptoErased` ohne Nachweis meldet und Code, SPEC, Entscheidung und Backlog je Commit übereinstimmen. „Rest“ = Text, Metadaten, URI, Dokumentschlüssel, Terme oder Vektorbytes, auch als ungeschlüsselter Hash, in einer aktiven Datei im `data_dir`; Garantiegrenze `SPEC §9.2` Nr. 7. **Nicht im Umfang:** der `Single-Truth-8R`-Umbau (`CSG2`-Abbau, 0 `tokio`, Lethe/FADE als Ersatz von `purge_segments.rs`), außer ein `L`-Kriterium ist sonst nachweislich unerfüllbar; keine neue Abhängigkeit auf `CSG2`/`ACT7`. `SPEC-LOESCHKETTE.md` lag nicht vor.
-
-Normativ zusätzlich: `D-203`, `D-215`, `D-216`, `D-221`, `D-222`, `D-225`, `D-226`, `D-227`. Für Arbeitsbäume gilt `D-228`. Der Agent `impl` arbeitet nicht an `store`, WAL, Locks, Loom oder Krypto. Unfertiges bleibt fail-closed (`CapabilityUnsupported`). Je Auftrag ein `AP` (bei `AP3`/`AP5` ein Teilschritt); Ablauf: Befund am Code, Baseline, roter Test, kleinster Fix, Gates, Backlog, Commit mit Kennung. Gefragt wird nur, wenn Bestandsdaten unwiederbringlich gefährdet wären oder ein Kriterium ohne geänderte Garantiezusage unerfüllbar ist.
-
-**Invarianten für jede Änderung:**
-
-- Reihenfolge: `Gated` dauerhaft → Hold-Prüfung → `revoke` → `MANIFEST`-Epoche → alten Schlüsselplatz überschreiben → physisch bereinigen → Siegel → `Completed` → Proof → Beleg (`D-222` Nr. 11).
-- Der Widerruf ist unumkehrbar: Was die Bereinigung danach braucht (Slots, Herkunft, Schlüsselmenge), ist vorher dauerhaft oder ohne Entschlüsselung der Nutzdaten ableitbar. Klartext-Marken werden nie gespeichert.
-- Widerruf allein ergibt nie `Purged`; ein gescheiterter Widerruf hält den Auftrag in `KeysDestroying`.
-- Gate fail-closed in jedem Zustand außer `Requested`, `Planned`, `Completed`. Abbruch nach Annahme: `DurabilityOutcomeUnknown`.
-- `unlink` ohne erfolgreiches `sync_dir` verhindert `Completed`. Jede neue Dateiart steht in `erasure/inventory.rs`; jede neue Persistenz hat Löschweg, Crash-Test und Bytesuche.
-- Sperren: Dokumentsperren → `ErasureDriver::run`; kein `.await` unter synchronem Lock.
-
-| `AP` | Inhalt | Kriterien, Kennungen | Stand |
-| --- | --- | --- | --- |
-| `AP0` | Realitätsabgleich: Lösch-Tests aller Crates, E2E, `erasure_gates.py`; Matrix `L-x → Test → Status`; je `AP` Dateien, Testweg, Risiken | alle | Engine- und Store-Teil erfasst (s. u.) |
-| `AP1` | Nachweis-Harness: {Klartext, verschlüsselt} × {selber Prozess, Neustart, Abbruch an jeder mutierenden I/O und `SIGKILL`}, Kanarie je Schicht mit Positivkontrolle (auch `IndexCache`, HNSW, Vektoren, Ableitungen, Temp, Quarantäne, `orphan/`). Verschlüsselt zählt keine Bytesuche, sondern entschlüsselnde Strukturscanner plus Schlüssel-/Metadatenprüfung. Vorhandenes erweitern (`store/tests/fault/loeschkette_reste.rs`, `engine/tests/erase_recovery.rs`); die Matrix wächst mit jedem `AP` | `L-1`, `L-2`, `L-3` | erledigt ohne `SIGKILL` (`03e4b75d8`, `450b2b4da`); wächst mit jedem `AP` |
-| `AP2` | Reste und Frist: Grabsteine und Altfassungen stempeln und fristgerecht verdichten, auch ruhend und über Neustarts; `Regulated` = 24 h wählbar; simulierte Uhr, Rücksprung verschiebt die Frist nicht unbegrenzt. Altbestand `ACT7`, Ausnahmen über Abbruch, `verify_erased` für eigene `DocKey`s. `B-760`: Vollabdeckung mit begrenztem RAM (Streaming-Scan) prüfen, sonst heißt das Ergebnis überall `sample_clean` und die Grenze steht in der SPEC | `L-3`, `L-4`, `L-5`; `B-593`, `B-761`, `B-812`, `B-575`, `B-742`, `B-762`, `B-763`, `B-760` | integriert, Reste offen (`475a9ce07`, s. unten) |
-| `AP3` | **DEK je Dokument im Schreibpfad**, Voraussetzung für `L-7`. Zuerst Entscheidungsdatei: `KIND_DOCUMENT` je Dokument (Subjekt-DEK nur mit Subjektzuordnung in der API); jede Persistenzstelle kanonischer Nutzdaten mit Schutzart gelistet, unklassifiziert ist ein Fehler, geteilte Indizes bleiben Store-DEK plus Bereinigung (`D-203`); DEK dauerhaft vor dem ersten Chiffrat, verwaiste einsammeln; Sammelanlage `ensure_keys` mit Messung vorher/nachher; typisierter Fehler vor der Obergrenze aus `MAX_SLOT_ENTRIES`/`MAX_ROOT_ENTRIES`/`MAX_LEAVES`; Format-Flag, alte Leser fail-closed, Altdaten ohne DEK nie `crypto_erased`; Upsert, Verdichtung und Cutover kopieren das Chiffrat mit demselben DEK. `B-304` (SSTable-AAD) im selben Formatschritt | `L-7`; `B-308`, `B-304` | läuft: `D-229` (`ef8d3f245`), Teilschritte 1–7 erledigt (1 `ensure_keys`, 2 Registratur, 3 Codecs, 4 Chunk-Leser, 5 versiegelte Schreiber + Vektor-/Manifest-Leser `B-734`, 6 `journal.log` v2 + `hnsw-*.bin` `B-596` + WAL `Domain::Wal` `B-304`, 7 verwaiste DEKs nach Replay); weiter mit Teilschritt 8 Aktivierung. Vorher `B-767`, `B-564`, `B-746` |
-| `AP4` | LegalHold, **vor** Freischaltung des Widerrufs: setzen/aufheben über Sub-Handle `compliance()` (`I-FAS-2`), atomare Umschlüsselung auf `Hold-DEK`, Absturz in jeder Phase lässt die Daten für den Hold lesbar und regulär gesperrt; Ergebnis `Restricted`, nie `Purged`; Race `set_hold`/`erase` unter Loom oder Shuttle | `L-8`; `D-222` Nr. 12 | offen |
-| `AP5` | Crypto-Shred: `revoke` → `manifest_written` → `overwrite_previous`, idempotent ab jedem Zwischenstand samt offener Rotation; Dokument- und Mehr-Subjekt-DEKs explizit widerrufen; unverschlüsselt `CapabilityUnsupported`. (`DeletionProofV4`/`verify-proof` wurden in `8533f604e` als Eigennachweis entfernt.) | `L-7`; `B-573` | Store/Engine umgesetzt; Rest: `AP4`-Hold-Kopplung (Bestandsstore-Migration wartet auf `D-229`) |
-| `AP6` | Alle Löschwege: `drop_collection` (und `EraseTarget::Tenant`, falls öffentlich) über denselben Journalautomaten, seitenweise, `KeyScope`-Grenzen (4096 Regeln / 1 MiB) teilen; offener Teilauftrag → nie `Purged`; paralleles `insert`/`upsert` definiert und getestet; Ableitungen nach `DerivedPolicy` | `L-8` | Store/Engine (`drop_collection`, `erase_tenant`, `B-737`) umgesetzt & verifiziert (mit Rot-Probe); Rest: Fassade/CLI/MCP-Anbindung + `B-765` |
-| `AP7` | Schnittstellen: Fassade, CLI, MCP melden gleiche Stufen, Grundlage (`basis`), Ausnahmen und `Unscanned`; CLI `--stage crypto-erased`, Exit-Codes nach `SPEC §9.3`; MCP `contextra_erase` mit `scope`, `drop_collection`, `B-810` entscheiden, `B-811`; `--allow-erase` mit `confirm: true` bleibt; Verschlüsselung in CLI und MCP per E2E. (`verify-proof` entfernt in `8533f604e`.) | `L-5`, `L-6`; `B-851`, `B-810`, `B-811` | weitgehend erledigt (`B-598`, `B-812`, `B-813`, `B-811`, `B-764`, `B-851`, `--stage crypto-erased`, `drop-collection`, `erase-tenant`); Rest: `B-810`, `LegalHold`-CLI/MCP (`AP4`) |
-| `AP8` | Abnahme: Release-Binary ohne Testfeatures, E2E mit `--test-threads=1`, Matrix aus `AP1` über CLI und MCP samt Vektoren, Ableitungen, Hold, Drop, Proof; alle Gates aus `CLAUDE.md`; `B-590` (`AB-6`) messen und berichten, Korrektheit vor Tempo | `L-9`; `B-1002`, `B-1003`, `B-590` | `B-1004`-Fix & `B-1005` (`acceptance_t01_t12.rs`) angelegt & clippy-grün; Release-Binary-E2E-Lauf ausstehend |
-
-**`AP3`, Entwurf (2026-12-24, `D-229`, kein Code).** Acht Teilschritte: (1) `ensure_keys` und Grenze, (2) Store auf `keys.hdr` v2, (3) Codecs, (4) Leser, (5) Schreiber, (6) Journal/Snapshot/WAL-Schlüssel, (7) verwaiste DEKs, (8) Aktivierung. Höchstens 519.178 Dokumente je Store. Offen beim Besitzer (`D-229`, letzter Abschnitt): `crypto_erased` erfasst keine `doc_key`, Terme und Vektorkopien in geteilten Indizes, die Zeile `AP5` („vorher kopierte Datendateien …“) ist so nicht erfüllbar; Sicherungsweg fehlt.
-
-**`AP0`/`AP1`, Engine-Teil (`03e4b75d8`, 2026-12-24).** Harness `engine/tests/support/loeschmatrix.rs`, Tests `matrix_*` in `tests/erase_recovery.rs` (rund 5 min; jeder Abbruchpunkt mit `CONTEXTRA_MATRIX_SCHRITT=1` beim Übersetzen, im Regellauf nur Klartext/`DropUnsynced` lückenlos). Behoben: `B-729` (beendeter Auftrag ohne Beleg meldete „leer“). V: Engine-Suite 257 grün, 4 ignoriert; `ps_loeschen` und `erase_batch` 21 grün.
-
-| Kriterium | Stand auf Engine- und Fassadenebene | Rot-Probe |
-| --- | --- | --- |
-| `L-1` | `matrix_{klartext,verschluesselt}_*` (V); `erase*.rs` nur Klartext | ja |
-| `L-2` | `matrix_*_abbruch_*`, `l01_*`, `purge_tests` (V, ohne `SIGKILL`); Absturz während der Wiederaufnahme fehlt | ja |
-| `L-3` | `matrix_*_untergeschobene_reste_*`, `wp1_*`, `wp2_*` (V) | ja |
-| `L-4` | Fassade `frist_*`, `fristlauf_*`; in der Engine kein Test | nein |
-| `L-5` | `purge_tests`, `ps_loeschen` (V); CLI/MCP U | nein |
-| `L-6` | `matrix_verschluesselt_*`, nur Bibliothek | nein |
-| `L-7` | fehlt | — |
-| `L-8` | nur Ableitungen (`relations.rs`); Hold und `drop_collection` fehlen | — |
-| `L-9` | E2E, Ergebnis offen | — |
-
-Ohne eigene Datei geprüft: HNSW (nur im RAM) und `IndexCache` (noch nicht angeschlossen).
-
-**`AP1`, Store-Teil (`450b2b4da`).** Harness `store/tests/fault/loeschkette_reste.rs`; `--test fault` 95 grün, 1 ignoriert, rund 11 min (V, Agentenlauf). Behoben: `B-597` (Temp-Reste in `erasure/`, `keys/` überlebten `Purged`). Neu: `B-596` (P2, Index-Snapshot im verschlüsselten Store im Klartext; vor `B-536` zu entscheiden). `L-1` bis `L-3` auf Store-Ebene belegt und mit Rot-Probe; die Tabelle oben gilt für Engine und Fassade. Nach dem Rebase geprüft: `cargo check --workspace --all-targets` und `erase_recovery` (19/19) grün (V).
-
-**`AP2` (`475a9ce07`, 2026-12-24).** Store: Grabsteine und Altfassungen verfallen nach 7 Tagen, mit `Regulated` nach 24 h, auch ruhend und über Neustarts (`B-593`); `B-575` geschlossen. Engine und Fassade: Ausnahmen überstehen einen Abbruch, die Wiederaufnahme prüft die Platte, `verify_erased` sagt, was es nicht prüfen kann (`B-742`, `B-762`, `B-763`); `B-760` bleibt Stichprobe (`sample_clean`, `SPEC §9.2` Nr. 4). V auf dem rebasierten Stand: `cargo check --workspace --all-targets`, Tests von `store`, `engine`, `contextra` (54 Testziele); CLI-Tests grün vor dem Store-Rebase (`fd31ccb7c`). U: volle `fault`-Suite, Loom, Workspace-Lauf, E2E, Schreibkosten (`AB-5`).
-
-Damit `AP2` nicht erfüllt: `Regulated` ist in CLI und MCP nicht wählbar (`B-598`, `B-812`, in `AP7`), MCP zeigt die neuen Felder nicht (`B-813`; CLI erledigt mit `6ac74e690`), Fristreste `B-761`, Engine-Reste `B-748`.
-
-**`AP3`, Fragen an den Besitzer (`D-229`, vor `AP5`).** (1) Reichweite von `crypto_erased`: Die `AP5`-Zusage für vorher kopierte Datendateien ist nur für die Inhalte unter dem Dokument-DEK erfüllbar. (2) Sicherungs- und Wiederherstellweg für `keys/subjects*.kdb`. (3) Reichen 519.178 Dokumente je Store? Bis (2) entschieden ist, wird kein Bestandsstore beim Öffnen automatisch auf `keys.hdr` v2 migriert.
-
-**`AP3` Teilschritt 2 (`91d262c2b`).** Neue verschlüsselte Stores führen `keys.hdr` v2 und `keys/subjects.kdb`; v1-Bestände öffnen unverändert, `migrate_keys_v1` ruft kein Produktweg auf. V: Store `lib`/`core` grün auf dem rebasierten Stand; `fault` 99 grün, `loom_gate` 3 (Agentenlauf vor dem Rebase). Offen: Die Reihenfolge „`MANIFEST` vor dem Nullen“ (`D-215`) belegt kein Test (Rot-Probe blieb grün); `store_id` und Epoche werden beim Öffnen vor der MAC-Prüfung gelesen; höchstens rund 60 offene verschlüsselte Stores je Prozess (Speichertresor); Öffnungszeit ungemessen.
-
-**Ausgangsstand (am HEAD `ee6071576`, S):** `record_crypto.rs` und `SubjectKeyStore` haben in `store`, `engine` und Fassade keinen Aufrufer, ein `revoke` allein macht also keine Nutzdaten unlesbar. `MANIFEST` v3 führt `store_id`, `epoch_kek_id`, `clock_hwm_unix_ms`, `oldest_tombstone_unix_ms`; letzteres setzt außerhalb von `manifest/v3.rs` niemand (`B-593`). `Rotation::manifest_written` → `overwrite_previous` steht. `revoke(Subject)` lässt Dokument-DEKs stehen (crypto, „Lücken der Registratur“). `B-573` wartet laut Store-Backlog auf `B-534` und die Hardware-Messung `B-1060`; die Messung blockiert die Umsetzung nicht (`D-223` hat den Bau entschieden).
-
-**Belegfehler (2026-12-25).** `B-767` (`237c010f7`), `B-564` (`2d0eefca6`), `B-746` (`3612b2b39`) und `B-862` (`913661731`) sind erledigt. Der flackernde Fristtest war ein echter Rest nach `L-4` (zwei gleichzeitige Verdichtungen, `close` brach ab) und ist behoben (`store (B-593)`, 2026-12-25; Engine-, Fassaden- und CLI-Tests grün). Der Fristlauf-Fix (`ensure_no_remnants` in `contextra-store/src/lsm/flush.rs:76-127`, `PendingUnlink`/`Conflict` bei vorgemerkter oder überfälliger Datei) ist ebenfalls erledigt und am Code verifiziert (2026-12-25/2026-12-28).
-
-### Maßnahmen aus dem Prüfbericht vom 2026-12-24
-
-Quelle: [`docs/research/2026-12-24-pruefung-loeschkette.md`](docs/research/2026-12-24-pruefung-loeschkette.md) (informativ). Die Reihenfolge `AP3` → `AP8` bleibt bindend; die Maßnahmen ergänzen die Arbeitspakete. „Konform“ wird nirgends behauptet, solange `L-1` bis `L-9` nicht belegt sind und kein externes Audit vorliegt.
-
-| Maßnahme des Berichts | Kennung | Wo |
-| --- | --- | --- |
-| A1 Kryptolöschung je Dokument, signierter Beleg | `B-308`, `B-573`, `D-229` | `AP3`, `AP5` |
-| A2 Legal Hold in Rust-API, CLI, MCP | `D-222` Nr. 12 | `AP4`, `AP7` |
-| A3 Collection-Löschung | — | `AP6`, `AP7` |
-| A4 `SIGKILL`, CLI/MCP, Frist, Exit-Codes | `B-1003`, `B-1004`, `B-761`, `B-812`, `B-598`; Exit-Codes erledigt (`e487f0790`, `D-230`); neu `B-862` | `AP7`, `AP8` |
-| A5 externes Code- und Kryptografie-Audit | — | Aufgabe des Besitzers, nicht durch Agenten ersetzbar |
-| B1 Signaturalgorithmus-Kennung im `DeletionProofV4` (entfallen: `DeletionProofV4` entfernt in `8533f604e`) | `B-313` (entfallen) | `AP5` |
-| B2 Verifikation: Scan-Abdeckung (`verify-proof`/`B-314` entfernt in `8533f604e`) | `B-760` | `AP5`, `AP7` |
-| B3 Aufbewahrungsfrist für Löschbelege (Vorschlag 3 Jahre, konfigurierbar) | `B-764` | `AP7` |
-| `DerivedPolicy::Keep` für personenbezogene Ableitungen absichern | `B-765` | `AP6` |
-| Personenbezogene Suche: Aufgabe des Betreibers, in der Anleitung benennen | `B-766` | Doku |
-| Betreiberpflichten `V6` bis `V9`, Garantiegrenze, zulässige Aussagen (Abschnitt 7) | — | neue Betriebsanleitung unter `docs/`, `README.md` |
-| Testplan `T-01` bis `T-12` als automatisierte Abnahme | `B-1005` | `AP8` |
 
 ## Crates
 
@@ -352,7 +126,7 @@ Quelle: [`docs/research/2026-12-24-pruefung-loeschkette.md`](docs/research/2026-
 | [`contextra-ingest`](crates/contextra-ingest/BACKLOG.md) | `B-600`…`B-649` | Fassade |
 | [`contextra-infer-http`](crates/contextra-infer-http/BACKLOG.md) | `B-650`…`B-699` | Fassade |
 | [`contextra-engine`](crates/contextra-engine/BACKLOG.md) | `B-700`…`B-749` | Fassade, `bench` |
-| [`contextra`](crates/contextra/BACKLOG.md) | `B-750`…`B-799` | `cli`, `mcp`, `storebench`, später `contextra-ffi` |
+| [`contextra`](crates/contextra/BACKLOG.md) | `B-750`…`B-799` | `cli`, `mcp`, `storebench`, später `contextra-server` |
 | [`contextra-mcp`](crates/contextra-mcp/BACKLOG.md) | `B-800`…`B-849` | `cli` |
 | [`contextra-cli`](crates/contextra-cli/BACKLOG.md) | `B-850`…`B-899` | Endnutzer, `e2e` |
 | [`contextra-testkit`](crates/contextra-testkit/BACKLOG.md) | `B-900`…`B-949` | Tests von `store`, `engine` und anderen (nur `dev-dependencies`) |
@@ -360,104 +134,17 @@ Quelle: [`docs/research/2026-12-24-pruefung-loeschkette.md`](docs/research/2026-
 | [`contextra-e2e`](tests/e2e/BACKLOG.md) | `B-1000`…`B-1049` | der Release-Freigabe |
 | [`contextra-bench`](benchmarks/contextra-bench/BACKLOG.md) | `B-1050`…`B-1099` | niemandem |
 | [`storebench`](tools/storebench/BACKLOG.md) | `B-1100`…`B-1149` | niemandem |
+| Server und Produkt (diese Datei, bis das Crate `contextra-server` besteht) | `B-1200`…`B-1249` | Endnutzer |
 
 ## Verträge über mehrere Crates
 
-Teilstücke tragen die Kennung mit Buchstaben und stehen im Backlog des jeweiligen Crates. Die Verträge zu `B-45` bis `B-48` gehören zum zurückgestellten Profil (`D-224`): Sie bleiben gültig für vorhandenen Code, neue Arbeit daran ist nicht zugesagt.
-
 | Vorhaben | Reihenfolge | Vertrag | Grundlage |
 | --- | --- | --- | --- |
-| `B-39` WAL-Reparatur | cli (`Single-Truth-8R`) | Gilt für `MFW5`-WAL (`Single-Truth-8R`, `D-211`) und entfällt nur beim bedingten Fallback `O2` (`Format 9S`). | `D-171`, `D-211` |
-| `B-43` Kaltstart | bench (Messung) → engine (Spur A `B-43e`) → `store`/`vector`/`text` (`B-536`) | Zuerst M7 (`B-1063`). Flache `IndexCache`-Dateien (`Kind 4`, `covered_seq` + `fingerprint`, `Z-9`: `MandatorySync` vs. `RankingAsync`) laufen in Phase 1/3 (`B-43e`, `B-536`, Clean Open `≤ 50 ms`). | `D-184`, `D-207`, `D-208`, `D-211` |
-| `B-44` deterministisches Hashing | vector → arch | `DetMap<K, V>` und `DetSet<T>` mit festem Seed (in `types` erledigt `B-44a`); Umstellung `B-44c/d`, Gate `tests/arch/tests/zufalls_hasher.rs`. | `D-185` |
-| `B-45` Frist | vector → engine → contextra → mcp | `SearchBudget { start_ns, deadline_ns, signal_deadline_ns, cancel }` (`signal_deadline_ns` = 80 %), `DegradedSignal`, `DeadlineTimer::sleep_until_mono_ns`. `text`, `vector` und `relations`/`graph` prüfen kooperativ über `should_stop: &dyn Fn() -> bool` (`DEADLINE_CHECK_STRIDE = 64` [P]). `SearchLimiter` trennt L1- und L2-Permits im `ComputePool`; der Besitzer hält das Permit bis zum echten Ende. | `D-186`, `D-198`, `D-204` |
-| `B-46` Beobachtungen & Shutdown | engine → contextra | `ObservationHandle<'_>` über `Contextra::observations()`, `BudgetLedger`-Vorabreservierung (8 MiB), `rtrb`-SPSC-Stripes (gepatchte `rtrb`-Version gegen `RUSTSEC-2026-0274` + `const { assert!(!needs_drop::<P0QueueItem>()) }`) + P0-Coalescing + `CTX_ERR_P0_OVERFLOW` (`INV-ROB-2`/`INV-ROB-9`), `LifecycleState` (`Running -> Draining -> Closed`), `prepare_shutdown(budget) -> Result<ShutdownReport>` (Hintergrundstopp zuerst, danach `fdatasync` der letzten Gruppe). | `D-187`, `D-199`, `D-201`, `D-204`, `D-208`, `D-211` |
-| `B-47` Beobachtungen | types, ports → engine → contextra | `BootClock::now() -> Option<(boot_id: [u8; 16], mono_ns: u64)>` (`CLOCK_BOOTTIME`) + persistierte `(boot_epoch, last_kernel_boot_uuid)` im Superblock (alter Kern: Manifest). Feldnamen `_ctx.*` und `SourceKind`/`Trust`/`ClockKind` nur in `types`. `TimeIndex::remap` in `rekey_view`. | `D-188`, `D-189`, `D-202` |
-| `B-48` C-ABI | contextra → contextra-ffi | `CtxHandle`, `struct_size` an allen Eingabe-Structs, `ctx_str`-Slices, 1:1-Statuscodes + `CTX_ERR_P0_OVERFLOW`/`CTX_ERR_PANIC`, `catch_unwind` (`panic = "unwind"`), `ctx_open`, `ctx_create_collection`, `ctx_try_observe` (ohne `deadline_ms`), `ctx_flush`, `ctx_search`, `ctx_recall`, `ctx_erase_source`, `ctx_emergency_wipe`, `ctx_health`, `ctx_prepare_shutdown`, `ctx_close` (`CTX_ERR_BUSY`). | `D-190`, `D-204` |
-| Compliance-Krypto (`B-202`, `B-300`–`B-302`, `B-535`) | sys, crypto → store, engine → contextra | `KeyProvider` (inkl. TPM2 Signed PCR + Offline-Recovery), `SubjectKeyRegistry` (`keys/subjects.kdb`, `CryptoShred`), 32-B-Key-Commitment (CMT-4), Epochen-Schlüssel, PII-freies Audit-Log, `RetentionClass`/`LegalHold` (`EraseStage::Restricted`), HPKE-Export, selektives `mlock` (`≤ 512 KiB`) in `contextra-sys`. (`DeletionProofV4` als Eigennachweis entfernt, `8533f604e`.) | `D-191`, `D-203`, `D-207`, `D-208` |
-| `B-50` Einsatzprofile & ENOSPC | types, engine, store → contextra | `DeploymentProfile` (`Micro`, `Edge`, `Standard`, `Regulated`) in `types`; `BudgetLedger` (`Σ ≤ 0,88 · max_ram_mb`); `INV-ENOSPC-1` + CoW-FS-Ablehnung (`statfs`); `ComputePool` (`B-50b`), `O_DIRECT` + S3-FIFO (`B-546` / `B-531`), SQ8-in-RAM (`B-350`) + ARM64-NEON-`u8` (`B-250`). Gilt auf beiden Store-Pfaden. | `D-192`, `D-196`, `D-201`, `D-207`, `D-208` |
-| Store-Kern (`Single-Truth-8R`, `D-211`) | Phase 0 (`B-1071`, `B-1060`, `B-548`) → Phase 1/2 (Spur A + Compliance) → Phase 3 (`B-533`–`B-537`, `B-541`, `0 tokio`, `CSG2`/`ACT7` raus) → Phase 4 (revidierte Abnahme `B-539`) | Finaler 1.0-Architekturentscheid **`O7 — Single-Truth-8R`** ([`docs/SPEC-IMPL-8R.md`](docs/SPEC-IMPL-8R.md)): `MFW5`-WAL + `SSTable V5` + `MANIFEST` v3 als einzige Wahrheit, Lethe/FADE-Compaction, `IndexCache`, `0 tokio` im Store (`<= 30.000 Prod-LoC`). Dreistufige Eskalation (`D-207 §1.5`): Freigabe `8R` → bedingtes `Blob-V6` → bedingter Fallback `O2` (`Format 9S`, `B-527`–`B-532`, vorher 0 Code). | `D-207`, `D-208`, `D-211` |
-| `B-57` `EntityId(NonZeroU64)` | erledigt (`types`) | `EntityId(NonZeroU64)` mit `try_new(u64) -> Option<Self>` und `get() -> u64` (*Illegal State Unrepresentable*, `d010522f1`; `contextra-graph` archiviert). | `D-208` |
-| `B-58` Cross-ISA-Determinismus | erledigt (`simd`, `vector`) | SQ8-Bulk-Scan mit bit-exakter `i32`-Akkumulation (`u8×i8 -> i32`, `batch_dot_u8_i8_x4`) + feste, FMA-freie `f64`-Reduktion (`canonical_distance_f64`: 8 interleavte `f64`-Akkumulatoren, Rest nach `i % 8`, binärer Endbaum `(((s0+s1)+(s2+s3))+((s4+s5)+(s6+s7)))`, kein `mul_add`) im Top-`3·k`-Rescoring; Tie-Break `(distance.total_cmp, slot)`. Schnelle `f32`-SIMD-Kernel sind nicht Teil der Bitgleichheitszusage (`SPEC §2.1` Produktversprechen 4; umgesetzt in `474b0a63b`, `d8b926e4c`, `ef0f4ab21`). | `D-208` |
-| `B-53` veraltete `API.md` | erledigt (bis auf `store`) | **Einheitlich entfernt, nicht neu geschrieben.** Verbindlich ist Rustdoc (`cargo doc`), für Kontext ohne Quellcodezugriff `python3 tools/ctx.py kontext -c <crate> --ebene api`. Ausnahme nur bei stabiler C-ABI (`contextra-ffi` ab 1.1) — dort ist der Header die Quelle. In `contextra-store` verbleibt `B-53h` bis `B-537`. | `D-119` |
-
-## Stand der Arbeitspakete `DR1` und `DR2`
-
-Beschreibung: `docs/SPEC-IMPL-DR1.md` und `docs/SPEC-IMPL-DR2.md`; dort gehen §1.3 (Korrekturen) und §1.4 (Stand) dem übrigen Text vor. **„umgesetzt“** heißt: Code am HEAD vorhanden und Workspace-Tests grün (Baseline). **Die Rot-Probe aus der Spec ist für keinen dieser Commits in dieser Sitzung nachgewiesen**, deshalb steht noch keiner auf „erledigt“.
-
-| Commit | Status | Beleg (Hash) | Rest, Voraussetzung |
-| --- | --- | --- | --- |
-| `DR1-01` | umgesetzt | `Cargo.lock` mit den geforderten Versionen | — |
-| `DR1-02` | umgesetzt | `cfd8211e4` | — |
-| `DR1-03`, `-04` | umgesetzt | `4037d72f1` | — |
-| `DR1-05`, `-06` | umgesetzt | `93efa36e8` | Store wertet nicht aus (`B-204`, `B-202`) |
-| `DR1-07` | umgesetzt | `b76f90681` | ohne Aufrufer (`AP3`) |
-| `DR1-08`, `-09` | teilweise | `50135808d` ff. | Anschluss an den Store (`B-573`, `AP5`) |
-| `DR1-10` | umgesetzt | `78d3f770e` | `B-556` |
-| `DR1-11` | teilweise | `78d3f770e` | Backend `shuttle` (`B-553`) |
-| `DR1-12` | teilweise | `f121a47bb`, `11e42c202`, `434c595af` | `B-585` Schritt 8, `B-536` |
-| `DR1-13` | offen | Patches unter `target/agenten/fade-*` | `B-593` (`AP2`), `B-535` |
-| `DR1-14` | teilweise | `use_mmap`, `memmap2`, `ACT7`-Code ohne Treffer | `CSG2`-Schreiber (`B-536`, `B-557`) |
-| `DR1-15` | teilweise | `2a218991f` | vorhandene Sperren (`B-581`) |
-| `DR1-16` bis `-22` | offen | — | `B-541`, `B-537`, `B-539` |
-| `DR2-01`, `-02` | teilweise | Sammelcommits; `B-1071` | Rest `B-1071` |
-| `DR2-03`, `-04` | umgesetzt | `ae4990f90` | AVX-512/NEON auf Hardware **U** (`B-250`) |
-| `DR2-05` | umgesetzt | `188407eac` | — |
-| `DR2-06` | teilweise | `ece2337a3` | `store_raw` steht noch auf `true` (`B-350`) |
-| `DR2-07` | umgesetzt | `5c32da4d2`, `7a4a3b9b9` | `B-717` Rest |
-| `DR2-08` | teilweise | `afe0582db` | `B-718` |
-| `DR2-09` | teilweise | `7ab4dba05` (Codecs) | Engine und Store (`B-43e`, `B-536`) |
-| `DR2-10` | umgesetzt | `9128783fd` | — |
-| `DR2-11` | teilweise | `9128783fd`, `4a7733f4c` | `B-45f`/`g` (P3, zurückgestellt nach `D-224`) |
-| `DR2-12` | umgesetzt | `131872eea` | — |
-| `DR2-13` | teilweise | `efdb1a5ce` | Engine auf Sync-Ports (`B-713`), `TRANSITION E29` |
-| `DR2-14` | teilweise | `b1bf97d6e`, `3c37875f9` | nur `contextra-vector` |
-| `DR2-15` | erledigt | `b3de16a8b`, Gate `zufalls_hasher.rs` | — |
-| `DR2-16` | umgesetzt | `213fd0fae` | `B-652` (P3) |
-| `DR2-17` | umgesetzt | `cada9670e`, `858bd8268` | `B-613` |
-| `DR2-18` | teilweise | `405427397` | `B-26`, `B-851`, `B-852` |
-| `DR2-19` | offen | — | `sqlite-vec`, CycloneDX, Otava |
-| `DR2-20` | teilweise | `FusionMode` lehnt `ConvexCombination` ab | 1.1-Anker zurückgestellt (`D-224`), `rtrb`-Bann |
-
-### Sammelcommit `66f135b04` („Shell-Commit“, 2026-12-23)
-
-Der Commit enthält Zwischenstände mehrerer Agenten ohne Kennung. Zuordnung am Diff gelesen; „vermutlich“ heißt, dass weder Diff noch Kommentar eine Kennung nennen:
-
-| Crate | Inhalt | Kennung |
-| --- | --- | --- |
-| store | `manifest/v3.rs`, `lsm/catalog_kv.rs` samt Tests | `B-585` Schritt 1 |
-| text, `docs/SPEC.md` | BM25 `k1` 1,2, Gütetest `de_mini_qualitaet` | `B-411` |
-| engine | Abnahmetest `vector_durability` | `B-717` |
-| crypto | neue Ableitung `KeyManager::derive_subkey` für andere Crates, HKDF-Präfixe als Konstanten | `B-312` |
-| vector | Index ohne Rohvektoren, Abdeckung je Segment | vermutlich `B-350`, `B-366` |
-| ports, ingest, `tests/arch`, `clippy.toml` | `SeededRng::from_entropy` entfernt (`SPEC` R-3), Zeichenkettenzugriffe ohne Bereichsindex, schärfere Lints | vermutlich `B-950` |
-
-### Stand 2026-12-24 (Abschluss der unterbrochenen Sitzungen)
-
-- **Verifiziert und auf `main` committet:** `DR2-09`/`B-43e` (`7ab4dba05`: IndexCache-Nutzlastformat & Codecs inkl. fehlendem `contextra-text -> contextra-ports`-Eintrag für `--locked`), `B-200` (`22c744737`: Windows-Korrekturen & `hard_link_count` inkl. `WORKSPACE_MAP.md`), `B-758` (`6f72700ed`: Cutover-Replay-Sichtwiederaufbau, `reopen_cutover` 4/4 grün), `B-590`/`B-593` (`a183a5d01`: Doku/Evidenzwert), `B-583` (`65995cb71`: `segment-loss/` nur leere Vermerke, `reopen_cutover` fmt), `B-551`/`B-587`/`B-585` Schritt 5 (`dabd5e481`: `MFW5` v2 mit `durable_to`, `differential` 10/10, `wal_groups` 3/3, Clippy/Zero-Panic grün). `python3 tools/ctx.py checks`: 6/6.
-- **Offene Befunde / Reste:**
-  - Unangewendete Entwurfspatches unter `target/agenten/`: `fade-1`, `fade-2b`, `step8-entwurf.patch` (`fade-3` und Schritte 5 bis 7 sind eingespielt, `375d921ae`, `11e42c202`).
-  - E2E `B-1003`: nach `B-758` (`6f72700ed`) mit neuem Release-Binary noch auszuführen.
-
-### Reihenfolge der nächsten Arbeit
-
-Es gilt der Wellenplan im „Wellen-Protokoll“.
-
-## Arbeit ohne Crate
-
-| ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
-| --- | --- | --- | --- | --- | --- |
-| `B-33` | P4 | Tier-2-CI (`D-195`): `clippy`, Tests und Löschgate laufen seit dem 2026-12-23 wieder bei jedem Push und PR auf Linux, macOS und Windows (Repository ist öffentlich, kein Minutenkontingent). Beide Plattformen waren in keinem der ausgewerteten Läufe grün (geprüft: sieben Läufe vom 21./22.12.). Offen: ersten Lauf nach dem nächsten Push auswerten und Befunde beheben (`B-200`), dann `continue-on-error` bei `clippy` und `test` entfernen, Windows zuerst; `E2E-0`…`E2E-3` auch dort. Fuzzing und Sanitizer laufen weiter wöchentlich. | — | `R-11`, `D-195` | Ungeprüft |
-| `B-48` | P3 | Zurückgestellt (`D-224`). Neues Crate `contextra-ffi` (C-ABI), Header-Gate, C-Beispiel (`ctx_open`, `ctx_create_collection`, `ctx_try_observe`, `ctx_flush`, `ctx_search`, `ctx_recall`, `ctx_erase_source`, `ctx_prepare_shutdown`, `ctx_close`). Im selben Commit: `Cargo.toml`, `capabilities.toml`, `UNSAFE_ISLANDS` in `tests/arch`, SPEC R-2, Workspace-Karte, eigene `BACKLOG.md` mit Bereich `B-1200`…`B-1249`. | `B-45f`, `B-46`, `B-47e` | `D-190` | Soll |
-| `B-49` | P2 | **Vollständige Test- und Messbarkeit über Colab:** `colab_bench.py` (`kompat`: Gates, Features, aarch64/QEMU, musl, stabiler Compiler; `bench`: `bench_all` Profil `max`) einmal vollständig grün, Ergebnisse auf Drive, Befunde in die Crate-Backlogs. Messwerte der VM sind keine Baseline des Entwicklungsrechners; Jetson-Kernel und `AB`-Messungen brauchen echte Hardware (`B-1060`). | — | `tools/bench/README.md` | Ungeprüft |
-| `B-38` | P4 | `tools/cc/gate.sh` über `tools/cc/iso.sh` leiten, sobald der Speicherbedarf der Workspace-Läufe gemessen ist. | — | `D-194` | Soll |
-
-## Freigabe 1.0 und 1.2
-
-Es gelten die Kriterien aus SPEC §10 (Gates A und C). Für 1.0 darf kein Backlog einen Eintrag mit P0, P1 oder P2 enthalten, und Gate A-9 (Löschkette) ist zuerst zu bestehen. Release 1.1: zurückgestellt, keine Zusage (`D-224`).
-
-## Gestufte Erweiterungen nach 1.0 (verbindlich nach SPEC §2.4 und `D-195`)
-
-- **Release 1.1 (Physical AI):** Zurückgestellt, keine Zusage (`D-224`). Die Löschlisten-Sperre bei Wiederherstellung (`E-9`) bleibt Voraussetzung jeder Sicherungsfunktion.
-- **Release 1.2 (Gate C, `D-204`):** `contextra-adapt` im Schattenmodus (`Velocity-PI`, Homöostat, `JSD-CUSUM` + `Catoni-CUSUM`, `Cholesky-Discounted-LinUCB`, `FC-TS`, `Online-ACI`, `IPS`, `Replicator`), `DiskANN`, `RaBitQ`, Konsolidierung Stufe 2 + `GASP`, `KV-Cache`/`KIVI`, `contextra-py`, optionales Ring-4-`contextra-egress-guard`.
-- **Dauerhaft ausgelagert / gestrichen (`D-200`, `D-201`, `D-208`):** `contextra-gui` (ausgelagert), Legacy-2PC / `TxBuffer` / SSI, WASM-Merge-Operator, wählbare Storage-Backends (`redb`/`sled`; `redb`-Hybrid `H1`/`H3` verworfen, `F2` bleibt ausschließlich schlafender Notfall-Fallback in `D-207 §1.5`), WAL-Segment-Recycling und `mmap`-Lesepfad (`D-207`).
+| `B-39` WAL-Reparatur | cli | Gilt für das `MFW5`-WAL. | `D-171`, `D-211` |
+| `B-43` Kaltstart | bench (`B-1063`) → engine (`B-43e`) → store (`B-536`) | Erst messen; Index-Cache nur bei Verfehlen von `D-241` Nr. 4. | `D-184`, `D-241` |
+| `B-44` deterministisches Hashing | vector → arch | `DetMap` und `DetSet` mit festem Seed; Gate `tests/arch/tests/zufalls_hasher.rs`. | `D-185` |
+| `B-45` Frist | vector → engine → contextra → mcp, server | `SearchBudget { start_ns, deadline_ns, signal_deadline_ns, cancel }`, `DegradedSignal`, `DeadlineTimer`. Kooperative Prüfung über `should_stop`; wer ein Permit hält, hält es bis zum echten Ende. | `D-186`, `D-198` |
+| `B-50` Profile und voller Datenträger | types, engine, store → contextra | `Standard` und `Regulated`; `BudgetLedger`; Löschen bleibt bei `ENOSPC` möglich; Ablehnung von Copy-on-Write in `Regulated`. | `D-192`, `D-201` |
+| `B-58` gleiche Ergebnisse auf allen Prozessoren | simd, vector | SQ8 summiert exakt in `i32`; Nachbewertung mit `canonical_distance_f64` ohne FMA; Gleichstand nach `(distance.total_cmp, slot)`. | `D-185` |
+| Rechte | engine → contextra → mcp, cli, server | Labels wirken als Vorfilter vor der Suche. Bibliothek: ohne Label sichtbar im Mandanten. Server: ohne Recht unsichtbar. Löschen und Prüfen nach Quelle erfassen auch beschränkte Dokumente. | `D-243` Nr. 3 |
+| Löschliste | store → contextra → server | Ein eigenes, versioniertes Format außerhalb des `data_dir`, das jeden Formatwechsel des Stores übersteht. | `D-193`, `D-243` Nr. 5 |

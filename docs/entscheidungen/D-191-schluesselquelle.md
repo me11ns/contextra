@@ -15,7 +15,7 @@ Ein verschlüsselter Store öffnet nur mit Passphrase (`with_encryption_passphra
    - `pub enum SameDevicePolicy { Allow, Warn, Reject }`
    - `pub struct KeyResolveContext<'a> { pub data_dir: &'a Path, pub same_device: SameDevicePolicy }`
    - `pub trait KeyProvider: Send + Sync { fn secret(&self, ctx: &KeyResolveContext<'_>) -> std::result::Result<SecretString, contextra_types::ContextraError>; }` (liefert direkt `ContextraError`, da `CryptoError` kein `CapabilityUnsupported` oder `PolicyViolation` kennt und `contextra-crypto` bereits von `contextra-types` abhängt). Das Geheimnis durchläuft unverändert Argon2id und `keys.hdr`, das Format bleibt gleich.
-2. **Lieferumfang:** `PassphraseProvider`, `CredentialFileProvider`, `CallbackKeyProvider` (Closure `Fn() -> Result<SecretString, ContextraError> + Send + Sync` für OEM-Anbindungen an DPAPI, PKCS#11 oder Keyrings) und **`Tpm2`** via TPM2 Signed PCR Policies (`systemd-pcrlock` / `systemd-creds --tpm2-public-key`, `SPEC §9.1`, `D-203`). `CredentialFileProvider` liest ein Geheimnis von mindestens 32 Zufallsbytes (64 Hex-Zeichen) aus einer Datei, die erst zur Laufzeit existiert.
+2. **Lieferumfang:** `PassphraseProvider`, `CredentialFileProvider`, `CallbackKeyProvider` (Closure `Fn() -> Result<SecretString, ContextraError> + Send + Sync` für OEM-Anbindungen an DPAPI, PKCS#11 oder Keyrings). Eine eigene TPM-Anbindung ist gestrichen (`D-242`): Wer Hardwarebindung will, nutzt `systemd-creds` mit `CredentialFileProvider`. `CredentialFileProvider` liest ein Geheimnis von mindestens 32 Zufallsbytes (64 Hex-Zeichen) aus einer Datei, die erst zur Laufzeit existiert.
 3. **TOCTOU-feste Fail-closed-Prüfung in `CredentialFileProvider` (ohne `unsafe`):**
    - Existierenden Vorfahren von `data_dir` bestimmen und kanonisieren.
    - Credential-Datei öffnen und **auf dem offenen `File`-Deskriptor** `file.metadata()` prüfen: reguläre Datei (`is_file()`), Rechte für Gruppe oder andere verboten (`mode & 0o077 == 0`), Gerätevergleich (`dev()`) gegen `data_dir`.
@@ -25,7 +25,7 @@ Ein verschlüsselter Store öffnet nur mit Passphrase (`with_encryption_passphra
 4. **Dreistufige Hierarchie & Geheimniswechsel (`D-203`, `D-207`):** `Wurzel → Epochen-Schlüssel (neu je Widerruf) → Store-DEK / Subject-DEK`. `Contextra::change_passphrase(&self, old: &dyn KeyProvider, new: &dyn KeyProvider) -> Result<(), ContextraError>` verpackt die Schlüsselhierarchie neu; Daten bleiben unberührt.
 5. Kein stiller Rückfall auf unverschlüsselt oder auf eine andere Quelle.
 6. Der Schlüssel kommt nie aus einer Umgebungsvariablen der Bibliothek, nie ins Log und nie in eine Fehlermeldung.
-7. **Notfallzugang & Offline-Recovery-Slot (`SPEC §9.1`, `D-203`):** Gegen TPM2-OTA-Lockout trägt `keys.hdr` zusätzlich einen **Offline-Recovery-Slot** (neben dem Offline-Backup des Geheimnisses für Ersatzhardware). `ctx_emergency_wipe` (`D-190`, `D-204`) vernichtet sämtliche Slots in `keys.hdr` einschließlich des Offline-Recovery-Slots sowie `keys/subjects.kdb`.
+7. **Notfallzugang & Offline-Recovery-Slot (`SPEC §9.1`, `D-203`):** Für den Verlust des Geheimnisses trägt `keys.hdr` zusätzlich einen **Offline-Recovery-Slot** (neben dem Offline-Backup des Geheimnisses für Ersatzhardware).
 8. **Windows:** `PassphraseProvider` und eigene Umsetzungen von `KeyProvider` gehen wie unter Linux, etwa mit einem Geheimnis aus DPAPI. `CredentialFileProvider` meldet `CapabilityUnsupported`, solange Rechte und Gerät dort nicht geprüft werden können. Er überspringt keine Prüfung.
 
 ## Grenzen

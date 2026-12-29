@@ -2,15 +2,17 @@
 
 > Beschreibend (Rang 6). Verbindlich sind [`SPEC §9.2`](SPEC.md) und `§9.2.1`; offene Arbeit steht in [`BACKLOG.md`](../BACKLOG.md). Diese Anleitung ist keine Rechtsberatung und sagt **keine DSGVO-Konformität** zu. Ein externes Audit liegt nicht vor.
 >
-> **Stand 2026-12-24, vor 1.0.** Die Löschkriterien `L-1` bis `L-9` sind nicht vollständig nachgewiesen. „Ist“ heißt: am Code nachgelesen (Datei:Zeile), nicht in jedem Fall ausgeführt. Zeilennummern gelten für diesen Stand.
+> **Stand 2026-12-29, vor 1.0.** Die Löschkriterien `L-1` bis `L-10` sind nicht vollständig nachgewiesen. „Ist“ heißt: am Code nachgelesen (Datei:Zeile), nicht in jedem Fall ausgeführt. Zeilennummern stammen vom 2026-12-24 und können verschoben sein.
 
 ## 1. Was eine Löschung heute tut (Ist)
 
 | Aufruf | Wirkung | Beleg |
 | --- | --- | --- |
 | `contextra erase <QUELLE>` (`--stage purged`, Standard), `Contextra::delete_source`, `Contextra::erase_batch`, MCP `contextra_erase` | Entfernt die Quelle aus den aktiven Dateien im `data_dir` und durchsucht bei Klartextspeicher stichprobenartig nach ihr | `crates/contextra/src/erase.rs:1-8` |
-| `contextra delete <QUELLE>` | 0.x-Schreibweise: entfernt ebenfalls physisch | `crates/contextra-cli/src/commands.rs:120-134` |
-| `erase --stage retired`, MCP `contextra_delete` | Nur Ausblenden; die Bytes bleiben bis zu einem Löschlauf oder `purge` | `crates/contextra/src/erase.rs:65-66` |
+| `erase --stage crypto-erased` | Nur im verschlüsselten Store: widerruft die Schlüssel der Dokumente. Ersetzt `purged` nicht; Kopien mit altem Schlüsselstand bleiben lesbar | `crates/contextra-cli/src/commands.rs`, `erase` |
+| `contextra drop-collection`, `contextra erase-tenant`, MCP `contextra_drop_collection` | Löscht eine ganze Sammlung oder alle Sammlungen eines Mandanten; ohne Plattenprüfung und ohne eigenen Löschbeleg (`B-737f`) | `crates/contextra-mcp/src/tools_crud.rs` |
+| `contextra hold`, MCP `contextra_hold_set` | Sperrt ein Dokument gegen Löschung und Fristlauf (`D-231`); gelöscht wird nach dem Aufheben | `crates/contextra-cli/src/lib.rs` |
+| `contextra delete <QUELLE>`, `erase --stage retired`, MCP `contextra_delete` | Nur Ausblenden; die Bytes bleiben bis zu einem Löschlauf oder `purge` | `crates/contextra/src/erase.rs:65-66` |
 | `contextra purge`, `Contextra::purge` | Entfernt alle zurückgezogenen Quellen und überschriebenen Fassungen | `crates/contextra/src/lib.rs:381-386`, `crates/contextra-cli/src/commands.rs:259` |
 | `erase --resume`, `Contextra::resume_erasures` | Setzt angenommene, offene Löschungen fort; ein geöffneter Prozess tut das auch selbst | `crates/contextra-engine/src/engine.rs:379` |
 | `contextra verify-erased <QUELLE>` | Prüft Löschbeleg und Bestand: Exit `0` belegt, `3` unbekannt, `7` vorhanden oder offen | `crates/contextra-cli/src/commands.rs:322-326` |
@@ -27,10 +29,9 @@ Die MCP-Löschwerkzeuge sind über `contextra mcp --allow-write --allow-erase` (
 
 ## 2. Was sie nicht tut (Ist)
 
-- **Keine Kryptolöschung.** `--stage crypto_erased` wird abgelehnt (`crates/contextra-cli/src/commands.rs:181-187`). Neue verschlüsselte Stores führen zwar eine Schlüsselregistratur, aber nur für den Store-Schlüssel; Schlüssel je Dokument werden nicht angelegt und nichts wird widerrufen (`crates/contextra-store/src/lsm/keys.rs:1-10`, `B-573`, `D-229`).
-- **Kein signierter Löschbeleg im Produkt.** `DeletionProofV4` existiert nur in `contextra-crypto`; Store, Engine, Fassade und CLI erzeugen und prüfen keinen (`rg sign_deletion_proof crates`).
-- **Kein Legal Hold.** Es gibt den Status `Restricted` als Typ, aber keinen Aufruf, der eine Sperre setzt. Wer aufbewahren muss, darf nicht löschen lassen; auch der Fristlauf kennt keine Ausnahme.
-- **Keine Löschung einer Collection.** MCP `contextra_drop_collection` meldet „nicht unterstützt“ (`crates/contextra-mcp/src/tools_crud.rs:95-99`).
+- **Kein Schutz vor zurückgespielten Sicherungen** (Abschnitt 4.3, `B-782`).
+- **Kein signierter Löschbeleg.** Bewusst gestrichen (`D-242`): Der Betreiber würde sich selbst bestätigen.
+- **Kein Abgleich mit der Quelle.** Eine im Dateiserver gelöschte Datei bleibt in Contextra, bis sie hier gelöscht wird (Soll, `B-1204`).
 - **Keine Suche nach Personen** (Abschnitt 4.2) und kein Export.
 - **Nicht durchgehend absturzgeprüft.** Offene Aufträge werden fortgesetzt, aber die Abnahme gegen das Release-Binary mit `SIGKILL` ist noch nicht vollständig grün (`B-1003`, `B-1004`).
 
@@ -51,7 +52,7 @@ Die Bibliothek hat keinen eigenen Takt für zurückgezogene Quellen. Die Frist (
 - Eigene Anwendung: Scheduler mit `PurgeSchedule` betreiben.
 - `contextra mcp` und `contextra-mcp-server` rufen ihn selbst, solange sie laufen (`crates/contextra-mcp/src/server.rs:112-122`).
 - CLI: nur `ingest`, `search`, `delete` und `erase` prüfen die Frist beiläufig (`crates/contextra-cli/src/commands.rs:47,90,110,134,224`). Ohne Dauerprozess `contextra purge` zeitgesteuert starten, mit Abstand zur Frist.
-- CLI und MCP rechnen fest mit 7 Tagen; 24 h sind dort nicht wählbar (`B-812`).
+- CLI und MCP rechnen mit 7 Tagen, mit `--profile regulated` mit 24 Stunden.
 - Läuft kein Prozess, gibt es keine Zusage; der nächste Aufruf holt nach.
 
 Unabhängig davon verdichtet ein geöffneter Store eigene Grabsteine und Altfassungen zur Frist. Das ersetzt den Fristlauf nicht; bekannte Reste: `B-599`, `B-761`.
@@ -64,8 +65,8 @@ Gelöscht wird nach Quelle oder Dokumentschlüssel. Welche Quellen eine Person b
 
 - `keys.hdr` und `keys/subjects.kdb` liegen **im** `data_dir`. Eine Kopie des Verzeichnisses enthält sie mit; wer die Passphrase oder Schlüsseldatei hat, liest auch später gelöschte Daten aus der Kopie.
 - Schlüsseldatei oder Passphrase getrennt von den Sicherungen aufbewahren. Eine Schlüsseldatei im `data_dir` wird abgelehnt; dasselbe Gerät löst in CLI und MCP nur eine Warnung aus (`crates/contextra-crypto/src/provider.rs:180-194`, `crates/contextra-mcp/src/key_source.rs:83-86`). Ohne Schlüsselquelle speichert Contextra im Klartext.
-- Weil es keine Kryptolöschung gibt, macht die Trennung eine alte Sicherung **nicht** unlesbar. Eine Aufbewahrungs- und Löschregel für Sicherungen ist nötig.
-- **Nach jeder Wiederherstellung** sind spätere Löschungen rückgängig. Einen automatischen Nachlauf gibt es nicht (das in `SPEC §9.2` genannte `ErasureLedger` ist Soll). Der Betreiber führt außerhalb des `data_dir` eine Liste gelöschter Quellen, löscht sie vor der Freigabe erneut und prüft mit `verify-erased`.
+- Der Schlüsselwiderruf wirkt nicht auf Sicherungen, die `keys/` von damals enthalten. Die Trennung macht eine alte Sicherung **nicht** unlesbar. Eine Aufbewahrungs- und Löschregel für Sicherungen ist nötig.
+- **Nach jeder Wiederherstellung** sind spätere Löschungen rückgängig. Einen automatischen Nachlauf gibt es nicht (die Löschliste ist Soll, `B-782`). Der Betreiber führt außerhalb des `data_dir` eine Liste gelöschter Quellen, löscht sie vor der Freigabe erneut und prüft mit `verify-erased`.
 - **Sichern** (`D-229`): das ganze `data_dir` samt `keys/`, bei geschlossenem Store. **Zurückspielen** nur als Ganzes; Daten und Schlüsseldateien verschiedener Stände nie mischen. Schlüsseldateien nicht zusätzlich einzeln kopieren. Aufbewahrungsdauer der Sicherungen höchstens so lang wie die zugesagte Löschfrist. Ohne Sicherung macht der Verlust von `keys/subjects.kdb` den ganzen Store unlesbar.
 
 ### 4.4 System
@@ -89,7 +90,7 @@ Die folgenden Hinweise dienen der technischen und organisatorischen Einordnung b
 
 - **Rollenabgrenzung (reine On-Premise-Software):** Contextra ist eine lokal eingebettete Bibliothek bzw. On-Premise-Software ohne Telemetrie, ohne Fernwartung, ohne Cloud-Steuerungsebene und ohne Key-Escrow. Der Hersteller erhält keinen Zugriff auf Daten, Schlüssel oder Systeme des Betreibers und handelt nicht als Auftragsverarbeiter. Rechtsgrundlagen, Betroffenenrechte, Aufbewahrungs- und Löschkonzept liegen vollständig beim Betreiber (sowie ggf. bei von ihm angebundenen externen Inferenzdiensten, Abschnitt 4.5).
 - **§ 35 Abs. 1 BDSG unanwendbar:** Bei regulärem digitalem RAG- und Datenbankbetrieb (elektronische, automatisierte Datenverarbeitung) greift die Ausnahme des § 35 Abs. 1 BDSG („nicht automatisierte Datenverarbeitung“ bzw. unverhältnismäßig hoher Aufwand aufgrund der besonderen Art der Speicherung) grundsätzlich **nicht**. Ein Verzicht auf die physische Löschung im `data_dir` lässt sich nicht auf § 35 Abs. 1 BDSG stützen.
-- **Gesetzliche Aufbewahrungsfristen (BEG IV):** Seit dem Vierten Bürokratieentlastungsgesetz (BEG IV) beträgt die handels- und steuerrechtliche Aufbewahrungsfrist für **Buchungsbelege** grundsätzlich **8 Jahre** (statt zuvor 10 Jahre; § 257 HGB, § 147 AO; andere Unterlagen wie Jahresabschlüsse und Handelsbücher weiterhin 10 Jahre, Geschäftsbriefe 6 Jahre). Da Contextra noch keinen `Legal Hold` unterstützt (Abschnitt 2), darf der Betreiber aufbewahrungspflichtige Unterlagen nicht dem automatischen oder manuellen Löschpfad aussetzen und muss sie organisatorisch getrennt bzw. in geeigneten Archivsystemen vorhalten.
+- **Gesetzliche Aufbewahrungsfristen (BEG IV):** Seit dem Vierten Bürokratieentlastungsgesetz (BEG IV) beträgt die handels- und steuerrechtliche Aufbewahrungsfrist für **Buchungsbelege** grundsätzlich **8 Jahre** (statt zuvor 10 Jahre; § 257 HGB, § 147 AO; andere Unterlagen wie Jahresabschlüsse und Handelsbücher weiterhin 10 Jahre, Geschäftsbriefe 6 Jahre). Contextra ist kein Archiv. Ein Hold sperrt einzelne Dokumente gegen Löschung, ersetzt aber keine revisionssichere Aufbewahrung; aufbewahrungspflichtige Unterlagen gehören in ein geeignetes Archivsystem.
 - **EU AI Act — Log-Aufbewahrung (6 Monate):** Die Pflicht zur mindestens **6-monatigen Aufbewahrung** automatisch erzeugter Logs (Art. 12, Art. 19, Art. 26 Abs. 6 Verordnung (EU) 2024/1689) gilt **nur für Hochrisiko-KI-Systeme** (ab dem **02.12.2027**). Allgemeine RAG-Einsätze außerhalb des Hochrisiko-Bereichs fallen nicht automatisch darunter; die Einstufung des Gesamtsystems obliegt dem Betreiber.
 
 ## 5. Alarme
@@ -108,4 +109,4 @@ Die folgenden Hinweise dienen der technischen und organisatorischen Einordnung b
 
 ## 6. Soll (nicht zugesagt, nicht verfügbar)
 
-Kryptolöschung je Dokument, signierter und extern prüfbarer Löschbeleg, Legal Hold, Löschung ganzer Collections, Profilwahl für 24 h, konfigurierbare Aufbewahrung der Löschbelege (`B-764`) und Löschnachlauf nach Wiederherstellung. Stand: [`BACKLOG.md`](../BACKLOG.md), Abschnitt „Löschkette“.
+Löschliste mit Nachlauf nach Rücksicherung (`B-782`), Löschabgleich mit der Quelle (`B-1204`), Personensuche mit bestätigter Trefferliste (`B-766`), Server mit eigenem Fristtakt (`B-1202`). Stand: [`BACKLOG.md`](../BACKLOG.md).
