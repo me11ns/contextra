@@ -478,11 +478,25 @@ impl CollectionHandle {
         if finding == DiskFinding::SealOnly {
             return self.record_disk_check(doc_keys, finding).await;
         }
+        let ids: BTreeSet<_> = doc_keys
+            .iter()
+            .map(|doc| (self.tenant, self.col, doc.clone()))
+            .collect();
+        let open = self.unfinished(&ids).await?;
         let mut found = Vec::new();
         let mut unchecked = Vec::new();
-        for doc_key in doc_keys {
-            match marks.coverage(&(self.tenant, self.col, doc_key.clone())) {
+        let mut later = Vec::new();
+        for id in ids {
+            let doc_key = &id.2;
+            match marks.coverage(&id) {
                 ScanCoverage::NotErased => {}
+                // Ohne Beleg fände der Befund nichts, woran er haften kann (`B-749c`): Die
+                // Wiederaufnahme sucht nach dem Abschluss erneut.
+                ScanCoverage::Searched if open.contains(&id) => later.push(id),
+                // Ein Rest ohne eigene Textmarke in der Suche: nicht nachholbar, der Scan
+                // bleibt offen.
+                ScanCoverage::Unsearched
+                    if finding == DiskFinding::Residue && open.contains(&id) => {}
                 ScanCoverage::Searched => found.push(doc_key.clone()),
                 ScanCoverage::Unsearched if finding == DiskFinding::Residue => {
                     found.push(doc_key.clone());
@@ -494,7 +508,47 @@ impl CollectionHandle {
         }
         self.record_disk_check(&found, finding).await?;
         self.record_disk_check(&unchecked, DiskFinding::NotCheckable)
-            .await
+            .await?;
+        if later.is_empty() {
+            return Ok(());
+        }
+        let mut check = self.erasure.resume_check.lock().await;
+        check.marks.extend(marks.clone());
+        for id in later {
+            self.erasure.awaiting_scan.lock().insert(id.clone());
+            check.docs.insert(id);
+        }
+        // Der Auftrag kann inzwischen beendet sein; dann wird sofort gesucht.
+        self.finish_resume_check(&mut check).await
+    }
+
+    /// Die Dokumente aus `ids`, deren Löschung noch offen ist: Auftrag, fehlender Beleg oder
+    /// stehende Absicht.
+    async fn unfinished(
+        &self,
+        ids: &BTreeSet<(TenantId, CatalogColId, DocKey)>,
+    ) -> Result<BTreeSet<(TenantId, CatalogColId, DocKey)>> {
+        let open = self.storage.erasure_kernel().open_jobs();
+        let unreceipted = self.storage.completed_erasures().await;
+        let mut out = BTreeSet::new();
+        for id in ids {
+            let (tenant, col, doc) = id;
+            let manifest = manifest_key(*tenant, *col, doc);
+            let intent = intent_key(*tenant, *col, doc);
+            if open.iter().any(|job| job.scope.keys.contains(&manifest))
+                || unreceipted
+                    .iter()
+                    .any(|job| job.scope.keys.contains(&manifest))
+                || self
+                    .storage
+                    .get_tracked(TxId::new(0), &intent)
+                    .await?
+                    .is_some()
+            {
+                out.insert(id.clone());
+            }
+        }
+        Ok(out)
     }
 
     /// Ändert vorhandene Löschbelege in einem Commit.
@@ -948,26 +1002,8 @@ impl CollectionHandle {
         }
         // Ein Auftrag ohne Beleg: Der Befund fände nichts, woran er haften kann, und der
         // später geschriebene Beleg gälte nur nach dem Siegel.
-        let open = self.storage.erasure_kernel().open_jobs();
-        let unreceipted = self.storage.completed_erasures().await;
-        for (tenant, col, doc) in &check.docs {
-            let manifest = manifest_key(*tenant, *col, doc);
-            if open.iter().any(|job| job.scope.keys.contains(&manifest))
-                || unreceipted
-                    .iter()
-                    .any(|job| job.scope.keys.contains(&manifest))
-            {
-                return Ok(());
-            }
-            let intent = intent_key(*tenant, *col, doc);
-            if self
-                .storage
-                .get_tracked(TxId::new(0), &intent)
-                .await?
-                .is_some()
-            {
-                return Ok(());
-            }
+        if !self.unfinished(&check.docs).await?.is_empty() {
+            return Ok(());
         }
         let root = self.storage.data_path().to_path_buf();
         let (mut marks, mut hits) = scan(root.clone(), check.marks.clone()).await?;
