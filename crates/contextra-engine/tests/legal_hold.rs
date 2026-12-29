@@ -390,3 +390,85 @@ async fn purge_retired_laesst_gehaltene_dokumente_aus() {
     drop(col);
     engine.close().await.unwrap();
 }
+
+/// `set_hold` und `erase` desselben Dokuments gleichzeitig: Ein erfolgreich gesetzter Hold und
+/// eine als `Purged` gemeldete Löschung schließen sich aus.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gleichzeitiger_hold_und_erase_melden_nie_beide_erfolg() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, col) = open_with(cfg(dir.path(), false)).await;
+    for i in 0..24u32 {
+        let doc = format!("rennen-{i}");
+        col.insert(write(&doc, CANARY, 1, ExpectedVersion::Absent))
+            .await
+            .unwrap();
+        let hold = {
+            let (col, doc) = (col.clone(), doc.clone());
+            async move { col.set_hold(&key(&doc), "az-1", "az").await }
+        };
+        let loeschung = {
+            let (col, doc) = (col.clone(), doc.clone());
+            async move { erase(&col, &doc).await }
+        };
+        // Abwechselnd zuerst gestartet, damit beide Reihenfolgen vorkommen können.
+        let (hold, stufe) = if i % 2 == 0 {
+            let a = tokio::spawn(hold);
+            let b = tokio::spawn(loeschung);
+            (a.await.unwrap(), b.await.unwrap())
+        } else {
+            let b = tokio::spawn(loeschung);
+            let a = tokio::spawn(hold);
+            (a.await.unwrap(), b.await.unwrap())
+        };
+        let beleg = col.erasure_evidence(&key(&doc)).await.unwrap();
+        match (hold, stufe.unwrap()) {
+            (Ok(()), EraseStage::Restricted) => {
+                assert_eq!(beleg, ErasureEvidence::Restricted, "{doc}");
+                col.release_hold(&key(&doc), "az-1").await.unwrap();
+                let beleg = col.erasure_evidence(&key(&doc)).await.unwrap();
+                assert!(
+                    matches!(beleg, ErasureEvidence::Purged { .. }),
+                    "{doc}: {beleg:?}"
+                );
+            }
+            (
+                Err(ContextraError::NotFound(_) | ContextraError::Conflict(_)),
+                EraseStage::Purged,
+            ) => {
+                assert!(
+                    matches!(beleg, ErasureEvidence::Purged { .. }),
+                    "{doc}: {beleg:?}"
+                );
+            }
+            (hold, stufe) => panic!("{doc}: Hold {hold:?}, Löschung {stufe:?}, {beleg:?}"),
+        }
+        assert_eq!(texts(&col, &doc).await, None, "{doc}");
+    }
+    drop(col);
+    engine.close().await.unwrap();
+    assert!(!holds_bytes(dir.path(), CANARY), "Rest nach den Löschungen");
+}
+
+/// Ein Hold, der erst nach Annahme einer noch offenen Löschung kommt, meldet keinen Erfolg.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hold_waehrend_offener_loeschung_wird_abgewiesen() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, col) = setup(dir.path(), false).await;
+    let pin = engine.storage().pin_current();
+    assert_eq!(erase(&col, "a").await.unwrap(), EraseStage::Purging);
+    let hold = col.set_hold(&key("a"), "zu-spaet", "az").await;
+    assert!(
+        matches!(
+            hold,
+            Err(ContextraError::Conflict(_) | ContextraError::NotFound(_))
+        ),
+        "{hold:?}"
+    );
+    drop(pin);
+    engine.resume_erasures().await.unwrap();
+    let beleg = col.erasure_evidence(&key("a")).await.unwrap();
+    assert!(matches!(beleg, ErasureEvidence::Purged { .. }), "{beleg:?}");
+    drop(col);
+    engine.close().await.unwrap();
+    assert!(!holds_bytes(dir.path(), CANARY), "Rest nach dem Abschluss");
+}

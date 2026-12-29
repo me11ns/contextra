@@ -18,7 +18,7 @@ use contextra_crypto::{
 use contextra_engine::relations::ChunkRelations;
 use contextra_engine::{
     CollectionHandle, DerivedPolicy, DocumentWrite, Engine, EngineConfig, EraseOptions, EraseStage,
-    ErasureEvidence, ExpectedVersion, IngestChunk,
+    ErasureEvidence, ExpectedVersion, IngestChunk, Principal, ScopeOpts,
 };
 use contextra_ports::{Vfs, VfsOpenOptions, WalOp};
 use contextra_store::csg2::{decode_csg2_text, Csg2Reader};
@@ -30,7 +30,7 @@ use contextra_store::sstable::{BlockCache, SstableReader};
 use contextra_store::wal::mfw5::{encode_batch_payload, scan_segment_readonly};
 use contextra_store::{LsmConfig, StoreEnv, StoreIo};
 use contextra_testkit::crash_vfs::CrashVfs;
-use contextra_types::{AwaitLevel, DeploymentProfile, TenantId};
+use contextra_types::{AwaitLevel, CollectionName, ContextraError, DeploymentProfile, TenantId};
 
 use super::support::{key, name};
 
@@ -141,7 +141,12 @@ impl Umgebung {
     }
 }
 
-fn chunk(text: String, vector: Vec<f32>, section: &str, meta: Option<&str>) -> IngestChunk {
+pub(crate) fn chunk(
+    text: String,
+    vector: Vec<f32>,
+    section: &str,
+    meta: Option<&str>,
+) -> IngestChunk {
     IngestChunk {
         chunk_index: 0,
         section_id: section.to_string(),
@@ -155,7 +160,7 @@ fn chunk(text: String, vector: Vec<f32>, section: &str, meta: Option<&str>) -> I
     }
 }
 
-fn dokument(doc: &str, uri: &str, chunk: IngestChunk) -> DocumentWrite {
+pub(crate) fn dokument(doc: &str, uri: &str, chunk: IngestChunk) -> DocumentWrite {
     DocumentWrite {
         collection: name(),
         doc_key: key(doc),
@@ -172,21 +177,9 @@ fn dokument(doc: &str, uri: &str, chunk: IngestChunk) -> DocumentWrite {
     }
 }
 
-/// Quelle (in SSTable und WAL), Ableitung und Nachbar.
-pub(crate) async fn befuellen(engine: &Engine, col: &CollectionHandle) {
-    let quelle = |fassung: &str| {
-        dokument(
-            QUELLE,
-            URI,
-            chunk(
-                format!("{TEXT} und {TERM} {fassung}"),
-                VEKTOR.to_vec(),
-                SECTION,
-                Some(META),
-            ),
-        )
-    };
-    col.upsert(dokument(
+/// Ein Dokument ohne Kanarien.
+pub(crate) fn nachbar_dokument() -> DocumentWrite {
+    dokument(
         NACHBAR,
         "mem://nachbar",
         chunk(
@@ -195,9 +188,37 @@ pub(crate) async fn befuellen(engine: &Engine, col: &CollectionHandle) {
             "s",
             None,
         ),
-    ))
-    .await
-    .unwrap();
+    )
+}
+
+/// Quelle (in SSTable und WAL), Ableitung und Nachbar.
+pub(crate) async fn befuellen(engine: &Engine, col: &CollectionHandle) {
+    befuellen_in(engine, col, &name()).await;
+}
+
+/// Wie [`befuellen`] in der Collection `sammlung`, zu der `col` gehört.
+pub(crate) async fn befuellen_in(
+    engine: &Engine,
+    col: &CollectionHandle,
+    sammlung: &CollectionName,
+) {
+    let in_sammlung = |mut doc: DocumentWrite| {
+        doc.collection = sammlung.clone();
+        doc
+    };
+    let quelle = |fassung: &str| {
+        in_sammlung(dokument(
+            QUELLE,
+            URI,
+            chunk(
+                format!("{TEXT} und {TERM} {fassung}"),
+                VEKTOR.to_vec(),
+                SECTION,
+                Some(META),
+            ),
+        ))
+    };
+    col.upsert(in_sammlung(nachbar_dokument())).await.unwrap();
     col.upsert(quelle("alt")).await.unwrap();
     let mut abgeleitet = chunk(
         DERIVED_TEXT.to_string(),
@@ -211,9 +232,13 @@ pub(crate) async fn befuellen(engine: &Engine, col: &CollectionHandle) {
     }
     .attach(&mut abgeleitet)
     .unwrap();
-    col.upsert(dokument(ABLEITUNG, "mem://ableitung", abgeleitet))
-        .await
-        .unwrap();
+    col.upsert(in_sammlung(dokument(
+        ABLEITUNG,
+        "mem://ableitung",
+        abgeleitet,
+    )))
+    .await
+    .unwrap();
     contextra_ports::StorageEngine::flush(&**engine.storage())
         .await
         .unwrap();
@@ -223,6 +248,16 @@ pub(crate) async fn befuellen(engine: &Engine, col: &CollectionHandle) {
 
 /// Löscht die Quelle samt Ableitung bis `Purged`.
 pub(crate) async fn loeschen(col: &CollectionHandle) -> contextra_types::Result<()> {
+    for stufe in loeschen_stufen(col).await? {
+        assert_eq!(stufe, EraseStage::Purged);
+    }
+    Ok(())
+}
+
+/// Verlangt `Purged` für die Quelle samt Ableitung und liefert die erreichte Stufe je Dokument.
+pub(crate) async fn loeschen_stufen(
+    col: &CollectionHandle,
+) -> contextra_types::Result<Vec<EraseStage>> {
     let options = EraseOptions {
         derived: DerivedPolicy::Cascade,
         ..EraseOptions::default()
@@ -230,11 +265,10 @@ pub(crate) async fn loeschen(col: &CollectionHandle) -> contextra_types::Result<
     let items = col
         .erase_batch_with_options(vec![key(QUELLE)], AwaitLevel::Purged, &options)
         .await?;
-    for item in items {
-        let outcome = item.outcome?;
-        assert_eq!(outcome.stage, EraseStage::Purged, "{outcome:?}");
-    }
-    Ok(())
+    items
+        .into_iter()
+        .map(|item| item.outcome.map(|o| o.stage))
+        .collect()
 }
 
 /// Befund des Scanners.
@@ -600,6 +634,22 @@ pub(crate) async fn pruefe_bestand(
 
 pub(crate) async fn sichtbar(col: &CollectionHandle, doc: &str) -> bool {
     super::support::texts(col, doc).await.is_some()
+}
+
+/// Wie [`sichtbar`] für einen anderen Mandanten.
+pub(crate) async fn sichtbar_fuer(col: &CollectionHandle, tenant: TenantId, doc: &str) -> bool {
+    match col
+        .get(
+            &key(doc),
+            &Principal::for_tenant(tenant),
+            ScopeOpts::default(),
+        )
+        .await
+    {
+        Ok(_) => true,
+        Err(ContextraError::NotFound(_)) => false,
+        Err(e) => panic!("get({doc}): {e}"),
+    }
 }
 
 /// Wartet ohne eigenen Löschaufruf, bis kein Auftrag und keine Absicht mehr offen ist.
