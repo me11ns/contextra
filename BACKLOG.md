@@ -21,7 +21,7 @@ Stand beim Anhalten auf Wunsch des Besitzers. `main` = Code von `f045851f5` plus
 
 ### Zweige in Reihenfolge der Integration
 
-**Übernommen auf `wt/integ` (2026-12-29), noch nicht auf `main`:** Nr. 12 `wt/opt-messen`, Nr. 1 `wt/fix-purge` (`B-749a`, `B-749b`), Nr. 2 `wt/fix-ci` samt Fix für `B-770`. Offen bleibt ein CI-Lauf für die Windows-, macOS- und Miri-Schritte. Die Nummern der übrigen Zweige bleiben.
+**Übernommen auf `wt/integ` (2026-12-29), noch nicht auf `main`:** Nr. 12 `wt/opt-messen`, Nr. 1 `wt/fix-purge` (`B-749a`, `B-749b`), Nr. 2 `wt/fix-ci` samt Fix für `B-770`. Offen bleibt ein CI-Lauf für die Windows-, macOS- und Miri-Schritte. Außerdem übernommen und unter Linux geprüft: `wt/b781` (`B-781` Engine, `B-749d`), `wt/scheintests`, Nr. 9 `wt/opt-fassade` (`B-827`, `B-828`) und `wt/mcp-beleg` (`B-776`, `B-781` Fassade). Die Nummern der übrigen Zweige bleiben; ihre Konfliktfreiheit ist gegen den neuen Stand nicht erneut simuliert.
 
 Simuliert mit `git merge-tree` am 2026-12-28: in dieser Reihenfolge kein Textkonflikt. Ob der gemeinsame Stand übersetzt, ist offen.
 
@@ -33,7 +33,6 @@ Simuliert mit `git merge-tree` am 2026-12-28: in dieser Reihenfolge kein Textkon
 | 6 | `wt/rf-vector` | −660 Zeilen, alter `ScalarQuantizer` weg | mit und ohne `rabitq,adaptive-ef` |
 | 7 | `wt/rf-engine` | ein Vorbereitungsweg für Klartext und versiegelt | `commit::prepare`, Rot-Probe der zwei neuen Tests |
 | 8 | `wt/opt-ingest` | −1.288 Zeilen Ingest | **Differenztest alt gegen neu zuerst**, in `../contextra-wt/opt-ingest/target/diff-ingest`: `cargo test --manifest-path target/diff-ingest/Cargo.toml --release --offline -- --nocapture`. Jede Abweichung ist ein Fehler im neuen Stand, bis das Gegenteil belegt ist |
-| 9 | `wt/opt-fassade` | gemeinsamer MCP-Serverlauf, `B-827` (Löschstatus unter Hold), `B-828` (Löschfrist-Profil), nicht lesbare Dateien nie sauber | neue Tests einmal ohne Fix; `output_safety`, `ps_loeschen` |
 | 10 | `wt/opt-simdsys` | −60 Zeilen, Tests gegen das echte Betriebssystem | AVX-512 und `aarch64` übersetzen, Rot-Probe |
 | 11 | `wt/rf-types` | −1.204 Zeilen | `cargo check --workspace --all-targets`, zuletzt, weil alles neu baut |
 | 13 | `wt/plattenfehler` | Prüfstand für echte Plattenfehler (`B-528`, `B-219`), 74 Fälle gegen das Release-Binary: Schreibfehler, verschluckte Schreibvorgänge, unlesbare Blöcke, volle Platte, Stromausfall je Sicherungsgrenze; klar und verschlüsselt | 18 Tests ohne root grün, **noch kein Lauf mit root**. Vor dem ersten root-Lauf die Sicherungen in `geraet.sh` gegenlesen, dann nur `^eio-schreiben-regulaer`, dann alle (grob 1,5 Stunden). Befehle und Bedeutung von UNGÜLTIG: `tools/README.md` auf dem Zweig. Es fehlen LazyFS und echte Stromtrennung |
@@ -42,23 +41,20 @@ Simuliert mit `git merge-tree` am 2026-12-28: in dieser Reihenfolge kein Textkon
 
 ### Danach
 
-1. **`B-781` (P1, Löschkette, Code in `contextra-engine`):** Legal Hold auf eine Quelle meldet Erfolg, schützt aber ein ausgeblendetes Dokument unter anderem Schlüssel nicht; `purge` entfernt es. Roter Test zuerst.
-2. **`B-749d` (P1, vermutet):** `purge_retired` kann bei offener alter Fassung einer Ableitung `Purged` melden.
-3. **Fehlende Tests der Löschkette** (Durchsicht 2026-12-28, Zuordnung nur gelesen): Siegelbedingungen `all_zero_remaining` und `!missing_or_disabled` (`contextra-store/src/erasure/seal.rs`) sowie `crypto_erased` nur mit `sealed_since_genesis` fing kein Test; EIO/ENOSPC an jeder Operation der Löschung; Hold gleichzeitig mit `erase`; `drop_collection`/`erase_tenant` mit Absturz an jeder Operation und verschlüsselt; Bitfehler in einer SSTable, dann löschen oder verdichten.
-4. **Scheintests ersetzen:** `crash_kill_durability.rs` (sucht `*.log` statt `*.wal`), `sstable_audit.rs` (`Ok(None)` nach Bitfehler gilt als bestanden), `chaos_matrix.rs`, `layer_conformance_selftest.rs` und `erasure_ports.rs` (prüfen einen nachgebauten Kern), `loom_gate.rs` (prüft den ungenutzten `HoldCoordinator`-Weg), `commit_flusher_window_single_writer.rs` (Option ohne Wirkung).
-5. **Dateigrößen-Gate:** rot mit 21 Dateien, nach den Paketen voraussichtlich 18. Grenze nicht anheben; Store-Dateien schrumpfen mit M-4g bis N-2, den Rest danach aufteilen.
-6. **`B-631`:** `.yaml`, `.toml`, `.csv` mit `# `-Zeile landen als Markdown im Index; erst mit dem nächsten Sprung der `CHUNKER_VERSION` beheben.
+1. **Fehlende Tests der Löschkette** (Durchsicht 2026-12-28, Zuordnung nur gelesen): Siegelbedingungen `all_zero_remaining` und `!missing_or_disabled` (`contextra-store/src/erasure/seal.rs`) sowie `crypto_erased` nur mit `sealed_since_genesis` fing kein Test; EIO/ENOSPC an jeder Operation der Löschung; Hold gleichzeitig mit `erase`; `drop_collection`/`erase_tenant` mit Absturz an jeder Operation und verschlüsselt; Bitfehler in einer SSTable, dann löschen oder verdichten.
+2. **Scheintests ersetzen:** `chaos_matrix.rs`, `layer_conformance_selftest.rs` und `erasure_ports.rs` (prüfen einen nachgebauten Kern), `loom_gate.rs` (prüft den ungenutzten `HoldCoordinator`-Weg), `commit_flusher_window_single_writer.rs` (Option ohne Wirkung).
+3. **Dateigrößen-Gate:** rot mit 21 Dateien, nach den Paketen voraussichtlich 18. Grenze nicht anheben; Store-Dateien schrumpfen mit M-4g bis N-2, den Rest danach aufteilen.
+4. **`B-631`:** `.yaml`, `.toml`, `.csv` mit `# `-Zeile landen als Markdown im Index; erst mit dem nächsten Sprung der `CHUNKER_VERSION` beheben.
 
-7. **Messwerte vor 2026-12-28 nur eingeschränkt verwenden:** `bench_micro` meldete Ziele ohne Criterion als bestanden; Stress, Miri, ASan und TSan mit 0 Tests ebenso; der Nachtbericht nannte Werte aus roten Schritten; `eval_germanquad` konnte ein altes Binary messen; Panik-Zählungen waren zu niedrig. Behoben (`wt/opt-messen`, übernommen).
-8. **`B-1083` (P1, Zweig `wt/werkzeuge`, Commit `84e0052fc`, Python-Tests grün):** behoben; `bench_all.py` misst die Wurzel aus dem Skriptpfad, Klon nur mit `--klonen`. Ebenfalls offen: Echtheit der Rust-Messprogramme (`B-1084`), testkit (`B-915`). `bench_all.py` ist zerlegt (`B-1085`, Rest: Löschentscheidung und Dubletten).
-9. **Toter Code, neue Zählung auf `main`** (ohne Nutzer / nur Tests und Benches / nur Re-Export): store 19/108/4, testkit 11/48/0, types 6/79/4, engine 3/26/1, vector 1/21/1, text 1/15/0, crypto 1/11/0, mcp 1/11/0, sys 0/11/2, infer-http 0/10/0, ports 0/8/1, simd 0/7/0, contextra 0/2/0, cli 0/1/0, ingest 0/1/0. Kandidaten, kein Urteil; nach der Integration neu zählen.
-10. **Löschbeleg über MCP-Quelle (Löschkette, im Rauchlauf des Prüfstands beobachtet, Ursache offen):** Nach erfolgreichem `erase` eines per MCP angelegten Dokuments meldet `verify-erased mcp://<id>` Exit 3 (`unknown`), `contextra_erase_status` nach Schlüssel dagegen `purged`. Kein falscher Erfolg, aber der Nachweis über die Quelle fehlt. Mit rotem Test in `contextra` oder `contextra-mcp` nachstellen und dort mit Kennung eintragen.
-11. **Besitzer entscheidet:** `export_notebooklm.py` und `tools/baseline` löschen?
+5. **Messwerte vor 2026-12-28 nur eingeschränkt verwenden:** `bench_micro` meldete Ziele ohne Criterion als bestanden; Stress, Miri, ASan und TSan mit 0 Tests ebenso; der Nachtbericht nannte Werte aus roten Schritten; `eval_germanquad` konnte ein altes Binary messen; Panik-Zählungen waren zu niedrig. Behoben (`wt/opt-messen`, übernommen).
+6. **`B-1083` (P1, Zweig `wt/werkzeuge`, Commit `84e0052fc`, Python-Tests grün):** behoben; `bench_all.py` misst die Wurzel aus dem Skriptpfad, Klon nur mit `--klonen`. Ebenfalls offen: Echtheit der Rust-Messprogramme (`B-1084`), testkit (`B-915`). `bench_all.py` ist zerlegt (`B-1085`, Rest: Löschentscheidung und Dubletten).
+7. **Toter Code, neue Zählung auf `main`** (ohne Nutzer / nur Tests und Benches / nur Re-Export): store 19/108/4, testkit 11/48/0, types 6/79/4, engine 3/26/1, vector 1/21/1, text 1/15/0, crypto 1/11/0, mcp 1/11/0, sys 0/11/2, infer-http 0/10/0, ports 0/8/1, simd 0/7/0, contextra 0/2/0, cli 0/1/0, ingest 0/1/0. Kandidaten, kein Urteil; nach der Integration neu zählen.
+8. **Besitzer entscheidet:** `export_notebooklm.py` und `tools/baseline` löschen?
 
 ### Arbeitsweise und Umgebung
 
 - Prüfen ist der Engpass (10 GB RAM): nur ein Agent baut oder testet, die anderen schreiben. Gemeinsames `CARGO_TARGET_DIR=../contextra-wt/m4f-null-tokio/target`; nach einem Wechsel des Worktrees gilt die `touch`-Regel aus `AGENTS.md` (die Falle ist belegt: ein Basisvergleich lief gegen das falsche Binary; die Regel selbst ist ungeprüft, im Zweifel eigenes Zielverzeichnis).
-- **CI auf `main` ist rot** (Lauf 52279788859 auf `96ee88a61`, ebenso der laufende 52352470073 auf `aa7f0ff8b`); Ursachen decken Nr. 1, Nr. 2 und Punkt 5 ab. Offen: `b599…compact_cutover` unter Windows.
+- **CI auf `main` ist rot** (Lauf 52279788859 auf `96ee88a61`, ebenso der laufende 52352470073 auf `aa7f0ff8b`); Ursachen decken Nr. 1, Nr. 2 und Punkt 3 unter „Danach“ ab. Offen: `b599…compact_cutover` unter Windows.
 - Root: Der Besitzer hat `sudo` für Plattenfehler-Tests erlaubt, nur auf eigenen Abbilddateien; Passwort beim Besitzer erfragen. `dm_flakey`, `dm_log_writes` und `dm_dust` lassen sich laden.
 - Hilfsdateien (Patches, Baseline, Größenliste, Differenztest ohne den alten Stand) liegen in `../contextra-prompts/uebergabe-2026-12-28/`, die fünf Refaktorisierungspläne in `docs/refactor/` (seit `2f094a2b7` im Repository, vom Besitzer). Sie sind in Teilen überholt und falsch, Hinweis steht jeweils oben; maßgeblich sind die Zweige und Backlogs. Nach der Integration der Zweige kann der Ordner entfallen.
 
