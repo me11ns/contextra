@@ -30,17 +30,25 @@ pub fn normalize_umlauts(input: &str) -> String {
 
 const UMLAUTE: [char; 4] = ['ä', 'ö', 'ü', 'ß'];
 
+/// Die einzige Umlautregel; Analyzer und Zerleger (`NormMap`) nutzen dieselbe.
+pub(crate) fn faltung(c: char) -> Option<&'static str> {
+    match c {
+        'ä' => Some("ae"),
+        'ö' => Some("oe"),
+        'ü' => Some("ue"),
+        'ß' => Some("ss"),
+        _ => None,
+    }
+}
+
 /// Faltet bereits kleingeschriebenen Text in einem Durchgang; läuft je Token, daher ohne
 /// Zwischenstrings.
 pub(crate) fn falten(lower: &str) -> String {
     let mut out = String::with_capacity(lower.len());
     for c in lower.chars() {
-        match c {
-            'ä' => out.push_str("ae"),
-            'ö' => out.push_str("oe"),
-            'ü' => out.push_str("ue"),
-            'ß' => out.push_str("ss"),
-            other => out.push(other),
+        match faltung(c) {
+            Some(ersatz) => out.push_str(ersatz),
+            None => out.push(c),
         }
     }
     out

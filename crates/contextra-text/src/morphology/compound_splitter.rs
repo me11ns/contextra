@@ -1,6 +1,6 @@
 //! Zerlegung deutscher Komposita mittels Dynamischer Programmierung (DP) und Wörterbuch-Trie.
 
-use super::stopwords::normalize_umlauts;
+use super::stopwords::{faltung, normalize_umlauts};
 use super::trie::FlatTrie;
 use crate::domain::DomainVocabulary;
 use std::sync::{Arc, OnceLock};
@@ -345,19 +345,10 @@ impl NormMap {
         for (orig_idx, ch) in token.char_indices() {
             put(&mut map.orig_to_norm, orig_idx, to_u16(map.len))?;
             put(&mut map.char_prefix, orig_idx, chars_seen)?;
-            let replacement: &[u8] = match ch {
-                'ä' => b"ae",
-                'ö' => b"oe",
-                'ü' => b"ue",
-                'ß' => b"ss",
-                _ => &[],
-            };
             let mut tmp = [0u8; 4];
-            let enc: &[u8] = if replacement.is_empty() {
-                ch.encode_utf8(&mut tmp).as_bytes()
-            } else {
-                replacement
-            };
+            let enc = faltung(ch)
+                .unwrap_or_else(|| ch.encode_utf8(&mut tmp))
+                .as_bytes();
             let end = map.len.checked_add(enc.len())?;
             map.buf.get_mut(map.len..end)?.copy_from_slice(enc);
             map.len = end;
