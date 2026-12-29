@@ -1,7 +1,5 @@
 # Contextra – Backlog
 
-> **Vorläufig (Besitzer, 2026-12-29):** noch nicht endgültig. Erst wird mit einer unabhängigen Prüfung verglichen. Bis dahin keinen Code, Zweig oder Vertrag aufgrund von `D-240` bis `D-243` streichen (`B-1200`, `B-1210`, `B-1228` ruhen).
-
 Offene Arbeit steht genau einmal (`D-194`): in der `BACKLOG.md` des Crates, das geändert wird. Diese Datei enthält Regeln, Roadmap, Aufträge über mehrere Crates und Verträge. Produkt und Reihenfolge legt [`D-240`](docs/entscheidungen/D-240-produkt-contextra-server.md) fest.
 
 Was jetzt begonnen werden kann: `python3 tools/backlog.py` (ein Crate: `python3 tools/backlog.py contextra-store`).
@@ -24,6 +22,8 @@ Was jetzt begonnen werden kann: `python3 tools/backlog.py` (ein Crate: `python3 
 | **1 Pilotfassung** | `B-1202`, `B-1201`, `B-1203`, `B-1204`, `B-766`, `B-1069`, `B-1205` | Pilot-Gate `SPEC §10.2` grün | kein weiterer Konnektor vor dem ersten Pilotvertrag |
 | **2 Bezahlte Piloten** | `B-1206`, `B-1207`, `B-1208`, `B-1209`, `B-1216`, `B-1217`, `B-1218` | drei Piloten laufen, zwei verlängern | bis 2027-03-31 weniger als 10 Gespräche und 3 schriftliche Zusagen: Funktionsarbeit hält an |
 | **3 Version 1.0** | `B-539`, `B-1003`, `B-1219` | Gate A `SPEC §10.2` grün | Kernabnahme verfehlt oder nach 2027-03-31 offen: `B-1214` |
+
+Kontrollpunkte (`D-244` Nr. 2): 2027-03-29 Gespräche und Zusagen; 2027-06-27 mindestens drei zahlende Kunden mit 10.000 €, sonst endet die Produktarbeit.
 
 Die Kundengespräche (`B-1220`) beginnen **jetzt**, nicht erst nach Stufe 1.
 
@@ -73,6 +73,8 @@ Die Kundengespräche (`B-1220`) beginnen **jetzt**, nicht erst nach Stufe 1.
 | `B-1217` | P2 | Kennzahlen im Prometheus-Format und inhaltsfreies Protokoll als JSON Lines für das zentrale Log des Kunden. | `B-1202` | `D-242` Nr. 7 | Soll |
 | `B-1218` | P3 | Warmstandby: Sicherung, Löschliste und Quellabgleich auf einem zweiten Rechner, Umschaltung von Hand; eine Löschung gilt erst nach Quittung beider Knoten als überall erledigt. Kein Cluster, kein eigenes Konsensprotokoll. | `B-782`, `B-1204`, `B-1220` | `D-243` Nr. 6 | Soll |
 | `B-1219` | P2 | Auslieferung: signierte Programme und Container, CycloneDX-Stückliste, Weg für Sicherheitsmeldungen und Korrekturen, Prüfung der Aktualisierung von der vorigen Fassung. | `B-1205` | `D-243` Nr. 5, `R-7` | Soll |
+| `B-1229` | P2 | **SQLite-Versuch** (eigenes Testcrate, Produktionscode unverändert): Schlüssel-Wert-Speicher hinter dem Commit-Vertrag, Löschweg mit `secure_delete` und WAL-Rücksetzung, gemessen nach `D-241` Nr. 4. Frist 2027-02-28. | — | `D-244` Nr. 3 | Soll |
+| `B-1230` | P2 | **Betriebsrat-Modus:** Der Server speichert standardmäßig keine Suchanfragen mit Personenbezug, auch nicht in Protokollen und Kennzahlen. | `B-1202` | `D-244` Nr. 4 | Soll |
 | `B-1214` | P4 | **Nur bei verfehlter Abnahme:** Speicherkern durch SQLite als Schlüssel-Wert-Speicher hinter dem heutigen Commit-Vertrag ersetzen. | `B-539` | `D-241` Nr. 5 | Soll |
 | `B-1221` | P4 | Doku aufräumen: `docs/OFFENE_BEFUNDE_UND_BENCHMARKS.md`, `docs/agents/` und Glossareinträge zu gestrichenen Zielen prüfen, offene Befunde ins Crate-Backlog, Rest löschen. | — | `D-194` | Soll |
 | `B-33` | P4 | Windows und macOS für Bibliothek und CLI in der CI, ohne Zusage; Fuzzing und Sanitizer wöchentlich. | `B-1213` | `R-11` | Ungeprüft |
@@ -100,9 +102,8 @@ Niveau und Reihenfolge: `D-242`. Kriterien `L-1` bis `L-10`: `SPEC §9.2.1`. Neu
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
 | `B-1220` | P1 | **10 Gespräche** mit Systemhäusern und IT-Leitungen, **3 schriftliche Zusagen** über einen bezahlten Piloten bis 2027-03-31. Fragen: Wer bezahlt, welche Quelle zuerst, Reaktion auf 7.500 € Pilot und 18.000 € im Jahr, wie werden heute Löschanträge in KI-Werkzeugen erledigt? | — | `D-240` Nr. 8 | Soll |
-| `B-1225` | P1 | **Fachanwalt** vor dem ersten bezahlten Vertrag: Schutzfähigkeit des KI-erzeugten Codes und Tragfähigkeit der Doppellizenz, Herstellerpflichten nach dem Cyber Resilience Act, Haftung, Auftragsverarbeitung bei Fernwartung, zulässige Löschaussagen. | — | `D-240` Nr. 8 | Soll |
+| `B-1225` | P1 | **Fachanwalt** vor dem ersten bezahlten Vertrag: Schutzfähigkeit des KI-erzeugten Codes und Tragfähigkeit der Doppellizenz, Herstellerpflichten nach dem Cyber Resilience Act, Haftung, Auftragsverarbeitung bei Fernwartung, zulässige Löschaussagen; Kapitalgesellschaft und IT-Haftpflicht (`D-244` Nr. 5). | — | `D-240` Nr. 8 | Soll |
 | `B-1226` | P2 | Externe Prüfung von Rechten und Löschweg vor Version 1.0. | `B-1201` | `SPEC §10.2` A-10 | Soll |
-| `B-1227` | P1 | **`AGENTS.md` freigeben:** Die Datei nennt noch das alte Produkt, die Löschkette als Vorrang vor allem und den Store-Umbau als laufend. Sie steuert die Agenten und wurde deshalb nicht ohne Zustimmung geändert. Vorschlag: Produktsatz und Prioritäten aus `D-240` bis `D-242` übernehmen, `docs/SPEC-IMPL-8R.md` nur noch als Rückbauanleitung nennen. | — | `D-240` | Statisch geprüft |
 | `B-1228` | P2 | Zweig `wt/m4f-actor` (21 Commits, gestrichener Umbau): als Tag sichern, dann löschen? Vorher einzelne Fehlerkorrekturen auf `main` übernehmen. Ebenso entscheiden: `tools/extract/export_notebooklm.py` und `tools/baseline/` löschen; Wortlaut des Prüfberichts vom 2026-12-24 (im Repository nicht vorhanden) veröffentlichen? | — | `D-241` Nr. 2 | Statisch geprüft |
 
 ## Parallel arbeiten

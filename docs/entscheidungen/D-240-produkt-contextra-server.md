@@ -1,7 +1,5 @@
 # D-240 — Produktausrichtung: Contextra Server für souveräne Unternehmensintelligenz
 
-> **Vorläufig (Besitzer, 2026-12-29):** noch nicht endgültig. Erst wird mit einer unabhängigen Prüfung verglichen. Bis dahin keinen Code, Zweig oder Vertrag aufgrund von `D-240` bis `D-243` streichen (`B-1200`, `B-1210`, `B-1228` ruhen).
-
 **Status:** Angenommen 2026-12-29 (Weisung des Besitzers, Festlegung durch den beauftragten Entscheider) · **Führend** für Produkt, Zielkunde, Erlös, Nicht-Ziele · **Ersetzt:** `D-180`, `D-187`, `D-189`, `D-190`, `D-195`, `D-200`, `D-204` · **Ändert:** `D-186`, `D-188`, `D-192`, `D-199`, `D-202`, `D-203`, `D-205`, `D-224`, `D-225` · **Folgeentscheidungen:** `D-241` (Speicherkern), `D-242` (Löschniveau), `D-243` (Server, Schnittstellen, Verteilung) · **SPEC:** §2, §7, §8, §10
 
 ## Kontext

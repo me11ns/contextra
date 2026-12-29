@@ -1,7 +1,5 @@
 # D-243 — Server, Schnittstellen, Kompatibilität und Verteilung
 
-> **Vorläufig (Besitzer, 2026-12-29):** noch nicht endgültig. Erst wird mit einer unabhängigen Prüfung verglichen. Bis dahin keinen Code, Zweig oder Vertrag aufgrund von `D-240` bis `D-243` streichen (`B-1200`, `B-1210`, `B-1228` ruhen).
-
 **Status:** Angenommen 2026-12-29 · **Ändert:** `D-172`, `D-199`, `D-225` (MCP) · **SPEC:** §2.4, §8, §9.3
 
 ## Kontext

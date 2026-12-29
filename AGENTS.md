@@ -2,14 +2,13 @@
 
 Gemeinsame Quelle für Antigravity-CLI (liest diese Datei) und Claude Code (importiert sie in `CLAUDE.md`).
 
-Lokale, eingebettete DSGVO-RAG- und Retrieval-Engine in Rust (Bibliothek `contextra`, Binary `contextra` mit CLI und Stdio-MCP-Server). Physical AI ist zurückgestellt, ohne Zusage (`D-224`). Code-Kommentare, Doku und Commits sind deutsch.
+**Contextra Server** (`D-240` bis `D-244`): selbst betriebene, DSGVO-fähige Wissenssuche für europäische Unternehmen, aufbauend auf der Rust-Bibliothek `contextra` und dem Binary mit CLI und MCP. Code-Kommentare, Doku und Commits sind deutsch.
 
-## Oberste Priorität: saubere Löschkette
+## Prioritäten
 
-Vollständige Löschung ohne Reste geht jeder anderen P0- und P1-Arbeit vor (`D-224`). Kriterien `L-1` bis `L-9`: `SPEC §9.2.1`; offene Befunde: [`BACKLOG.md`](BACKLOG.md) „Löschkette“.
-
-- **Nie Löscherfolg ohne Nachweis.** Ist und Soll trennen. Die Garantiegrenze `SPEC §9.2` Nr. 7 nicht überschreiten.
-- `delete` blendet nur logisch aus (`Retired`); physisch löscht erst `erase(…, Purged)`.
+1. Stufe 0 und 1 der Roadmap in [`BACKLOG.md`](BACKLOG.md): Rechte an jeder Oberfläche, Löschliste mit Nachlauf, Server, Quellabgleich (`D-242`, `D-243`).
+2. Der Speicherkern ist eingefroren (`D-241`): nur Datenverlust, Löschfehler, Sicherung und Entfernen von Code.
+3. **Nie Löscherfolg ohne Nachweis.** Ist und Soll trennen, Garantiegrenze `SPEC §9.2` Nr. 7 nicht überschreiten. Tests zu `L-1` bis `L-9` (`SPEC §9.2.1`) nie schwächen. `delete` blendet nur logisch aus (`Retired`); physisch löscht erst `erase(…, Purged)`.
 
 ## Einstieg und Quellen
 
@@ -18,7 +17,7 @@ Vollständige Löschung ohne Reste geht jeder anderen P0- und P1-Arbeit vor (`D-
 Bei Widerspruch gilt die niedrigere Nummer (`D-179`):
 
 1. [`docs/SPEC.md`](docs/SPEC.md): Architektur-, Produkt- und Engineering-Vertrag.
-2. [`docs/ENTSCHEIDUNGEN.md`](docs/ENTSCHEIDUNGEN.md) mit [`docs/SPEC-IMPL-8R.md`](docs/SPEC-IMPL-8R.md) (Speicherkern, einziger laufender Großumbau). Einzelne ID: `tools/cc/lookup.sh <ID>`.
+2. [`docs/ENTSCHEIDUNGEN.md`](docs/ENTSCHEIDUNGEN.md) mit [`docs/SPEC-IMPL-8R.md`](docs/SPEC-IMPL-8R.md) (nur noch Anleitung zum Rückbau von `CSG2`). Einzelne ID: `tools/cc/lookup.sh <ID>`.
 3. [`capabilities.toml`](capabilities.toml): Ringe und erlaubte Kanten.
 4. `BACKLOG.md` je Crate und in der Wurzel: die einzige Stelle für offene Arbeit, keine `PLAN.md`, `HANDOFF.md` oder Auditdateien.
 5. Code am HEAD mit grünen Tests, [`docs/WORKSPACE_MAP.md`](docs/WORKSPACE_MAP.md) (nach Änderungen an `Cargo.toml` oder `capabilities.toml`: `python3 tools/extract/generate_workspace_map.py`).

@@ -1,7 +1,5 @@
 # D-242 — Löschniveau: was Pflicht ist, was hilft und was Überbau war
 
-> **Vorläufig (Besitzer, 2026-12-29):** noch nicht endgültig. Erst wird mit einer unabhängigen Prüfung verglichen. Bis dahin keinen Code, Zweig oder Vertrag aufgrund von `D-240` bis `D-243` streichen (`B-1200`, `B-1210`, `B-1228` ruhen).
-
 **Status:** Angenommen 2026-12-29 · **Ersetzt:** `D-216` · **Ändert:** `D-193`, `D-203`, `D-224`, `D-229` · **SPEC:** §9.1, §9.2, §9.2.1
 
 Technische Einordnung, keine Rechtsberatung. Die anwaltliche Prüfung steht aus (`D-240` Nr. 8).
