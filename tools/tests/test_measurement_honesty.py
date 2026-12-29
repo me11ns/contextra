@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_bench_runner  # noqa: E402,F401  (registriert contextra_bench_all)
 import contextra_bench_all as runner  # noqa: E402
 from bench_lib import testparse  # noqa: E402
-from bench_lib.lauf import basis, umgebung  # noqa: E402
+from bench_lib.lauf import ausfuehrung, basis, bericht, umgebung  # noqa: E402
 
 
 def step(status="PASS", quality=""):
@@ -30,14 +30,14 @@ class HonestyTest(unittest.TestCase):
     def test_invalid_quality_turns_pass_red(self):
         for initial in ("PASS", "INFO", "PARTIAL"):
             s = step(status=initial, quality="INVALID")
-            runner.apply_quality(s, ["Swap-Thrashing"])
+            ausfuehrung.apply_quality(s, ["Swap-Thrashing"])
             self.assertEqual(s.status, "FAIL", f"{initial} + INVALID must become FAIL")
 
     def test_reliability_follows_step_quality(self):
         for quality, want in (("CLEAN", "ja"), ("DEGRADED", "eingeschraenkt"), ("INVALID", "nein")):
             agg = [dict(step="bench__x__y", flags=[])]
-            runner.apply_step_quality(agg, [step(quality=quality)])
-            self.assertEqual(runner.belastbar(agg[0]), want, quality)
+            bericht.apply_step_quality(agg, [step(quality=quality)])
+            self.assertEqual(bericht.belastbar(agg[0]), want, quality)
 
     def test_source_drift_invalidates_step(self):
         ctx = mock.Mock(source_fp="alt", root=Path("."))

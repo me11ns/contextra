@@ -22,19 +22,19 @@ sys.modules[_SPEC.name] = runner
 _SPEC.loader.exec_module(runner)
 
 from bench_lib import hardware, proc, testparse  # noqa: E402
-from bench_lib.lauf import basis, stress, umgebung  # noqa: E402
+from bench_lib.lauf import ausfuehrung, basis, bericht, stress, umgebung  # noqa: E402
 
 
 class HeartbeatAndFinalMarkerTest(unittest.TestCase):
     def test_heartbeat_und_final_marker_halten_den_laufzustand_fest(self):
         with tempfile.TemporaryDirectory() as td:
             outdir = Path(td)
-            runner.write_heartbeat(outdir, step_idx=2, step_name="stress__store", status="RUNNING", final=False)
+            bericht.write_heartbeat(outdir, step_idx=2, step_name="stress__store", status="RUNNING", final=False)
             hb = json.loads((outdir / "heartbeat.json").read_text(encoding="utf-8"))
             self.assertEqual((hb["step_idx"], hb["step_name"], hb["status"], hb["final"], hb["pid"]),
                              (2, "stress__store", "RUNNING", False, os.getpid()))
 
-            runner.write_final_marker(outdir, stop_reason="", exit_code=0)
+            bericht.write_final_marker(outdir, stop_reason="", exit_code=0)
             self.assertEqual(json.loads((outdir / "final.json").read_text(encoding="utf-8"))["exit_code"], 0)
 
 
@@ -84,7 +84,7 @@ class MemoryAndPsiTelemetryTest(unittest.TestCase):
             )
             ctx = basis.Ctx(base, outdir, args)
             step = basis.Step("check", "check__dummy", py=lambda _c, _s: ("PASS", "ok"), cargo=False)
-            runner.run_step(step, 0, ctx, {})
+            ausfuehrung.run_step(step, 0, ctx, {})
             self.assertEqual(step.status, "PASS")
             self.assertEqual(len(ctx.telemetry_rows), 1)
             self.assertEqual(ctx.telemetry_rows[0][0], "check__dummy")

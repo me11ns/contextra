@@ -21,10 +21,13 @@ sys.modules[_SPEC.name] = runner
 _SPEC.loader.exec_module(runner)
 
 from bench_lib import hygiene  # noqa: E402
-from bench_lib.lauf import basis, konstanten  # noqa: E402
 
 
 from bench_lib.stats import criterion_collect  # noqa: E402
+
+
+from bench_lib import write_csv_atomic  # noqa: E402
+from bench_lib.lauf import basis, bericht, konstanten, plan  # noqa: E402
 
 
 def _mock_ctx(base: Path) -> SimpleNamespace:
@@ -111,7 +114,7 @@ class OvernightFixesTest(unittest.TestCase):
     def test_load_telemetry_rows_filters_rerun_steps(self):
         with tempfile.TemporaryDirectory() as td:
             out = Path(td)
-            runner.write_csv_atomic(
+            write_csv_atomic(
                 out / "telemetry.csv",
                 ["schritt", "status", "qualitaet"],
                 [
@@ -120,7 +123,7 @@ class OvernightFixesTest(unittest.TestCase):
                     ["bench__c", "PASS", "DEGRADED"],
                 ],
             )
-            kept = runner.load_telemetry_rows(out, skip_steps={"bench__b"})
+            kept = bericht.load_telemetry_rows(out, skip_steps={"bench__b"})
             self.assertEqual([r[0] for r in kept], ["bench__a", "bench__c"])
 
     def test_write_reports_exports_extra_csvs_and_resolved_profile(self):
@@ -156,7 +159,7 @@ class OvernightFixesTest(unittest.TestCase):
             )
             s = basis.Step("setup", "env")
             s.status = "PASS"
-            runner.write_reports(ctx, [s], ctx.meta, final=True)
+            bericht.write_reports(ctx, [s], ctx.meta, final=True)
 
             summary = (ctx.outdir / "summary.md").read_text(encoding="utf-8")
             self.assertIn("Profil `standard` (angefordert: `auto`)", summary)
@@ -206,7 +209,7 @@ class OvernightFixesTest(unittest.TestCase):
                     "targets": [{"name": "custom_b", "kind": ["bench"], "req": [], "src": str(custom_src)}],
                 }
             }
-            steps = runner.expand_plan(ctx, {"build", "check", "bench"}, apply=False)
+            steps = plan.expand_plan(ctx, {"build", "check", "bench"}, apply=False)
             by_name = {s.name: s for s in steps}
             self.assertIn("gate_toml_syntax", by_name)
             self.assertIn("bench__demo__custom_b", by_name)

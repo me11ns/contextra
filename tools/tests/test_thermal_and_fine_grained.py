@@ -24,7 +24,7 @@ runner = importlib.util.module_from_spec(_RUNNER_SPEC)
 _RUNNER_SPEC.loader.exec_module(runner)
 
 from bench_lib import proc  # noqa: E402
-from bench_lib.lauf import basis  # noqa: E402
+from bench_lib.lauf import basis, bericht, plan  # noqa: E402
 
 
 class ThermalGuardTest(unittest.TestCase):
@@ -124,20 +124,20 @@ class FineGrainedPlanAndReportsTest(unittest.TestCase):
             (outdir / "logs").mkdir(parents=True, exist_ok=True)
             ctx = self._make_ctx(root, outdir, fine_grained=True)
 
-            stress_steps = runner.expand_plan(ctx, {"stress"}, apply=False)
+            stress_steps = plan.expand_plan(ctx, {"stress"}, apply=False)
             names = [s.name for s in stress_steps]
             self.assertIn("stress_build__store", names)
             self.assertIn("stress__store__par_1", names)
             self.assertIn("stress__store__t1_2", names)
 
-            bench_steps = runner.expand_plan(ctx, {"bench"}, apply=False)
+            bench_steps = plan.expand_plan(ctx, {"bench"}, apply=False)
             bnames = [s.name for s in bench_steps]
             self.assertIn("build__store__wal_bench", bnames)
             self.assertIn("bench__store__wal_bench", bnames)
 
             for s in stress_steps:
                 s.status = "PASS"
-            _, rows = runner.coverage_matrix(stress_steps, ["store"])
+            _, rows = bericht.coverage_matrix(stress_steps, ["store"])
             self.assertEqual(rows[0][1], "PASS")
 
     def test_incremental_reports_persist_tests_and_metrics_before_final(self):
@@ -167,7 +167,7 @@ class FineGrainedPlanAndReportsTest(unittest.TestCase):
                 "start": "2026-12-07T00:00:00+00:00",
                 "duration_min": 0.1,
             }
-            runner.write_reports(ctx, [step], meta, final=False)
+            bericht.write_reports(ctx, [step], meta, final=False)
             self.assertTrue((outdir / "tests.csv").exists())
             self.assertTrue((outdir / "metrics.csv").exists())
             self.assertTrue((outdir / "results.json").exists())

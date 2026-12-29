@@ -33,7 +33,8 @@ scale = _load("bench_scale_mf", "bench_scale.py")
 verify = _load("bench_verify_mf", "bench_verify.py")
 colab = _load("colab_bench_mf", "colab_bench.py")
 
-from bench_lib.lauf import auswertung, basis, pruefungen, stress  # noqa: E402
+from bench_lib.lauf import ausfuehrung, auswertung, basis, bericht, plan, pruefungen, stress  # noqa: E402
+
 
 
 
@@ -57,27 +58,27 @@ class RoteSchritteTest(unittest.TestCase):
                             [criterion_row("bench__store__wal", r) for r in (1, 2, 3)])
             s = step(status=status)
             s.quality = "CLEAN"
-            return runner.aggregate_bench(out, [s], smoke=smoke)
+            return bericht.aggregate_bench(out, [s], smoke=smoke)
 
     def test_zeilen_roter_schritte_sind_nicht_belastbar(self):
         for status in ("FAIL", "PARTIAL", "TIMEOUT", "ABGEBROCHEN", "SKIPPED", "PENDING"):
             agg = self._agg(status)
-            self.assertEqual(runner.belastbar(agg[0]), "nein", status)
-        self.assertEqual(runner.belastbar(self._agg("PASS")[0]), "ja")
+            self.assertEqual(bericht.belastbar(agg[0]), "nein", status)
+        self.assertEqual(bericht.belastbar(self._agg("PASS")[0]), "ja")
 
     def test_smoke_ist_nie_belastbar(self):
-        self.assertEqual(runner.belastbar(self._agg("PASS", smoke=True)[0]), "nein")
+        self.assertEqual(bericht.belastbar(self._agg("PASS", smoke=True)[0]), "nein")
 
     def test_build_rot_wird_oben_gemeldet(self):
-        banner = runner.red_build_banner([step("build__store__wal_bench", "FAIL", "build")])
+        banner = bericht.red_build_banner([step("build__store__wal_bench", "FAIL", "build")])
         self.assertIn("BUILD ROT", " ".join(banner))
         self.assertIn("build__store__wal_bench", " ".join(banner))
-        self.assertEqual(runner.red_build_banner([step("build__x__y", "PASS", "build")]), [])
+        self.assertEqual(bericht.red_build_banner([step("build__x__y", "PASS", "build")]), [])
 
     def test_schlechtester_recall_zaehlt(self):
         rows = [("bench__v__h", [{"label": "ef=10", "k": 10, "recall": 0.5, "lauf": 1},
                                  {"label": "ef=10", "k": 10, "recall": 0.9, "lauf": 2}])]
-        self.assertEqual(runner.worst_recalls(rows), [["bench__v__h", "ef=10", 10, 0.5]])
+        self.assertEqual(bericht.worst_recalls(rows), [["bench__v__h", "ef=10", 10, 0.5]])
 
     def test_auswertungsfehler_macht_den_schritt_rot(self):
         s = step()
@@ -107,7 +108,7 @@ class AlteAusgabenTest(unittest.TestCase):
             s = basis.Step("harness", "bench__store__wal", crit_base=out / "criterion" / "x",
                             cwd=out / "harness" / "work", env={"_SCALE_OUT": str(sj)}, dep="build__rot")
             ctx = SimpleNamespace(outdir=out, args=SimpleNamespace(resume="x"), cargo_ok=None)
-            runner.run_step(s, 0, ctx, {"build__rot": step("build__rot", "FAIL", "build")})
+            ausfuehrung.run_step(s, 0, ctx, {"build__rot": step("build__rot", "FAIL", "build")})
             self.assertEqual(s.status, "SKIPPED")
             self.assertEqual(basis.get_data(out, "bench"), [])
             self.assertEqual(basis.get_data(out, "scale"), [])
@@ -120,7 +121,7 @@ class AlteAusgabenTest(unittest.TestCase):
             basis.put_data(out, "bench", "bench__store__wal", [criterion_row("bench__store__wal", 1)])
             basis.put_data(out, "fine_bench_progress", "bench__store__wal", {"completed": []})
             s = step()
-            runner.purge_step_outputs(s, SimpleNamespace(outdir=out, args=SimpleNamespace(resume="x")))
+            ausfuehrung.purge_step_outputs(s, SimpleNamespace(outdir=out, args=SimpleNamespace(resume="x")))
             self.assertEqual(len(basis.get_data(out, "bench")), 1)
 
 
@@ -177,7 +178,7 @@ class GateUndKonfigurationTest(unittest.TestCase):
             for f in (kaputt, Path(td) / "fehlt.json"):
                 ctx = SimpleNamespace(root=Path(td), args=SimpleNamespace(budget_file=str(f)))
                 with self.assertRaises(ValueError):
-                    runner.load_budgets(ctx)
+                    plan.load_budgets(ctx)
 
     def test_stress_ohne_lto_nutzt_eigenes_target(self):
         ctx = SimpleNamespace(target_dir=Path("/t"))
@@ -207,7 +208,7 @@ class VergleichTest(unittest.TestCase):
     META = dict(host="h1", cpu="c1", rustc="rustc 1.89.0", profil="max")
 
     def _beide(self, td, a, b):
-        return runner.compare_runs(a, b), bench_lib.compare_bench_runs(a, b)[0]
+        return bericht.compare_runs(a, b), bench_lib.compare_bench_runs(a, b)[0]
 
     def test_fehlender_lauf_ist_fehler(self):
         with tempfile.TemporaryDirectory() as td:

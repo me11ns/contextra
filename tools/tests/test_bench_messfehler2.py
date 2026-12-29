@@ -35,7 +35,8 @@ RUN = "     Running tests/arch.rs (target/release/deps/arch-1)\n"
 ENDE_OK = "test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.1s\n"
 ENDE_ROT = "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.1s\n"
 
-from bench_lib.lauf import basis, stress  # noqa: E402
+from bench_lib.lauf import basis, bericht, stress  # noqa: E402
+
 
 
 
@@ -161,11 +162,11 @@ class UngeprueftTest(unittest.TestCase):
         step = basis.Step("bench", "bench__x")
         step.status, step.quality, step.quality_reasons = "PASS", q, gruende
         x = {"step": "bench__x", "flags": []}
-        ba.apply_step_quality([x], [step])
+        bericht.apply_step_quality([x], [step])
         text = " | ".join(x["flags"])
         self.assertIn("Turbo-Zustand nicht lesbar", text)
         self.assertNotIn("Drosselung", text)
-        self.assertEqual(ba.belastbar(x), "eingeschraenkt")
+        self.assertEqual(bericht.belastbar(x), "eingeschraenkt")
 
     def test_echte_stoerung_bleibt_degraded_mit_grund(self):
         q, gruende, _ = grade_quality({"amd_boost": None, "intel_no_turbo": None, "load_before": 2.0},

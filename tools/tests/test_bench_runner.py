@@ -17,11 +17,14 @@ runner = importlib.util.module_from_spec(_SPEC)
 sys.modules[_SPEC.name] = runner
 _SPEC.loader.exec_module(runner)
 
-from bench_lib.lauf import auswertung, basis, konstanten, setup, umgebung  # noqa: E402
 
 
 
 from bench_lib import compute_safe_build_jobs  # noqa: E402
+
+
+from bench_lib import sanitize_paths  # noqa: E402
+from bench_lib.lauf import auswertung, basis, bericht, konstanten, plan, setup, umgebung  # noqa: E402
 
 
 def _make_mock_ctx(tmpdir: Path, repo_root: Path):
@@ -86,7 +89,7 @@ class SanitizePathsTest(unittest.TestCase):
             f"repo={fake_repo}/crates/contextra-store/src/lib.rs "
             f"home={fake_home}/.cargo/bin/cargo"
         )
-        out = runner.sanitize_paths(raw, fake_repo, home=fake_home)
+        out = sanitize_paths(raw, fake_repo, home=fake_home)
         self.assertNotIn("/home/testuser", out)
         self.assertEqual(
             out,
@@ -112,8 +115,8 @@ class SanitizePathsTest(unittest.TestCase):
 
             with mock.patch.object(Path, "home", return_value=fake_home):
                 umgebung.write_env(ctx)
-                runner.write_reports(ctx, [step1, step2], ctx.meta, final=True)
-                runner.write_failures(ctx, [step1, step2])
+                bericht.write_reports(ctx, [step1, step2], ctx.meta, final=True)
+                bericht.write_failures(ctx, [step1, step2])
 
             for fname in ("env.txt", "results.json", "results.csv", "summary.md", "failures.md"):
                 content = (ctx.outdir / fname).read_text()
@@ -132,18 +135,18 @@ class IncompleteBannerTest(unittest.TestCase):
             s_pend = basis.Step("build", "b")
             s_pend.status = "PENDING"
 
-            runner.write_reports(ctx, [s_pass, s_pend], dict(ctx.meta), final=False)
+            bericht.write_reports(ctx, [s_pass, s_pend], dict(ctx.meta), final=False)
             summary_mid = (ctx.outdir / "summary.md").read_text()
             self.assertIn("UNVOLLSTAENDIG", summary_mid)
 
             meta_aborted = dict(ctx.meta, abbruchgrund="Abbruch durch Signal SIGTERM")
             basis.finalize_pending_steps([s_pass, s_pend], meta_aborted["abbruchgrund"])
-            runner.write_reports(ctx, [s_pass, s_pend], meta_aborted, final=True)
+            bericht.write_reports(ctx, [s_pass, s_pend], meta_aborted, final=True)
             summary_abort = (ctx.outdir / "summary.md").read_text()
             self.assertIn("UNVOLLSTAENDIG", summary_abort)
             self.assertIn("Abbruch durch Signal SIGTERM", summary_abort)
 
-            runner.write_reports(ctx, [s_pass], dict(ctx.meta), final=True)
+            bericht.write_reports(ctx, [s_pass], dict(ctx.meta), final=True)
             summary_clean = (ctx.outdir / "summary.md").read_text()
             self.assertNotIn("UNVOLLSTAENDIG", summary_clean)
 
@@ -276,7 +279,7 @@ class CoverageCompletenessTest(unittest.TestCase):
                 ctx.args.stress_runner = "cargo"
                 ctx.args.budget_file = None
                 ctx.prof = {"repeat": 1, "ladder": [], "smoke": False}
-                steps = runner.expand_plan(ctx, {"harness"}, apply=False)
+                steps = plan.expand_plan(ctx, {"harness"}, apply=False)
                 sb = next(s for s in steps if s.name == "harness_storebench")
                 cmd = sb.cmd
                 cycles = int(cmd[cmd.index("--crash-cycles") + 1])

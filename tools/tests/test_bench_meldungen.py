@@ -16,7 +16,7 @@ sys.modules[_SPEC.name] = runner
 _SPEC.loader.exec_module(runner)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_bench_runner import _make_mock_ctx  # noqa: E402
-from bench_lib.lauf import auswertung, basis, benchziele, setup, umgebung  # noqa: E402
+from bench_lib.lauf import ausfuehrung, auswertung, basis, benchziele, plan, setup, umgebung  # noqa: E402
 
 
 def _ctx(td):
@@ -133,7 +133,7 @@ class OnlyLuckenTest(unittest.TestCase):
             ctx.args.budget_file = None
             ctx.smoke = False
             ctx.prof = {"repeat": 1, "ladder": [(1000, 1000, 128)], "smoke": False}
-            return runner.expand_plan(ctx, {"harness"}, apply=False)
+            return plan.expand_plan(ctx, {"harness"}, apply=False)
 
     def test_nicht_gewaehlte_harness_schritte_sind_skipped_mit_grund(self):
         steps = {s.name: s for s in self._plan("store")}
@@ -153,7 +153,7 @@ class OnlyLuckenTest(unittest.TestCase):
             s = basis.Step("harness", "harness_storebench", cargo=False)
             s.skip_grund = "--only ohne storebench: nicht gemessen"
             s.log = str(Path(td) / "x.log")
-            runner.run_step(s, 0, ctx, {})
+            ausfuehrung.run_step(s, 0, ctx, {})
             self.assertEqual(s.status, "SKIPPED")
             self.assertIn("--only", s.detail)
 

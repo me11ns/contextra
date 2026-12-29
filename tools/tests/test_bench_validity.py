@@ -38,7 +38,7 @@ _CHILD = (
 
 
 from bench_lib.stats import scale_findings  # noqa: E402
-from bench_lib.lauf import auswertung, basis, konstanten, umgebung  # noqa: E402
+from bench_lib.lauf import ausfuehrung, auswertung, basis, konstanten, plan, umgebung  # noqa: E402
 
 
 def _parent_cmd(tick: Path, mib: int, ticks: int) -> list:
@@ -130,8 +130,8 @@ class ThermalRetryTest(unittest.TestCase):
                 raise basis._ThermalAbort(101.0, 99.0)
             s.status = res
 
-        with mock.patch.object(runner, "run_step", fake), mock.patch.object(runner, "cool_after_abort", return_value=cooled):
-            runner.run_step_guarded(step, 0, ctx, {})
+        with mock.patch.object(ausfuehrung, "run_step", fake), mock.patch.object(ausfuehrung, "cool_after_abort", return_value=cooled):
+            ausfuehrung.run_step_guarded(step, 0, ctx, {})
         return step, len(calls)
 
     def test_step_is_repeated_after_cooling(self):
@@ -157,7 +157,7 @@ class MediumTest(unittest.TestCase):
                                        ("harness", "harness_scale__30000", "bench")):
                 s = basis.Step(group, name, crate=crate)
                 s.status = "PASS"
-                runner.apply_validity(s, _ctx(Path(t), durability_valid=False))
+                ausfuehrung.apply_validity(s, _ctx(Path(t), durability_valid=False))
                 self.assertEqual(s.status, "UNGUELTIG", name)
 
     def test_step_medium_is_probed_itself(self):
@@ -165,15 +165,15 @@ class MediumTest(unittest.TestCase):
             s = basis.Step("harness", "harness_storebench", crate="storebench")
             s.medium, s.status = Path(t) / "anderes", "PASS"
             bad = {"fstype": "tmpfs", "append": {"median_us": 1.0}}
-            with mock.patch.object(runner, "fsync_probe", return_value=bad):
-                runner.apply_validity(s, _ctx(Path(t)))
+            with mock.patch.object(ausfuehrung, "fsync_probe", return_value=bad):
+                ausfuehrung.apply_validity(s, _ctx(Path(t)))
             self.assertEqual(s.status, "UNGUELTIG")
 
     def test_build_steps_are_never_invalidated_by_environment(self):
         with tempfile.TemporaryDirectory() as t:
             s = basis.Step("harness", "harness_build", crate="bench")
             s.status = "PASS"
-            runner.apply_validity(s, _ctx(Path(t), env_invalid=["Last"], durability_valid=False))
+            ausfuehrung.apply_validity(s, _ctx(Path(t), env_invalid=["Last"], durability_valid=False))
             self.assertEqual(s.status, "PASS")
 
 
@@ -246,7 +246,7 @@ class DeepPlanTest(unittest.TestCase):
             root, out = Path(t) / "repo", Path(t) / "out"
             (out / "logs").mkdir(parents=True)
             ctx = Base()._make_ctx(root, out)
-            names = [s.name for s in runner.expand_plan(ctx, {"deep"}, apply=False)]
+            names = [s.name for s in plan.expand_plan(ctx, {"deep"}, apply=False)]
         for n in ("san__asan__store", "san__tsan__store", "miri__store__sb", "miri__store__tb"):
             self.assertIn(n, names)
 
@@ -263,8 +263,8 @@ class SwapAbortTest(unittest.TestCase):
                 raise basis._SwapThrashAbort(9000, 500.0)
 
             step = basis.Step("deep", "x", py=py, cargo=False)
-            with self.assertRaises(basis._SwapThrashAbort), mock.patch.object(runner, "_check_mem_avail_before_step"):
-                runner.run_step(step, 0, ctx, {})
+            with self.assertRaises(basis._SwapThrashAbort), mock.patch.object(ausfuehrung, "_check_mem_avail_before_step"):
+                ausfuehrung.run_step(step, 0, ctx, {})
             self.assertEqual(step.status, "ABGEBROCHEN")
         self.assertIn(basis._SwapThrashAbort, basis.RUN_ABORTS)
 
@@ -343,9 +343,9 @@ class ResumeTest(unittest.TestCase):
                 basis.Step("deep", "miri__simd__tb"),
                 basis.Step("deep", "san__asan__simd"),
             ]
-            runner.maybe_prune_deep_target(ctx, steps, 0)
+            ausfuehrung.maybe_prune_deep_target(ctx, steps, 0)
             self.assertTrue((tdir / "miri").exists(), "muss bleiben bis letzter miri-Schritt fertig ist")
-            runner.maybe_prune_deep_target(ctx, steps, 1)
+            ausfuehrung.maybe_prune_deep_target(ctx, steps, 1)
             self.assertFalse((tdir / "miri").exists(), "muss nach letztem miri-Schritt geraeumt werden")
 
 

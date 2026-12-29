@@ -18,7 +18,8 @@ runner = importlib.util.module_from_spec(_RUNNER_SPEC)
 sys.modules[_RUNNER_SPEC.name] = runner
 _RUNNER_SPEC.loader.exec_module(runner)
 
-from bench_lib.lauf import basis, konstanten, umgebung  # noqa: E402
+from bench_lib.lauf import ausfuehrung, basis, konstanten, umgebung  # noqa: E402
+
 
 
 
@@ -144,7 +145,7 @@ class MasterRunnerHardeningTest(unittest.TestCase):
                 target_dir=tdir,
                 args=SimpleNamespace(min_free_gb=999999.0, allow_target_prune=False),
             )
-            runner.ensure_disk(ctx)
+            ausfuehrung.ensure_disk(ctx)
             self.assertTrue((tdir / "debug").exists())
             self.assertFalse((tdir / "miri").exists())
 
