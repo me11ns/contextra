@@ -81,7 +81,7 @@ class OvernightResilienceTest(unittest.TestCase):
                         return 1  # rot, aber Unterbericht existiert
                     return 0
 
-            with mock.patch.object(overnight, "_git_short_head", return_value="abc1234"), \
+            with mock.patch.object(overnight, "git_state", return_value={"commit": "abc1234", "dirty": False}), \
                  mock.patch.object(overnight.subprocess, "Popen", side_effect=FakePopen):
                 rc = overnight.run_overnight(args)
 
@@ -124,7 +124,7 @@ class OvernightResilienceTest(unittest.TestCase):
                 def wait(self):
                     return 0
 
-            with mock.patch.object(overnight, "_git_short_head", return_value="abc1234"), \
+            with mock.patch.object(overnight, "git_state", return_value={"commit": "abc1234", "dirty": False}), \
                  mock.patch.object(overnight.subprocess, "Popen", side_effect=FakePopen):
                 rc = overnight.run_overnight(args)
 
@@ -149,7 +149,7 @@ class OvernightResilienceTest(unittest.TestCase):
             def wait(self):
                 return rc_value
 
-        with mock.patch.object(overnight, "_git_short_head", return_value="abc1234"), \
+        with mock.patch.object(overnight, "git_state", return_value={"commit": "abc1234", "dirty": False}), \
              mock.patch.object(overnight.subprocess, "Popen", side_effect=FakePopen):
             rc = overnight.run_overnight(self._base_args(base, resume=str(outdir)))
         return rc, calls
@@ -179,7 +179,7 @@ class OvernightResilienceTest(unittest.TestCase):
                 def wait(self):
                     return 1
 
-            with mock.patch.object(overnight, "_git_short_head", return_value="abc1234"), \
+            with mock.patch.object(overnight, "git_state", return_value={"commit": "abc1234", "dirty": False}), \
                  mock.patch.object(overnight.subprocess, "Popen", side_effect=FakePopen):
                 rc = overnight.run_overnight(self._base_args(Path(td), resume=str(Path(td) / "out")))
             status = json.loads((Path(td) / "out" / "status.json").read_text(encoding="utf-8"))
@@ -195,7 +195,7 @@ class OvernightResilienceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
             (base / "repo").mkdir()
-            with mock.patch.object(overnight, "_git_short_head", return_value="abc1234"):
+            with mock.patch.object(overnight, "git_state", return_value={"commit": "abc1234", "dirty": False}):
                 args_budget = self._base_args(base, out_dir=str(base / "out_b"), max_hours=0.0)
                 rc_b = overnight.run_overnight(args_budget)
                 self.assertEqual(rc_b, 1)  # uebersprungene Phasen sind Luecken

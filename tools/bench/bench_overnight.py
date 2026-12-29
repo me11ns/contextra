@@ -33,7 +33,9 @@ from pathlib import Path
 from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bench_lib.stats import git_state  # noqa: E402
 from bench_lib import (  # noqa: E402
+    repo_root,
     SignalAbort,
     compare_bench_runs,
     install_signal_handlers,
@@ -50,18 +52,6 @@ from bench_lib import (  # noqa: E402
 
 ALL_PHASES = ["preflight", "static", "micro", "scale", "stress", "deep"]
 DONE_STATUSES = {"PASS"}  # Befunde und Luecken laufen beim Fortsetzen erneut
-
-
-def _git_short_head(root: Path) -> str:
-    try:
-        return subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=root,
-            text=True,
-            timeout=10,
-        ).strip()
-    except (subprocess.SubprocessError, OSError):
-        return "nogit"
 
 
 def _free_gb(path: Path) -> float:
@@ -328,7 +318,7 @@ def _write_consolidated_report(
     lines = [
         "# Contextra Ueber-Nacht-Bericht (`bench_overnight.py`)",
         "",
-        f"- **Commit:** `{meta['commit']}` | **Profil:** `{meta['profil']}` | **Gesamtdauer:** `{meta['duration_min']} min`",
+        f"- **Commit:** `{meta['commit']}` | ungespeicherte Aenderungen: {meta.get('dirty')} | **Profil:** `{meta['profil']}` | **Gesamtdauer:** `{meta['duration_min']} min`",
         f"- **Start:** {meta['start']} | **Ende:** {meta.get('end', 'aktiv')}",
         f"- **Thermik Start -> Ende:** `{meta.get('temp_start_c')} C -> {meta.get('temp_end_c')} C`",
         f"- **Freier Speicher Start -> Ende:** `{meta.get('free_gb_start')} GiB -> {meta.get('free_gb_end')} GiB`",
@@ -377,7 +367,7 @@ def _write_consolidated_report(
 
 
 def run_overnight(args) -> int:
-    root = Path(args.root).resolve()
+    root = repo_root(args.root)
     phases = [x.strip() for x in args.phases.split(",") if x.strip()]
     bad_phases = set(phases) - set(ALL_PHASES)
     if bad_phases:
@@ -385,7 +375,8 @@ def run_overnight(args) -> int:
     if args.no_deep and "deep" in phases:
         phases.remove("deep")
 
-    commit = _git_short_head(root)
+    state = git_state(root)
+    commit = state["commit"]
     start_dt = dt.datetime.now(dt.timezone.utc)
 
     if args.resume_latest and not args.resume:
@@ -432,6 +423,7 @@ def run_overnight(args) -> int:
     th0 = read_thermal_sensors()
     meta = {
         "commit": commit,
+        "dirty": state["dirty"],
         "profil": args.profil,
         "phases_planned": phases,
         "start": start_dt.isoformat(timespec="seconds"),
@@ -568,7 +560,7 @@ def run_overnight(args) -> int:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Autonomer Ueber-Nacht-Runner (Audit + Benchmarks + Stress + Deep)")
-    ap.add_argument("--root", default=".")
+    ap.add_argument("--root", help="Repo-Wurzel (Standard: das Repo, zu dem dieses Skript gehoert)")
     ap.add_argument("--profil", choices=["smoke", "laptop", "standard"], default="laptop")
     ap.add_argument("--phases", default=",".join(ALL_PHASES), help=f"Kommagetrennt aus {','.join(ALL_PHASES)}")
     ap.add_argument("--no-deep", action="store_true", help="Phase 'deep' (Loom/Miri/ASan/TSan/Fuzz) weglassen")

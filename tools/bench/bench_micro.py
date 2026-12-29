@@ -36,6 +36,7 @@ from bench_lib.stats import git_state  # noqa: E402
 from bench_lib.hardware import host_info  # noqa: E402
 from bench_lib.stats import parse_custom_bench_metrics  # noqa: E402
 from bench_lib import (  # noqa: E402
+    repo_root,
     FSYNC_MIN_US,
     SignalAbort,
     TelemetryWindow,
@@ -330,7 +331,7 @@ def _write_outputs(
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Feingranularer, hardware-angepasster Criterion-Benchmark-Runner")
-    ap.add_argument("--root", default=".", help="Pfad zum Repository-Root")
+    ap.add_argument("--root", help="Repo-Wurzel (Standard: das Repo, zu dem dieses Skript gehoert)")
     ap.add_argument("--list", action="store_true", help="Alle verfuegbaren Bench-Ziele anzeigen")
     ap.add_argument("--crate", "--only", dest="only", help="Crates (kommagetrennt, z. B. store,rank)")
     ap.add_argument("--bench", help="Bench-Ziele (kommagetrennt, z. B. wal_bench,rank_bench)")
@@ -357,7 +358,7 @@ def main() -> int:
     ap.add_argument("--out-dir", help="Ausgabeverzeichnis")
     args = ap.parse_args()
 
-    root = Path(args.root).resolve()
+    root = repo_root(args.root)
     env = os.environ.copy()
     env["CARGO_TERM_COLOR"] = "never"
     env["RUST_BACKTRACE"] = "1"

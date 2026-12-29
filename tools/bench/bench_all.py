@@ -87,6 +87,7 @@ from bench_lib.stats import (FSYNC_TRACE_LINE, NOISY_CV, aggregate_criterion_row
                              criterion_collect, evaluate_fsync_trace, fmt_ns, mad, only_one_side,
                              parse_custom_bench_metrics, parse_fsync_trace, scale_findings, wilson)
 from bench_lib import (  # noqa: E402
+    repo_root,
     E2E_BIN_CMD,
     E2E_CRATE,
     classify_bench,
@@ -246,7 +247,7 @@ def find_root(args) -> Path:
     Nie der cwd und nie ein Klon von GitHub: der Klon misst einen anderen Stand als der
     lokale Code. Ein Klon kommt nur mit ausdruecklichem `--klonen`.
     """
-    root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parents[2]
+    root = repo_root(args.root)
     if "[workspace]" in read(root / "Cargo.toml"):
         return root
     target = root / "contextra"

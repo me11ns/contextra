@@ -32,6 +32,7 @@ from bench_lib import hygiene, testparse  # noqa: E402
 from bench_lib.hardware import host_info  # noqa: E402
 from bench_lib.stats import evaluate_fsync_trace  # noqa: E402
 from bench_lib import (  # noqa: E402
+    repo_root,
     E2E_BIN_CMD,
     E2E_CRATE,
     FSYNC_MIN_US,
@@ -147,7 +148,7 @@ def _write_outputs(
     lines = [
         "# Contextra Verifikations- & Audit-Bericht (`bench_verify.py`)",
         "",
-        f"- Commit: `{meta['commit']}` | Profil: `{meta['profil']}` | Suites: `{','.join(meta['suites'])}` | Dauer: `{meta['duration_min']} min`",
+        f"- Commit: `{meta['commit']}` | ungespeicherte Aenderungen: {meta.get('dirty')} | Profil: `{meta['profil']}` | Suites: `{','.join(meta['suites'])}` | Dauer: `{meta['duration_min']} min`",
         f"- Host: {meta['host']} | Stress-Runner: `{meta['stress_runner']}` | Fast-Build: `{meta['stress_fast_build']}`",
         "",
         "## Schritte",
@@ -212,7 +213,7 @@ def waehle_crates(alle: list, only: Optional[str]) -> tuple[list, list]:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Feingranularer Audit-, Static-, Fsync-, Stress- & Deep-Check-Runner")
-    ap.add_argument("--root", default=".")
+    ap.add_argument("--root", help="Repo-Wurzel (Standard: das Repo, zu dem dieses Skript gehoert)")
     ap.add_argument("--suites", default="static,fsync", help=f"Kommagetrennt aus {','.join(ALL_SUITES)}")
     ap.add_argument("--crates", "--only", dest="only", help="Crates (Kurznamen, z. B. store,vector)")
     ap.add_argument("--profil", choices=["smoke", "laptop", "standard"], default="laptop")
@@ -238,7 +239,7 @@ def main() -> int:
     if bad_suites:
         ap.error(f"unbekannte Suites: {sorted(bad_suites)}")
 
-    root = Path(args.root).resolve()
+    root = repo_root(args.root)
     env = os.environ.copy()
     env["CARGO_TERM_COLOR"] = "never"
     env["RUST_BACKTRACE"] = "1"

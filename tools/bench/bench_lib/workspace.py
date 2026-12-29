@@ -23,6 +23,11 @@ def e2e_bin_path(target_dir: Path) -> Path:
     return Path(target_dir) / "release" / ("contextra.exe" if os.name == "nt" else "contextra")
 
 
+def repo_root(arg: Optional[str] = None) -> Path:
+    """Messwurzel aller Messskripte: `--root`, sonst das Repo, zu dem die Skripte gehoeren (B-1083). Nie der cwd."""
+    return Path(arg).resolve() if arg else Path(__file__).resolve().parents[3]
+
+
 def short_crate_name(name: str) -> str:
     """Kuerzt 'contextra-store' -> 'store', belaesst 'contextra' unveraendert."""
     return name.removeprefix("contextra-") or name

@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_lib.stats import git_state, scale_findings  # noqa: E402
 from bench_lib.hardware import host_info  # noqa: E402
 from bench_lib import (  # noqa: E402
+    repo_root,
     FSYNC_MIN_US,
     SignalAbort,
     TelemetryWindow,
@@ -235,7 +236,7 @@ def _write_outputs(
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Hardware-sicherer Skalierungs- & Retrieval-Harness-Runner")
-    ap.add_argument("--root", default=".")
+    ap.add_argument("--root", help="Repo-Wurzel (Standard: das Repo, zu dem dieses Skript gehoert)")
     ap.add_argument("--preset", choices=["tiny", "laptop", "standard", "custom"], default="laptop")
     ap.add_argument("--only", default="synthetic,ann,scale", help="Kommagetrennt aus synthetic,ann,scale")
     ap.add_argument("--docs", type=int, default=10_000, help="Dokumente bei --preset custom")
@@ -259,7 +260,7 @@ def main() -> int:
     if bad_sel:
         ap.error(f"unbekannte Auswahl in --only: {sorted(bad_sel)}")
 
-    root = Path(args.root).resolve()
+    root = repo_root(args.root)
     env = os.environ.copy()
     env["CARGO_TERM_COLOR"] = "never"
     env["RUST_BACKTRACE"] = "1"

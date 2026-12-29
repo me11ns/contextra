@@ -20,7 +20,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_lib import hygiene  # noqa: E402
+from bench_lib.stats import git_state  # noqa: E402
 from bench_lib import (  # noqa: E402
+    repo_root,
     FSYNC_MIN_US,
     add_cargo_to_path,
     compute_safe_build_jobs,
@@ -148,6 +150,7 @@ def collect_diagnostics(root: Path, data_dir: Path, probe_sec: float, fsync_min_
 
     return {
         "host": platform.platform(),
+        "git": git_state(root),
         "memory": mem,
         "cpu": cpu,
         "thermal": therm,
@@ -184,6 +187,7 @@ def format_report(diag: dict, root: Path, data_dir: Path) -> str:
     lines = [
         "=== Contextra Hardware- & Messumgebungs-Diagnose ===",
         f"Host:          {diag['host']}",
+        f"Stand:         Commit {diag['git']['commit']} | ungespeicherte Aenderungen: {diag['git']['dirty']}",
         f"CPU:           {cpu['ncpu']} CPUs | Governor={cpu['governor']} | Takt={cpu['cur_mhz']} / {cpu['max_mhz']} MHz | Load1/CPU={cpu['load1_per_cpu']}",
         f"Thermik:       CPU={therm.get('cpu_temp_c')} C | NVMe={therm.get('nvme_temp_c')} C",
         f"RAM:           Total={mem['mem_total_mb']:.0f} MiB | Verfuegbar={mem['mem_available_mb']:.0f} MiB",
@@ -224,7 +228,7 @@ def format_report(diag: dict, root: Path, data_dir: Path) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Hardware-, Thermik-, Swap-, Disk- und Toolchain-Diagnose")
-    ap.add_argument("--root", default=".", help="Pfad zum Repository-Root")
+    ap.add_argument("--root", help="Repo-Wurzel (Standard: das Repo, zu dem dieses Skript gehoert)")
     ap.add_argument("--data-dir", help="Messverzeichnis (Default: <root>/target/bench-data)")
     ap.add_argument("--probe-sec", type=float, default=1.5, help="Messfenster fuer Swap-I/O-Probe in Sekunden")
     ap.add_argument("--fsync-min-us", type=float, default=FSYNC_MIN_US)
@@ -233,7 +237,7 @@ def main() -> int:
     ap.add_argument("--strict", action="store_true", help="Exit 1 bei harten Problemen oder aktivem Thrashing")
     args = ap.parse_args()
 
-    root = Path(args.root).resolve()
+    root = repo_root(args.root)
     data_dir = Path(args.data_dir).resolve() if args.data_dir else root / "target" / "bench-data"
     diag = collect_diagnostics(root, data_dir, args.probe_sec, args.fsync_min_us)
 
