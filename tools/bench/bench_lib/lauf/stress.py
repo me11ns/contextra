@@ -8,7 +8,15 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Callable, Optional
 
-from bench_lib import E2E_BIN_CMD, E2E_CRATE, compute_safe_build_jobs, e2e_bin_path, required_features, testparse
+from bench_lib import (
+    E2E_BIN_CMD,
+    E2E_CRATE,
+    compute_safe_build_jobs,
+    e2e_bin_path,
+    required_features,
+    testparse,
+    thermal_cooldown,
+)
 from bench_lib.lauf.basis import (
     Ctx,
     Step,
@@ -24,8 +32,9 @@ from bench_lib.lauf.basis import (
     short,
     test_features,
     test_targets,
+    wait_quiet,
 )
-from bench_lib.lauf.konstanten import BUILD_TIMEOUT, CORE_STRESS, TEST_TIMEOUT
+from bench_lib.lauf.konstanten import BUILD_TIMEOUT, CORE_STRESS, EXKLUSIVE_TESTS, TEST_TIMEOUT
 from bench_lib.testparse import RUNNING, parse_failures, parse_tests
 
 
@@ -36,6 +45,48 @@ def stress_isolation_env(ctx: Ctx, env: dict, fast_build: bool) -> dict:
         env["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"] = "4"
         env["CARGO_TARGET_DIR"] = str(ctx.target_dir / "stress-fast")
     return env
+
+
+def ohne_exklusive(crate: str, use_nextest: bool) -> list:
+    """Argumente, mit denen der `ign`-Lauf die getrennt laufenden Tests auslaesst."""
+    names = EXKLUSIVE_TESTS.get(short(crate), ())
+    if not names:
+        return []
+    if use_nextest:
+        return ["-E", "not (" + " | ".join(f"test(/(^|::){n}$/)" for n in names) + ")"]
+    return [a for n in names for a in ("--skip", n)]
+
+
+def exklusiv_lauf(ctx: Ctx, step: Step, s_env: dict, fh, crate: str, args: list) -> tuple:
+    """`EXKLUSIVE_TESTS` einzeln: erst abkuehlen und auf Ruhe warten; Wanduhr-Tests ohne SIGSTOP-Pause.
+
+    Liefert (Tests, Fehlermeldungen, sauber, Luecken)."""
+    tests, messages, sauber, luecken = [], {}, True, []
+    for name, pause in EXKLUSIVE_TESTS[short(crate)].items():
+        thermal_cooldown(ctx.args.cool_target_c, 0.0 if ctx.smoke else ctx.args.cool_wait_sec)
+        wait_quiet(ctx, 0 if ctx.smoke else ctx.args.quiet_wait_min)
+        cmd = ["cargo", "test", "--release", "-p", crate, "--locked", "--no-fail-fast"] + args
+        cmd += ["--", "--ignored", "--test-threads=1", name]
+        fh.write(f"\n##### ign (exklusiv): {' '.join(cmd)}\n")
+        fh.flush()
+        pos = fh.tell()
+        r = _invoke_run_proc(
+            ctx, cmd, ctx.root, s_env, fh, int(TEST_TIMEOUT * ctx.args.timeout_faktor),
+            mem_limit_mb=ctx.mem_limit_mb, sample_sensors=True, allow_thermal_pause=pause,
+        )
+        fh.flush()
+        step.cpu_user += r.user
+        step.cpu_sys += r.sys
+        step.rss_mb = max(step.rss_mb, r.rss_mb)
+        _check_run_aborts(r, ctx)
+        chunk = read_from(Path(step.log), pos)
+        neu = parse_tests(chunk)[0]
+        tests += neu
+        messages.update(parse_failures(chunk))
+        sauber = sauber and r.rc == 0 and not r.timeout and not r.mem_exceeded
+        if r.timeout or r.mem_exceeded or (r.rc != 0 and not any(s == "FAILED" for _, _, s in neu)):
+            luecken.append(f"ign (exklusiv) {name}: kein Ergebnis (rc={r.rc}, Zeitgrenze={r.timeout})")
+    return tests, messages, sauber, luecken
 
 
 def make_stress(crate: str) -> Callable:
@@ -135,13 +186,15 @@ def make_stress(crate: str) -> Callable:
                     cmd = ["cargo", "nextest", "run", "--release", "-p", crate, "--locked", "--no-fail-fast", "--retries", "0",
                            "--color", "never", "--status-level", "pass", "--no-tests", "pass"] + feat_args + test_targets(pkg, excluded)
                     if label == "ign":
-                        cmd += ["--run-ignored", "all", "--test-threads", "1"]
+                        cmd += ["--run-ignored", "all", "--test-threads", "1"] + ohne_exklusive(crate, True)
                     elif label.startswith("t1#"):
                         cmd += ["--test-threads", "1"]
                     elif label.startswith("t2n#"):
                         cmd += ["--test-threads", str(t2n_threads)]
                 else:
                     cmd = base + feat_args + test_targets(pkg, excluded) + ["--"] + margs
+                    if label == "ign":
+                        cmd += ohne_exklusive(crate, False)
                 fh.write(f"\n##### {label}: {' '.join(cmd)}\n")
                 fh.flush()
                 pos = fh.tell()
@@ -180,14 +233,20 @@ def make_stress(crate: str) -> Callable:
                     messages = parse_failures(chunk)
                     if not tests and r.rc != 0:
                         incomplete.append(f"{label}: kein Testergebnis erkannt (rc={r.rc})")
-                for b, t, s in tests:
+                ex_tests, ex_clean = [], True
+                if label == "ign" and EXKLUSIVE_TESTS.get(short(crate)):
+                    ex_tests, ex_msgs, ex_clean, luecken = exklusiv_lauf(
+                        ctx, step, s_env, fh, crate, feat_args + test_targets(pkg, excluded))
+                    messages = {**messages, **ex_msgs}
+                    incomplete += luecken
+                for b, t, s in tests + ex_tests:
                     acc[(b, t)].append((label, s))
                 for t, msg in messages.items():
                     fail_msgs.setdefault(t, f"{label}: {msg}")
                 bins_all += [(label,) + b for b in bins]
                 executed.append(label)
                 excused = only_known_red(r, tests, bins, chunk, known, nx if use_nextest else None)
-                run_clean[label] = excused or (r.rc == 0 and not r.timeout and not r.mem_exceeded)
+                run_clean[label] = ex_clean and (excused or (r.rc == 0 and not r.timeout and not r.mem_exceeded))
                 if r.mem_exceeded:
                     hangs.append(f"{label}: Speicherlimit {ctx.mem_limit_mb / 1024:.1f} GiB ueberschritten "
                                  f"(Peak {r.rss_mb / 1024:.1f} GiB)")
@@ -466,7 +525,7 @@ def make_stress_run(crate: str, label: str, margs: list) -> Callable:
             cmd = ["cargo", "nextest", "run", "--release", "-p", crate, "--locked", "--no-fail-fast", "--retries", "0",
                    "--color", "never", "--status-level", "pass", "--no-tests", "pass"] + feat_args + sel
             if label == "ign":
-                cmd += ["--run-ignored", "all", "--test-threads", "1"]
+                cmd += ["--run-ignored", "all", "--test-threads", "1"] + ohne_exklusive(crate, True)
             elif label.startswith("t1#"):
                 cmd += ["--test-threads", "1"]
             elif label.startswith("t2n#"):
@@ -476,6 +535,8 @@ def make_stress_run(crate: str, label: str, margs: list) -> Callable:
             if label.startswith("t2n#"):
                 run_margs = [f"--test-threads={t2n_threads}"]
             cmd = ["cargo", "test", "--release", "-p", crate, "--locked", "--no-fail-fast"] + feat_args + sel + ["--"] + run_margs
+            if label == "ign":
+                cmd += ohne_exklusive(crate, False)
         acc = defaultdict(list)
         fail_msgs: dict = {}
         durations: dict = {}
@@ -516,7 +577,12 @@ def make_stress_run(crate: str, label: str, margs: list) -> Callable:
                 messages = parse_failures(chunk)
                 if not tests and r.rc != 0:
                     incomplete.append(f"{label}: kein Testergebnis erkannt (rc={r.rc})")
-            for b, t, s in tests:
+            ex_tests, ex_clean = [], True
+            if label == "ign" and EXKLUSIVE_TESTS.get(short(crate)):
+                ex_tests, ex_msgs, ex_clean, luecken = exklusiv_lauf(ctx, step, s_env, fh, crate, feat_args + sel)
+                messages = {**messages, **ex_msgs}
+                incomplete += luecken
+            for b, t, s in tests + ex_tests:
                 acc[(b, t)].append((label, s))
             for t, msg in messages.items():
                 fail_msgs.setdefault(t, f"{label}: {msg}")
@@ -531,7 +597,7 @@ def make_stress_run(crate: str, label: str, margs: list) -> Callable:
                 rc_bad += 1
                 if r.rc is not None and r.rc < 0:
                     hangs.append(f"{label}: ABSTURZ durch Signal {-r.rc}")
-        clean = excused or (r.rc == 0 and not r.timeout and not r.mem_exceeded)
+        clean = ex_clean and (excused or (r.rc == 0 and not r.timeout and not r.mem_exceeded))
         put_data(
             ctx.outdir,
             "stress_run",
@@ -541,7 +607,7 @@ def make_stress_run(crate: str, label: str, margs: list) -> Callable:
                 "label": label,
                 "clean": clean,
                 "known_red": sorted(known),
-                "tests": tests,
+                "tests": tests + ex_tests,
                 "durations": durations,
                 "messages": messages,
                 "hangs": hangs,

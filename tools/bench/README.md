@@ -64,6 +64,7 @@ Ablauf:
 
 - **Medium:** Geprüft wird das Verzeichnis, in das der Schritt wirklich schreibt. Ohne wirksames `fsync` (z. B. `tmpfs`) ist das Ergebnis `UNGUELTIG`.
 - **Wärme:** Builds und Tests pausieren, bis das Gerät die Fortsetz-Temperatur erreicht (höchstens 15 Minuten). Kühlt es nicht ab oder wird eine Messung zu heiß, wird der Schritt bis zu zweimal wiederholt; danach läuft der Rest weiter. Messungen werden nie pausiert.
+- **Wanduhr-Tests:** Die in `EXKLUSIVE_TESTS` (`bench_lib/lauf/konstanten.py`) genannten ignorierten Tests laufen im Stresslauf einzeln nach Abkühlung; `settle_30k` ohne Thermik-Pause, weil sie in seiner Wanduhr mitzählte.
 - **Prozessbaum:** Speicherlimit, Pause und Abbruch gelten für alle Prozesse der Sitzung, auch für Tests unter `cargo nextest`.
 - **Leere Nachweise:** Ein Testfilter ohne Treffer, eine fehlende `storebench`-Größe oder noch lesbare gelöschte Daten sind `FAIL`. Weniger als 3.500 bestätigte Schreibvorgänge gelten nicht als Absturznachweis.
 - **Fortsetzen:** `--resume` verlangt denselben Quellstand und dasselbe Profil. Reine Doku-Commits stören nicht.

@@ -68,6 +68,10 @@ TEST_TIMEOUT = 3600
 # Testbuild eines Crates, keine Testgrenze: Thin-LTO mit codegen-units=1 linkt jedes Testziel einzeln
 # (engine: 28 Ziele, auf 8 CPUs ueber 3600 s; ingest mit 17 Zielen 29 min).
 BUILD_TIMEOUT = 4 * TEST_TIMEOUT
+# Ignorierte Tests, die im Stresslauf einzeln laufen (abgekuehlt, mit libtest statt nextest): Name -> darf die
+# Harness ihn zum Abkuehlen anhalten? `settle_30k` hat eine Wanduhr-Grenze, in der die Pause mitzaehlte;
+# `f08_matrix` ist ein Messprogramm ohne Grenze, das laenger als die 180 s von nextest laeuft.
+EXKLUSIVE_TESTS = {"vector": {"settle_30k_unter_10s": False, "f08_matrix": True}}
 # Zeitbudgets je Bench-Ziel (Plan C3). timeout_min gilt je Lauf; args ersetzen Criterion-Flags (nicht im Profil smoke).
 BUDGET_DEFAULT_MIN = 20
 BUDGETS = {
