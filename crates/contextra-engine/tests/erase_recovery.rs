@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use contextra_engine::{
-    ChunkRelations, CollectionHandle, DerivedPolicy, Engine, EraseOptions, EraseStage, EraseTarget,
-    ExpectedVersion,
+    ChunkRelations, CollectionHandle, DerivedPolicy, DiskFinding, Engine, EraseOptions, EraseStage,
+    EraseTarget, ErasureEvidence, ExpectedVersion, PurgeBasis,
 };
 use contextra_testkit::crash_vfs::CrashPolicy;
 use contextra_types::{AwaitLevel, ChunkSlot, GenerationId};
@@ -710,4 +710,49 @@ async fn matrix_klartext_abbruch_mit_teilweisen_verzeichniseintraegen() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn matrix_verschluesselt_abbruch_mit_teilweisen_verzeichniseintraegen() {
     abbruchmatrix(true, CrashPolicy::PartialNamespace, 31).await;
+}
+
+/// `B-749c`: Scheitert `Purged` zunächst an einem Leser, bringt der Aufrufer seinen Scan vor dem
+/// Beleg. Die Marken dürfen nicht verfallen: Nach dem Abschluss wird gesucht, statt den Beleg
+/// auf das Siegel zurückfallen zu lassen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn b749c_scan_vor_dem_beleg_wird_nach_abschluss_nachgeholt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, col) = open_with(disk_cfg(dir.path())).await;
+    col.insert(write("a", CANARY, 1, ExpectedVersion::Absent))
+        .await
+        .unwrap();
+    let pin = engine.storage().pin_current();
+    let (out, marks) = col
+        .erase_with_marks(key("a"), AwaitLevel::Purged)
+        .await
+        .unwrap();
+    assert_eq!(out.stage, EraseStage::Purging, "{out:?}");
+    // Wie die Fassade: Die Bytes liegen noch da, der Scan findet sie.
+    col.record_scan(&marks, &[key("a")], DiskFinding::Residue)
+        .await
+        .unwrap();
+    let vorher = col.erasure_evidence(&key("a")).await.unwrap();
+    assert!(
+        !matches!(vorher, ErasureEvidence::Purged { .. }),
+        "Beleg bei offenem Auftrag: {vorher:?}"
+    );
+
+    drop(pin);
+    wait_no_open_jobs(&engine).await;
+    engine.resume_erasures().await.unwrap();
+    assert!(!holds_canary(dir.path()));
+    let beleg = col.erasure_evidence(&key("a")).await.unwrap();
+    assert!(
+        matches!(
+            beleg,
+            ErasureEvidence::Purged {
+                basis: PurgeBasis::ContentScan,
+                ..
+            }
+        ),
+        "Scan verfallen: {beleg:?}"
+    );
+    drop(col);
+    engine.close().await.unwrap();
 }
