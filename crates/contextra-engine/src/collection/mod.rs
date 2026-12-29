@@ -7,6 +7,7 @@
 mod doc_locks;
 mod hold;
 mod purge;
+mod purge_scan;
 #[cfg(all(test, feature = "test-utils"))]
 mod purge_tests;
 mod relations;
