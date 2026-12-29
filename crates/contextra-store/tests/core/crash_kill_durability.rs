@@ -13,7 +13,7 @@
     reason = "Kindprozess eines Crash-Tests: Steuerung per Umgebungsvariable, Ergebnis per Exit-Code"
 )]
 use contextra_ports::StorageEngine;
-use contextra_store::lsm::{LsmConfig, LsmStorage};
+use contextra_store::lsm::{LsmConfig, LsmStorage, WalTailPolicy};
 use contextra_types::TxId;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -481,10 +481,18 @@ async fn test_crash_kill_durability() {
             "CRASH DURABILITY TEST: kein WAL-Segment (wal_*.wal) mit >16 Bytes im Datenverzeichnis gefunden, Gegenbeweis wäre leer (Iteration {iter}/{num_iters}, Seed {seed})"
         );
 
+        // `B-589`: Schaden an der letzten Gruppe (samt Füllung davor) ist nicht sicher von einem
+        // abgerissenen Schreibvorgang zu unterscheiden. Fail-closed ist die Politik `Fail`;
+        // die Vorgabe `Quarantine` darf öffnen, muss den Verlust dann aber ausweisen.
         let corrupt_config = LsmConfig {
             path: corrupt_tmp.path().to_path_buf(),
             encryption_passphrase: passphrase.clone(),
+            wal_tail_policy: WalTailPolicy::Fail,
             ..Default::default()
+        };
+        let default_config = LsmConfig {
+            wal_tail_policy: WalTailPolicy::default(),
+            ..corrupt_config.clone()
         };
 
         let corrupt_res = LsmStorage::open(corrupt_config).await;
@@ -497,6 +505,13 @@ async fn test_crash_kill_durability() {
                  Data Path: {}\n\
                  Error: Counter-probe failed! Opening database with corrupted data file succeeded unexpectedly.",
                 preserved_path.display()
+            );
+        }
+
+        if let Ok(opened) = LsmStorage::open(default_config).await {
+            assert!(
+                opened.open_report().wal_tail_loss.is_some(),
+                "stiller Verlust unter der Vorgabe-Politik (Iteration {iter}/{num_iters}, Seed {seed})"
             );
         }
     }
