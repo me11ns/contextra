@@ -212,18 +212,24 @@ def _strip_cfg_test_blocks(text: str) -> str:
     return "".join(out)
 
 
-def production_sources(crate_dir: Path) -> list:
-    """[(Pfad, Quelltext ohne Testanteile)] fuer src/, ohne Testmodule in eigenen Dateien."""
-    src = crate_dir / "src"
-    if not src.is_dir():
-        return []
-    files = sorted(src.rglob("*.rs"))
+def test_only_modules(files: list) -> set:
+    """Dateien und Verzeichnisse, die nur ueber `#[cfg(test)] mod x;` eingebunden sind."""
     test_only: set = set()
     for f in files:
         txt = f.read_text(errors="replace")
         base = f.parent if f.name in ("lib.rs", "mod.rs", "main.rs") else f.parent / f.stem
         for name in re.findall(r"#\[cfg\((?:all\()?\s*test\b[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;", txt):
             test_only.update({base / f"{name}.rs", base / name})
+    return test_only
+
+
+def production_sources(crate_dir: Path) -> list:
+    """[(Pfad, Quelltext ohne Testanteile)] fuer src/, ohne Testmodule in eigenen Dateien."""
+    src = crate_dir / "src"
+    if not src.is_dir():
+        return []
+    files = sorted(src.rglob("*.rs"))
+    test_only = test_only_modules(files)
     out = []
     for f in files:
         rel = f.relative_to(src)

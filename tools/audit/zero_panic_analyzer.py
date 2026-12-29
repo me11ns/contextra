@@ -5,7 +5,6 @@ zero_panic_analyzer.py - Mikrofeingranulare Analyse von Panik- und Abbruchmuster
 Untersucht Produktiv- und Testpfade auf:
 - unwrap(), expect()
 - panic!(), todo!(), unimplemented!(), unreachable!(), assert!()
-- Direktes Array/Slice-Indexing [..] (Potenzial für OOB-Panics)
 
 Unterstützt automatisches Speichern von Berichten (Markdown und JSON) für Coding-Agenten.
 """
@@ -17,6 +16,10 @@ import json
 import argparse
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
+from bench_lib.testparse import test_only_modules  # noqa: E402
+from bench_lib.workspace import mask_rust_noise  # noqa: E402
+
 PANIC_PATTERNS = {
     "unwrap": re.compile(r'\.unwrap\s*\('),
     "expect": re.compile(r'\.expect\s*\('),
@@ -25,12 +28,37 @@ PANIC_PATTERNS = {
     "unimplemented": re.compile(r'\bunimplemented!\s*\('),
     "unreachable": re.compile(r'\bunreachable!\s*\('),
     "assert": re.compile(r'\b(assert|assert_eq|assert_ne)!\s*\('),
-    "raw_index": re.compile(r'(\b[a-zA-Z0-9_]+)\[([^\]\n]+)\]'),
 }
 
-ALLOWED_INDEX_TERMS = {
-    "usize", "u8", "u16", "u32", "u64", "..", ":", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"
-}
+# Nur im Testbuild uebersetzt (`cfg(any(test, ..))` zaehlt bewusst als Produktion).
+TEST_ATTR = re.compile(r'#\[(?:test\]|cfg\(\s*(?:all\(\s*)?test\b[^\]]*\])')
+# Zur Compilezeit ausgewertet, kann nie zur Laufzeit paniken.
+CONST_ASSERT = re.compile(r'\bconst\s+_\s*:\s*\(\)\s*=|\bconst\s*(?=\{)')
+
+
+def item_end(code: str, start: int) -> int:
+    """Ende des Items ab `start` in maskiertem Code: erstes `;` auf Tiefe 0 oder schliessende `}`."""
+    depth = braces = 0
+    for i in range(start, len(code)):
+        c = code[i]
+        if c in "([":
+            depth += 1
+        elif c in ")]":
+            depth -= 1
+        elif c == "{":
+            braces += 1
+        elif c == "}":
+            braces -= 1
+            if braces <= 0 and depth == 0:
+                # `const _: () = { .. };` und `use a::{..};` enden erst am Semikolon.
+                return i + 1
+        elif c == ";" and depth == 0 and braces == 0:
+            return i + 1
+    return len(code)
+
+
+def spans(code: str, pattern: re.Pattern) -> list:
+    return [(m.start(), item_end(code, m.end())) for m in pattern.finditer(code)]
 
 def is_test_or_mock_path(filepath: str) -> bool:
     norm = filepath.replace("\\", "/")
@@ -41,59 +69,36 @@ def is_test_or_mock_path(filepath: str) -> bool:
         return True
     return False
 
-def scan_rust_file(filepath: Path):
+def scan_rust_file(filepath: Path, test_only: frozenset = frozenset()):
     rel_path = str(filepath)
-    is_test_file = is_test_or_mock_path(rel_path)
+    is_test_file = is_test_or_mock_path(rel_path) or filepath in test_only or any(p in test_only for p in filepath.parents)
 
     findings = []
     try:
         with open(filepath, "r", encoding="utf-8", errors="ignore") as f:
-            lines = f.readlines()
+            code = mask_rust_noise(f.read())
     except Exception as e:
         return {"file": rel_path, "error": str(e), "findings": []}
 
-    in_test_module = False
-    in_block_comment = False
-
-    for idx, raw_line in enumerate(lines):
-        line_num = idx + 1
-        line = raw_line.strip()
-
-        # Handle comments
-        if in_block_comment:
-            if "*/" in line:
-                in_block_comment = False
-                line = line[line.find("*/") + 2:].strip()
-            else:
-                continue
-        if "/*" in line:
-            if "*/" not in line:
-                in_block_comment = True
-                line = line[:line.find("/*")].strip()
-            else:
-                line = re.sub(r'/\*.*?\*/', '', line).strip()
-        if line.startswith("//"):
-            continue
-        # `const _: () = assert!(..)` wird zur Compilezeit ausgewertet und kann nie paniken.
-        if line.startswith("const _: () = assert!("):
-            continue
-
-        # Check for test module gate
-        if "#[cfg(test)]" in line or "#[test]" in line:
-            in_test_module = True
-
+    test_spans = spans(code, TEST_ATTR)
+    const_spans = spans(code, CONST_ASSERT)
+    offset = 0
+    for line_num, line in enumerate(code.split("\n"), 1):
         for kind, pat in PANIC_PATTERNS.items():
-            if kind == "raw_index":
-                continue  # Handle raw indexing separately to filter benign syntax
             match = pat.search(line)
-            if match:
-                findings.append({
-                    "line": line_num,
-                    "kind": kind,
-                    "pattern": match.group(0),
-                    "code_snippet": line[:120],
-                    "in_test_context": is_test_file or in_test_module,
-                })
+            if not match:
+                continue
+            pos = offset + match.start()
+            if any(a <= pos < b for a, b in const_spans):
+                continue
+            findings.append({
+                "line": line_num,
+                "kind": kind,
+                "pattern": match.group(0),
+                "code_snippet": line.strip()[:120],
+                "in_test_context": is_test_file or any(a <= pos < b for a, b in test_spans),
+            })
+        offset += len(line) + 1
 
     return {
         "file": rel_path,
@@ -126,12 +131,13 @@ def analyze_crate(crate_dir: Path):
         }
     }
 
+    test_only = frozenset(test_only_modules(sorted(src_dir.rglob("*.rs"))))
     for rs_file in crate_dir.rglob("*.rs"):
         # Skip target/
         if "target" in rs_file.parts:
             continue
         results["total_files"] += 1
-        res = scan_rust_file(rs_file)
+        res = scan_rust_file(rs_file, test_only)
         if not res["is_test_file"]:
             results["prod_files"] += 1
 
@@ -221,7 +227,7 @@ def main():
         json.dump(all_reports, jf, indent=2)
 
     with open(md_path, "w", encoding="utf-8") as mf:
-        mf.write("# Zero-Panic & Unsafe Indexing Audit Report\n\n")
+        mf.write("# Zero-Panic Audit Report\n\n")
         mf.write(f"> Generiert automatisch durch `tools/audit/zero_panic_analyzer.py`.\n")
         mf.write(f"> Workspace Root: `{workspace_root}`\n")
         mf.write(f"> Gesamte gefundene Produktivcode-Verletzungen: **{total_prod_violations}**\n\n")
