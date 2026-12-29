@@ -9,7 +9,7 @@ Die Engine filtert jeden Lesezugriff nach einer festen Regel (`search/scope.rs`)
 ## Festlegung
 
 1. **Der Aufrufer ist die Instanz.** Der Host gibt ihr Labels mit `ContextraBuilder::with_acl_labels`; `contextra::principal(&db)` ist der `Principal` aller Lesewege der Fassade und des MCP-Servers. Ohne Labels sieht sie nur unbeschränkte Dokumente. MCP: Umgebungsvariable `CONTEXTRA_MCP_ACL_LABELS` (kommagetrennt), gesetzt vom Betreiber. Kein Werkzeugargument wählt die Leserechte.
-2. **Setzen beim Anlegen.** Fassade: `contextra::ingest_path_with_labels`; eine leere Menge gibt ausdrücklich frei. MCP: Argument `acl_labels` von `contextra_insert`/`contextra_upsert`, nur aus den Labels des Servers.
+2. **Setzen beim Anlegen.** Fassade: `contextra::ingest_path_with_labels`; eine leere Menge gibt ausdrücklich frei. MCP: Argument `acl_labels` von `contextra_insert`/`contextra_upsert`, nur aus den Labels des Servers. CLI: `ingest --acl-labels`; `search --acl-labels` gibt die Leserechte, denn der Aufrufer der CLI ist der Host. Eine leere Liste ist dort ein Bedienfehler.
 3. **Kein stilles Freigeben.** Ohne Angabe behält eine neue Fassung die Labels der alten. MCP lehnt das Überschreiben eines für den Server unsichtbaren Dokuments ab.
 4. **Verwaltung sieht alles.** Löschen, Vorschau, Nachweis, Legal Hold, Neueinlesen und das Nachholen von Embeddings erfassen beschränkte Dokumente unabhängig von den Labels der Instanz (`CollectionHandle::source_keys`). Eine Beschränkung darf keinen Rest beim Löschen erzeugen.
 
@@ -20,7 +20,7 @@ Labels sind eine **Lesefilterung innerhalb eines Prozesses, der dem Host vertrau
 - Wer die Bibliothek aufruft, die Umgebung des MCP-Servers setzt oder das Datenverzeichnis samt Schlüssel besitzt, kommt an jeden Inhalt.
 - Labels beschränken nicht das Löschen: Wer `--allow-write` bzw. `--allow-erase` hat, kann beschränkte Dokumente ausblenden oder löschen und erfährt dabei aus Zählern und Kennungen, dass es sie gibt.
 - Ein MCP-Client erfährt an der Ablehnung eines Schreibens, dass eine Kennung belegt ist.
-- Die CLI hat keine Label-Option: `search` zeigt nur unbeschränkte Dokumente, `ingest` behält vorhandene Labels.
+- Die CLI kann vorhandene Labels nicht entfernen.
 
 ## Abnahme
 

@@ -3,7 +3,7 @@
 //! Jeder Befehl öffnet die Fassade, führt genau eine Operation aus und ruft immer
 //! `close().await` auf, bevor ein Ergebnis gemeldet wird.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -35,12 +35,26 @@ async fn open_db(
     profile: DeploymentProfile,
     env: &BTreeMap<String, String>,
 ) -> Result<Contextra, CliError> {
+    open_db_as(data_dir, embed, profile, env, BTreeSet::new()).await
+}
+
+/// Wie [`open_db`], mit den Leserechten `acl_labels` (`D-232`).
+async fn open_db_as(
+    data_dir: &Path,
+    embed: Option<&EmbedderArgs>,
+    profile: DeploymentProfile,
+    env: &BTreeMap<String, String>,
+    acl_labels: BTreeSet<Box<str>>,
+) -> Result<Contextra, CliError> {
     let provider = embed
         .map(|embed| config::resolve_provider(embed, env))
         .transpose()?;
-    let db = open_store(data_dir, env, profile, |builder| match provider {
-        Some(provider) => builder.with_provider(provider),
-        None => builder,
+    let db = open_store(data_dir, env, profile, |builder| {
+        let builder = builder.with_acl_labels(acl_labels);
+        match provider {
+            Some(provider) => builder.with_provider(provider),
+            None => builder,
+        }
     })
     .await
     .map_err(|e| CliError::from_contextra(&e))?;
@@ -247,7 +261,12 @@ pub async fn ingest(
     let collection = collection_name(&args.collection)?;
     let json = args.json;
     let db = open_db(data_dir, Some(&args.embed), profile, env).await?;
-    let result = db.ingest_path(&collection, &args.path).await;
+    let result = match args.acl_labels {
+        Some(labels) => {
+            contextra::ingest_path_with_labels(&db, &collection, &args.path, labels).await
+        }
+        None => db.ingest_path(&collection, &args.path).await,
+    };
     // Erst danach: Sonst wäre eine überfällige Quelle vor ihrem eigenen Auftrag fort.
     enforce_deadline(&db, profile).await;
     let (report, close_err) = finish_db_preserving(db, result).await?;
@@ -271,7 +290,7 @@ pub async fn search(
     let collection = collection_name(&args.collection)?;
     let json = args.json;
     require_data_dir(data_dir)?;
-    let db = open_db(data_dir, Some(&args.embed), profile, env).await?;
+    let db = open_db_as(data_dir, Some(&args.embed), profile, env, args.acl_labels).await?;
     let result = db.search_text(&collection, &args.query, args.k).await;
     // Erst danach: Sonst wäre eine überfällige Quelle vor ihrem eigenen Auftrag fort.
     enforce_deadline(&db, profile).await;

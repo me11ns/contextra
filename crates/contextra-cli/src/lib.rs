@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -21,8 +22,8 @@ pub const DEFAULT_SEARCH_K: usize = 10;
 /// Aufrufhilfe.
 pub const USAGE: &str = "\
 Nutzung:
-  contextra ingest <ORDNER|DATEI> [--data-dir <PFAD>] [--collection <NAME>] [--json] [--embedder ollama|openai|none] [--embed-url <URL>] [--embed-model <NAME>]
-  contextra search <FRAGE> [--data-dir <PFAD>] [--collection <NAME>] [-k <N>] [--json] [--embedder ollama|openai|none] [--embed-url <URL>] [--embed-model <NAME>]
+  contextra ingest <ORDNER|DATEI> [--data-dir <PFAD>] [--collection <NAME>] [--acl-labels <L1,L2>] [--json] [--embedder ollama|openai|none] [--embed-url <URL>] [--embed-model <NAME>]
+  contextra search <FRAGE> [--data-dir <PFAD>] [--collection <NAME>] [--acl-labels <L1,L2>] [-k <N>] [--json] [--embedder ollama|openai|none] [--embed-url <URL>] [--embed-model <NAME>]
   contextra erase <QUELLE>... [--stage purged|retired|crypto-erased] [--reason <GRUND>] [--cascade|--keep-derived --confirm-keep-derived] [--data-dir <PFAD>] [--collection <NAME>] [--report <DATEI.json>] [--json]
   contextra erase <QUELLE>... --dry-run [--cascade|--keep-derived] [--data-dir <PFAD>] [--collection <NAME>] [--json]
   contextra erase --resume [--data-dir <PFAD>] [--json]
@@ -116,6 +117,8 @@ pub struct IngestArgs {
     pub profile: Option<String>,
     /// Ziel-Collection.
     pub collection: String,
+    /// ACL-Labels aller eingelesenen Dokumente (`D-232`); `None` behält vorhandene.
+    pub acl_labels: Option<BTreeSet<Box<str>>>,
     /// Ausgabe als JSON.
     pub json: bool,
     /// Embedding-Optionen.
@@ -135,6 +138,8 @@ pub struct SearchArgs {
     pub collection: String,
     /// Maximale Trefferzahl (>= 1).
     pub k: usize,
+    /// ACL-Labels, mit denen gesucht wird (`D-232`); leer sieht nur Unbeschränktes.
+    pub acl_labels: BTreeSet<Box<str>>,
     /// Ausgabe als JSON.
     pub json: bool,
     /// Embedding-Optionen.
@@ -574,6 +579,24 @@ fn try_parse_embedder_flag(
     }
 }
 
+/// Kommagetrennte Labels. Eine leere Liste ist ein Bedienfehler: Eine leere Shell-Variable
+/// darf nichts freigeben.
+fn next_labels(
+    args: &mut impl Iterator<Item = OsString>,
+) -> Result<BTreeSet<Box<str>>, &'static str> {
+    let text = next_text(args)?;
+    let labels: BTreeSet<Box<str>> = text
+        .split(',')
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .map(Box::from)
+        .collect();
+    if labels.is_empty() || text.starts_with('-') {
+        return Err(USAGE);
+    }
+    Ok(labels)
+}
+
 fn is_flag(arg: &OsString) -> bool {
     arg.to_str().is_some_and(|s| s.starts_with('-'))
 }
@@ -612,6 +635,7 @@ fn parse_ingest(
     let mut data_dir: Option<PathBuf> = None;
     let mut collection = DEFAULT_COLLECTION.to_string();
     let mut json = false;
+    let mut acl_labels = None;
     let mut embed = EmbedderArgs::default();
 
     while let Some(arg) = args.next() {
@@ -623,6 +647,7 @@ fn parse_ingest(
             Some("--data-dir") => data_dir = Some(args.next().ok_or(USAGE)?.into()),
             Some("--collection") => collection = next_text(&mut args)?,
             Some("--json") => json = true,
+            Some("--acl-labels") => acl_labels = Some(next_labels(&mut args)?),
             _ if is_flag(&arg) => return Err(USAGE),
             _ => {
                 if path.is_some() {
@@ -639,6 +664,7 @@ fn parse_ingest(
         data_dir,
         profile,
         collection,
+        acl_labels,
         json,
         embed,
     })
@@ -653,6 +679,7 @@ fn parse_search(
     let mut collection = DEFAULT_COLLECTION.to_string();
     let mut k = DEFAULT_SEARCH_K;
     let mut json = false;
+    let mut acl_labels = BTreeSet::new();
     let mut embed = EmbedderArgs::default();
 
     while let Some(arg) = args.next() {
@@ -672,6 +699,7 @@ fn parse_search(
                 k = parsed_k;
             }
             Some("--json") => json = true,
+            Some("--acl-labels") => acl_labels = next_labels(&mut args)?,
             _ if is_flag(&arg) => return Err(USAGE),
             _ => {
                 if query.is_some() {
@@ -689,6 +717,7 @@ fn parse_search(
         profile,
         collection,
         k,
+        acl_labels,
         json,
         embed,
     })

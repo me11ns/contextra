@@ -18,7 +18,7 @@ Was jetzt begonnen werden kann: `python3 tools/backlog.py` (ein Crate: `python3 
 
 | Stufe | Aufträge | Fertig, wenn | Abbruch |
 | --- | --- | --- | --- |
-| **0 Fundament** | alle P0, `B-876`, `B-1215`, `B-782`, `B-1213`, `B-1210`, `B-1200` | Rechte wirken an CLI und MCP, kein Store sieht nach einem Fehler leer aus, Löschungen überstehen eine Rücksicherung, CI grün | — |
+| **0 Fundament** | alle P0, `B-1215`, `B-782`, `B-1213`, `B-1210`, `B-1200` | Rechte wirken an CLI und MCP, kein Store sieht nach einem Fehler leer aus, Löschungen überstehen eine Rücksicherung, CI grün | — |
 | **1 Pilotfassung** | `B-1202`, `B-1201`, `B-1203`, `B-1204`, `B-766`, `B-1069`, `B-1205` | Pilot-Gate `SPEC §10.2` grün | kein weiterer Konnektor vor dem ersten Pilotvertrag |
 | **2 Bezahlte Piloten** | `B-1206`, `B-1207`, `B-1208`, `B-1209`, `B-1216`, `B-1217`, `B-1218` | drei Piloten laufen, zwei verlängern | bis 2027-03-31 weniger als 10 Gespräche und 3 schriftliche Zusagen: Funktionsarbeit hält an |
 | **3 Version 1.0** | `B-539`, `B-1003`, `B-1219` | Gate A `SPEC §10.2` grün | Kernabnahme verfehlt oder nach 2027-03-31 offen: `B-1214` |
@@ -33,7 +33,7 @@ Die Kundengespräche (`B-1220`) beginnen **jetzt**, nicht erst nach Stufe 1.
 | --- | --- | --- | --- | --- |
 | Mehrbenutzer-Server | fehlt | bauen auf verbreiteter HTTP-Bibliothek | `B-1202` | 1 |
 | Anmeldung, Gruppen | fehlt | einbinden (OIDC) | `B-1201` | 1 |
-| Rechte je Dokument | Labels in Kern, Fassade und MCP (`D-232`); CLI offen | bauen | `B-876`, `B-1201` | 0, 1 |
+| Rechte je Dokument | Labels in Kern, Fassade, MCP und CLI (`D-232`) | bauen | `B-1201` | 0, 1 |
 | REST, MCP über HTTP | nur stdio | bauen, `rmcp` prüfen | `B-1203` | 1 |
 | Dateifreigabe mit Lösch- und Rechteabgleich | nur einmaliges Einlesen | bauen | `B-1204` | 1 |
 | Rücksicherung ohne Wiederkehr gelöschter Daten | fehlt | bauen | `B-782` | 0 |

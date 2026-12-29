@@ -47,6 +47,7 @@ fn parses_ingest_subcommand() {
             profile: None,
             collection: "docs".to_string(),
             json: true,
+            acl_labels: Default::default(),
             embed: EmbedderArgs {
                 embedder: Some("ollama".to_string()),
                 embed_url: Some("http://127.0.0.1:11434".to_string()),
@@ -63,6 +64,7 @@ fn parses_ingest_subcommand() {
             profile: None,
             collection: DEFAULT_COLLECTION.to_string(),
             json: false,
+            acl_labels: Default::default(),
             embed: EmbedderArgs::default(),
         }))
     );
@@ -96,6 +98,7 @@ fn parses_search_subcommand() {
             collection: "docs".to_string(),
             k: 5,
             json: true,
+            acl_labels: Default::default(),
             embed: EmbedderArgs::default(),
         }))
     );
@@ -108,6 +111,7 @@ fn parses_search_subcommand() {
             collection: DEFAULT_COLLECTION.to_string(),
             k: DEFAULT_SEARCH_K,
             json: false,
+            acl_labels: Default::default(),
             embed: EmbedderArgs::default(),
         }))
     );
