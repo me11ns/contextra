@@ -225,8 +225,7 @@
   2. **`tools/ctx.py unsafe`-Befunde (Verifiziert `2026-12-21`):** Zwar `0` Produktions-`unsafe` außerhalb `sys`/`simd`, aber:
      - **16 Test-`unsafe`** außerhalb der Inseln (`crates/contextra-text/tests/alloc_profiler.rs`, `crates/contextra-vector/tests/{flat_alloc,hnsw_alloc,registration_gate}.rs`).
      - **19 fehlende `// SAFETY:`-Kommentare** (17 auf `unsafe fn`-Funktionszeigertypen in `crates/contextra-simd/src/dispatch.rs:95-115, 1482-1484` + 2 in `crates/contextra-vector/tests/`).
-  3. **Ungenutzte öffentliche Typen (`B-102`):** In `contextra-types` (Pub-Budget 150) stehen ungenutzte Typen zur Entfernung oder Begründung aus (`HybridQuery(Builder)`, `FusionStrategy`, `TlHfdParams`, `MemoryLink`, `CacheDirective`, `HnswDeletionError`, `ManifestSchemaVersion`).
-  4. **Veralteter Backlog-Eintrag (`B-100`):** `crates/contextra-types/BACKLOG.md` führt noch die Konstanten-Doppeldefinitionen `RECALL_EF_FLOOR` und `DEFAULT_ERASE_RESERVE_BYTES` als offen, obwohl beide im Code bereits auf `contextra_types` delegieren (`crates/contextra-vector/src/index.rs:565` bzw. `crates/contextra-store/src/segments.rs:13`) — Backlog-Eintrag kann nach Prüfung geschlossen werden.
+  3. **Veralteter Backlog-Eintrag (`B-100`):** `crates/contextra-types/BACKLOG.md` führt noch die Konstanten-Doppeldefinitionen `RECALL_EF_FLOOR` und `DEFAULT_ERASE_RESERVE_BYTES` als offen, obwohl beide im Code bereits auf `contextra_types` delegieren (`crates/contextra-vector/src/index.rs:565` bzw. `crates/contextra-store/src/segments.rs:13`) — Backlog-Eintrag kann nach Prüfung geschlossen werden.
 
 #### F-15 · Benchmark-Methodik, ungültige Live-Läufe & fehlende Zielhardware-Evidenz (`P19`)
 - **Priorität:** P0 · **Backlog:** `B-1072`, `B-1071`, `B-34` · **Evidenz:** Verifiziert / Ungeprüft

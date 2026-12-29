@@ -55,5 +55,5 @@ Zeilenabdeckung `src/`: 90,48 % auf 97,74 % (90 von 3988 offen, Tests in `src` m
 ## Erledigt (Entschlackung `RF-Types`, 2026-12-28)
 
 - `B-105`: am Code umgesetzt, `contextra-engine` führt `EraseStage`/`ExpectedVersion` nicht mehr selbst.
-- Ohne Nutzer und ohne Dokumentforderung entfernt: `ContextraErrorDto` (samt Golden-Test; Exit- und Fehlercodes hängen an `ErrorClass`), `WorkflowState`, `TenantScoped`/`TenantScopeViolation`, `SagaRecord`, `DocIdWidth`, `RerankResult`, `RetrievalStrategy`, `EXPIRY_METADATA_KEY`, `RRF_K` (die Engine nutzt ihr eigenes, `SPEC` §8.2), `MemoryLink`/`LinkRelation`/`ContextChunk::links` (`B-102`; altes JSON mit `links` bleibt lesbar).
+- Ohne Nutzer und ohne Dokumentforderung entfernt: `ContextraErrorDto` (samt Golden-Test; Exit- und Fehlercodes hängen an `ErrorClass`), `WorkflowState`, `TenantScoped`/`TenantScopeViolation`, `SagaRecord`, `DocIdWidth`, `RerankResult`, `RetrievalStrategy`, `EXPIRY_METADATA_KEY`, `RRF_K` (die Engine nutzt ihr eigenes, `SPEC` §8.2), `PprConfig`/`PprAlgorithm`/`AutoExtractionMode`, `MemoryLink`/`LinkRelation`/`ContextChunk::links` (`B-102`; altes JSON mit `links` bleibt lesbar).
 - `budget.rs` liegt in `types/budget.rs`, `types/domain/ids.rs` in `ids.rs`; die bisherigen Importpfade gelten weiter.

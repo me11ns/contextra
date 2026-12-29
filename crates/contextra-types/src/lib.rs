@@ -18,10 +18,7 @@
 //! - Reines Rust mit Basis-Bibliotheken: `serde`, `serde_json`, `twox-hash`, `blake3`, `thiserror`.
 //! - Keine Abhängigkeiten zu anderen Contextra-Crates.
 //!
-//! **Wird eingebunden von (eingehend):**
-//! - `contextra`, `contextra-checkpoint`, `contextra-crypto`, `contextra-engine`,
-//!   `contextra-graph`, `contextra-mcp`, `contextra-ports`,
-//!   `contextra-simd`, `contextra-store`, `contextra-testkit`, `contextra-text`, `contextra-vector`.
+//! **Wird eingebunden von (eingehend):** siehe `docs/WORKSPACE_MAP.md`.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]

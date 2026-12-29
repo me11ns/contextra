@@ -4,8 +4,8 @@
 //! Ressourcenbudgets und hybriden Abfragen ohne externe Abhängigkeiten.
 
 use contextra_types::{
-    AutoExtractionMode, DistanceMetric, DocId, Embedding, FilterExpr, FusionWeights,
-    RequestContext, TenantId, TokenBudget, TxId,
+    DistanceMetric, DocId, Embedding, FilterExpr, FusionWeights, RequestContext, TenantId,
+    TokenBudget, TxId,
 };
 use serde_json::json;
 
@@ -55,10 +55,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "FusionWeights: vector={}, text={}",
         weights.vector(),
         weights.text()
-    );
-    println!(
-        "AutoExtractionMode Default: {:?}",
-        AutoExtractionMode::default()
     );
 
     println!("=== Standalone Beispiel erfolgreich durchlaufen ===");

@@ -1,11 +1,10 @@
-//! Wissensgraphen-Elemente (`Entity`, `Edge`), `MemoryType`, PPR-Konfiguration und Grenzwerte.
+//! Wissensgraphen-Elemente (`Entity`, `Edge`), `MemoryType` und Grenzwerte.
 //!
 //! # Architektur-Rolle: Ring 0 (Wissensgraph & Gedächtnismodelle)
 //!
 //! Dieses Modul enthält Strukturen für:
 //! - `Entity`, `Edge`: Wissensgraphen-Primitive.
 //! - `MemoryType`: Kognitive Einteilung (episodisch, semantisch, prozedural, working) mit Verfallsraten.
-//! - `PprConfig`: Konfigurationsparameter für Graph-Diffusionsalgorithmen (Personalized PageRank).
 
 use crate::error::{ContextraError, Result};
 use crate::types::domain::{DocId, EntityId, TxId};
@@ -317,75 +316,6 @@ impl MemoryType {
             MemoryType::Semantic => "semantic",
             MemoryType::Procedural => "procedural",
             MemoryType::Working => "working",
-        }
-    }
-}
-
-/// Selection of algorithm strategy for Personalized PageRank (PPR).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum PprAlgorithm {
-    /// Auto heuristic dispatch based on seed count (ForwardPush for <= 100 seeds, DensePowerIteration otherwise).
-    #[default]
-    Auto,
-    /// Dense power-iteration algorithm (matrix-vector multiplication over full graph vector).
-    DensePowerIteration,
-    /// Andersen-Chung-Lang Forward-Push local random walk algorithm.
-    ForwardPush,
-    /// Shadow mode: executes both algorithms, returns DensePowerIteration result, and logs discrepancies.
-    ShadowMode,
-}
-
-/// Configuration parameters for Personalized PageRank (PPR).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PprConfig {
-    /// Damping factor (probability of continuing random walk vs restarting). Default: 0.85.
-    pub damping_factor: f32,
-    /// Maximum power-iteration steps before terminating. Default: 100.
-    pub max_iterations: u32,
-    /// L1 norm threshold for early termination convergence check. Default: 1e-6.
-    pub convergence_epsilon: f32,
-    /// Algorithm strategy variant (Auto, DensePowerIteration, ForwardPush, ShadowMode). Default: Auto.
-    #[serde(default)]
-    pub algorithm: PprAlgorithm,
-    /// Gibt eine nicht-konvergierte Warnung (tracing::warn!) aus, wenn
-    /// max_iterations erreicht wird, bevor convergence_epsilon
-    /// unterschritten wurde. Kein Fehler — die Berechnung liefert das
-    /// beste bisher erreichte Ergebnis zurück. Default: true.
-    #[serde(default = "default_warn_on_non_convergence")]
-    pub warn_on_non_convergence: bool,
-}
-
-fn default_warn_on_non_convergence() -> bool {
-    true
-}
-
-impl Default for PprConfig {
-    fn default() -> Self {
-        Self {
-            damping_factor: 0.85,
-            max_iterations: 100,
-            convergence_epsilon: 1e-6,
-            algorithm: PprAlgorithm::Auto,
-            warn_on_non_convergence: true,
-        }
-    }
-}
-
-/// Mode for automatic OpenIE entity extraction during document ingestion.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AutoExtractionMode {
-    /// Automatic entity extraction is enabled.
-    Enabled,
-    /// Automatic entity extraction is disabled.
-    Disabled,
-}
-
-impl Default for AutoExtractionMode {
-    fn default() -> Self {
-        {
-            Self::Enabled
         }
     }
 }

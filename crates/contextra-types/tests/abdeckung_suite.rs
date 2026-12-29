@@ -312,13 +312,6 @@ fn kleine_konstruktoren_und_standardwerte() {
     assert_eq!((schreiber.len(), schreiber.is_empty()), (1, false));
     let treffer = ScoredDocument::new(DocId::new(1), 0.5);
     assert_eq!((treffer.doc_id, treffer.score), (DocId::new(1), 0.5));
-    let ppr: PprConfig = serde_json::from_value(json!({
-        "damping_factor": 0.5, "max_iterations": 1, "convergence_epsilon": 0.1
-    }))
-    .expect("lesbar");
-    assert!(ppr.warn_on_non_convergence);
-    assert_eq!(PprConfig::default().max_iterations, 100);
-    assert_eq!(AutoExtractionMode::default(), AutoExtractionMode::Enabled);
     let falsche_dimension = DistanceMetric::Cosine.compute(&[1.0], &[1.0, 2.0]);
     assert!(falsche_dimension.is_err());
     let segment = ContextraError::wal_corruption_at(3, 4, "x").to_string();
