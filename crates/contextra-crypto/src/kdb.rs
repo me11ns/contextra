@@ -638,6 +638,7 @@ mod tests {
 
     /// Baut den Platz aus den Primitiven nach: hält Nonce, AAD, Chiffrat, Tag und Commitment fest.
     #[test]
+    #[allow(clippy::indexing_slicing)]
     fn platz_entspricht_den_primitiven() {
         use aes_gcm_siv::aead::{Aead, KeyInit, Payload};
         let kek = [0x33; 32];

@@ -9,7 +9,7 @@
 
 use std::sync::atomic::Ordering;
 
-use aes_gcm_siv::aead::{Aead, KeyInit, Payload};
+use aes_gcm_siv::aead::{Aead, Error as AeadError, KeyInit, Payload};
 use aes_gcm_siv::{Aes256GcmSiv, Nonce};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -29,38 +29,34 @@ pub(crate) fn cipher(key: &[u8; 32]) -> Aes256GcmSiv {
     Aes256GcmSiv::new(key.into())
 }
 
-/// Umhüllt einen 32-Byte-Schlüssel. `None` statt eines Fehlers, weil jede Schlüsseldatei ihre
-/// eigene Meldung trägt.
+/// Umhüllt einen 32-Byte-Schlüssel. Der AEAD-Fehler ist inhaltslos; die Meldung setzt jede
+/// Schlüsseldatei selbst.
 pub(crate) fn wrap_key(
     kek: &[u8; 32],
     nonce: &[u8; NONCE_LEN],
     aad: &[u8],
     plain: &[u8; 32],
-) -> Option<Vec<u8>> {
-    cipher(kek)
-        .encrypt(Nonce::from_slice(nonce), Payload { msg: plain, aad })
-        .ok()
+) -> std::result::Result<Vec<u8>, AeadError> {
+    cipher(kek).encrypt(Nonce::from_slice(nonce), Payload { msg: plain, aad })
 }
 
-/// Gegenstück zu [`wrap_key`]; `None` bei falschem Schlüssel, Manipulation oder falscher Länge.
+/// Gegenstück zu [`wrap_key`]; Fehler bei falschem Schlüssel, Manipulation oder falscher Länge.
 pub(crate) fn unwrap_key(
     kek: &[u8; 32],
     nonce: &[u8; NONCE_LEN],
     aad: &[u8],
     wrapped: &[u8],
-) -> Option<Zeroizing<[u8; 32]>> {
+) -> std::result::Result<Zeroizing<[u8; 32]>, AeadError> {
     let plain = Zeroizing::new(
-        cipher(kek)
-            .decrypt(Nonce::from_slice(nonce), Payload { msg: wrapped, aad })
-            .ok()?,
+        cipher(kek).decrypt(Nonce::from_slice(nonce), Payload { msg: wrapped, aad })?,
     );
     if plain.len() != 32 {
-        return None;
+        return Err(AeadError);
     }
     // Direkt in den Schutzpuffer kopieren: ein Zwischenarray bliebe ungenullt auf dem Stack.
     let mut out = Zeroizing::new([0u8; 32]);
     out.copy_from_slice(&plain);
-    Some(out)
+    Ok(out)
 }
 
 /// Schlüsselbindendes Commitment (CMT-4): keyed BLAKE3 über `info ‖ nonce ‖ bound ‖ tag`.

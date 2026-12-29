@@ -102,7 +102,7 @@ fn slice(buf: &[u8], start: usize, end: usize) -> Result<&[u8]> {
 
 fn wrap(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], plain: &[u8; 32]) -> Result<Vec<u8>> {
     wrap_key(key, nonce, aad, plain)
-        .ok_or_else(|| CryptoError::Crypto("Epoch-KEK-Umhüllung fehlgeschlagen".to_string()))
+        .map_err(|_| CryptoError::Crypto("Epoch-KEK-Umhüllung fehlgeschlagen".to_string()))
 }
 
 /// Jeder Fehler liefert dieselbe Meldung.
@@ -112,7 +112,7 @@ fn open_wrapped(
     aad: &[u8],
     wrapped: &[u8],
 ) -> Result<Zeroizing<[u8; 32]>> {
-    unwrap_key(key, nonce, aad, wrapped).ok_or_else(unlock_failed)
+    unwrap_key(key, nonce, aad, wrapped).map_err(|_| unlock_failed())
 }
 
 fn recovery_kek(

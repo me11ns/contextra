@@ -254,7 +254,7 @@ fn wycheproof_aes_256_gcm_siv() {
             .map(|i| u8::from_str_radix(&t[i..i + 2], 16).expect("Hex"))
             .collect()
     }
-    let daten = include_str!("../tests/data/wycheproof_aes256_gcm_siv.txt");
+    let daten = include_str!("../../tests/data/wycheproof_aes256_gcm_siv.txt");
     let (mut gueltig, mut ungueltig) = (0, 0);
     for zeile in daten.lines().filter(|z| !z.starts_with('#')) {
         let f: Vec<Vec<u8>> = zeile.split(' ').map(hex).collect();

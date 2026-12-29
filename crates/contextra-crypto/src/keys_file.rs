@@ -127,7 +127,7 @@ fn parse(bytes: &[u8]) -> Result<Parsed> {
 
 fn wrap(kek: &[u8; 32], aad: &[u8], nonce: &[u8; NONCE_LEN], dek: &[u8; 32]) -> Result<Vec<u8>> {
     wrap_key(kek, nonce, aad, dek)
-        .ok_or_else(|| CryptoError::Crypto("DEK-Umhüllung fehlgeschlagen".to_string()))
+        .map_err(|_| CryptoError::Crypto("DEK-Umhüllung fehlgeschlagen".to_string()))
 }
 
 /// Liest eine Schlüsseldatei von höchstens `max` Byte. Die Länge wird vor der Allokation geprüft:
@@ -164,7 +164,7 @@ pub(crate) fn unwrap_with_passphrase(
 ) -> Result<Zeroizing<[u8; 32]>> {
     let kek = derive_argon2id_key(passphrase.expose(), &parsed.salt, &parsed.params)?;
     let aad = bytes.get(..AAD_LEN).ok_or_else(|| corrupt("Länge"))?;
-    unwrap_key(&kek, &parsed.nonce, aad, &parsed.wrapped).ok_or_else(unlock_failed)
+    unwrap_key(&kek, &parsed.nonce, aad, &parsed.wrapped).map_err(|_| unlock_failed())
 }
 
 fn seal_file(dek: &[u8; 32], passphrase: &SecretString, params: &KdfParams) -> Result<Vec<u8>> {
