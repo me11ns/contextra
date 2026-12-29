@@ -468,7 +468,7 @@ fn t07_drop_collection_und_erase_tenant_ohne_reste() -> Res {
 #[cfg(target_os = "linux")]
 mod frist {
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use contextra_e2e::uhr::Uhr;
 
@@ -569,14 +569,15 @@ mod frist {
             let server = store.mcp(&env, &["--profile", profile])?;
             // Während der Server schreibt, kann eine Datei zwischen Liste und Lesen verschwinden;
             // ein Fehler der Suche zählt deshalb nur als „noch nicht sauber“.
-            let mut clean = false;
-            for _ in 0..100 {
-                clean = assert_absent(store.data.path(), &[RETIRED], &[], "ruhend").is_ok();
-                if clean {
-                    break;
+            // Frist nach Wanduhr, nicht nach Durchläufen: Eine Suche kann Sekunden dauern.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let clean = loop {
+                let clean = assert_absent(store.data.path(), &[RETIRED], &[], "ruhend").is_ok();
+                if clean || Instant::now() >= deadline {
+                    break clean;
                 }
                 thread::sleep(Duration::from_millis(100));
-            }
+            };
             drop(server);
             ensure(
                 clean == purged,
