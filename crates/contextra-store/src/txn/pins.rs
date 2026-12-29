@@ -497,6 +497,8 @@ impl SnapshotRegistry {
         })
     }
 
+    // Nur die Löschung braucht das; unter Loom gibt es sie nicht (`lib.rs`).
+    #[cfg(not(contextra_loom))]
     /// Trennmarke zwischen bisherigen und späteren Registrierungen für
     /// [`Self::min_older_than`]. Die `active`-Sperre ordnet sie gegen jedes Registrieren.
     pub(crate) fn registration_mark(&self) -> u64 {
@@ -504,6 +506,7 @@ impl SnapshotRegistry {
         self.inner.next_id.load(Ordering::Relaxed)
     }
 
+    #[cfg(not(contextra_loom))]
     /// Kleinste Sequenz `<= up_to`, die eine vor `mark` entstandene Registrierung noch hält.
     /// Diese Menge kann nur schrumpfen, ein Warten auf sie kann also nicht ausgehungert werden.
     pub(crate) fn min_older_than(&self, mark: u64, up_to: u64) -> Option<u64> {
