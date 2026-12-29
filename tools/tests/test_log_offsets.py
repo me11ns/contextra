@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_bench_runner  # noqa: E402,F401  (registriert contextra_bench_all)
 import contextra_bench_all as bench_all  # noqa: E402
 from bench_lib import testparse  # noqa: E402
-from bench_lib.lauf import basis  # noqa: E402
+from bench_lib.lauf import basis, deep  # noqa: E402
 
 
 class LoomDetectionTest(unittest.TestCase):
@@ -79,7 +79,7 @@ class MakeLoomGapTest(unittest.TestCase):
                 return SimpleNamespace(rc=0, timeout=False, user=0.0, sys=0.0, rss_mb=0.0)
 
             with mock.patch.object(basis, "run_proc", fake_run):
-                return bench_all.make_loom("demo")(ctx, step)
+                return deep.make_loom("demo")(ctx, step)
 
     def test_model_outside_loom_target_fails(self):
         status, detail = self._run({"tests/campaign.rs": self.MODEL}, [])

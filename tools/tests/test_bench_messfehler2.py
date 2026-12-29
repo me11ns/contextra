@@ -14,6 +14,9 @@ _BENCH = Path(__file__).resolve().parents[1] / "bench"
 sys.path.insert(0, str(_BENCH))
 
 
+from bench_lib.testparse import parse_tests  # noqa: E402
+
+
 def _load(name: str, file: str):
     spec = importlib.util.spec_from_file_location(name, _BENCH / file)
     mod = importlib.util.module_from_spec(spec)
@@ -32,7 +35,8 @@ RUN = "     Running tests/arch.rs (target/release/deps/arch-1)\n"
 ENDE_OK = "test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.1s\n"
 ENDE_ROT = "test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.1s\n"
 
-from bench_lib.lauf import basis  # noqa: E402
+from bench_lib.lauf import basis, stress  # noqa: E402
+
 
 
 def stress_lauf(tmp: Path, ausgabe, targets=None, quelle: str = "", features=()):
@@ -57,16 +61,16 @@ def stress_lauf(tmp: Path, ausgabe, targets=None, quelle: str = "", features=())
         r.rc = rc
         return r
 
-    alt = ba.run_proc, ba._invoke_run_proc, ba._check_run_aborts
-    ba.run_proc = fake
-    ba._invoke_run_proc = lambda ctx_, *a, **kw: fake(*a, **kw)
-    ba._check_run_aborts = lambda r, ctx_: None
+    alt = stress.run_proc, stress._invoke_run_proc, stress._check_run_aborts
+    stress.run_proc = fake
+    stress._invoke_run_proc = lambda ctx_, *a, **kw: fake(*a, **kw)
+    stress._check_run_aborts = lambda r, ctx_: None
     try:
         step = basis.Step("stress", "stress__demo")
         step.log = str(tmp / "step.log")
-        status, detail = ba.make_stress("demo")(ctx, step)
+        status, detail = stress.make_stress("demo")(ctx, step)
     finally:
-        ba.run_proc, ba._invoke_run_proc, ba._check_run_aborts = alt
+        stress.run_proc, stress._invoke_run_proc, stress._check_run_aborts = alt
     zeilen = [r for _, rr in basis.get_data(ctx.outdir, "flake") for r in rr]
     return status, detail, step, zeilen
 
@@ -97,7 +101,7 @@ class NurIgnRotTest(unittest.TestCase):
                                  ("ign", [["b", "nur_ign", "FAILED"], ["b", "wackelt", "FAILED"]])):
                 (data / f"stress_run__demo__{label}.json").write_text(json.dumps(
                     {"crate": "demo", "label": label.replace("_", "#"), "clean": False, "tests": tests}))
-            info = ba.rebuild_crate_stress_aggregates(Path(d), "demo")
+            info = stress.rebuild_crate_stress_aggregates(Path(d), "demo")
         self.assertEqual((info["rot"], info["flaky"]), (1, 1))
 
 
@@ -127,7 +131,7 @@ class ParserTest(unittest.TestCase):
     def test_testausgabe_zwischen_name_und_ergebnis(self):
         text = (RUN + "test d::a ... UNGEPRUEFT a: neon\nUNGEPRUEFT a: neon-dotprod\nok\n"
                 "test d::b - should panic ... ok\ntest d::c ... ok\n" + ENDE_OK)
-        tests, _, offen = ba.parse_tests(text)
+        tests, _, offen = parse_tests(text)
         self.assertEqual([(t, s) for _, t, s in tests], [("d::a", "ok"), ("d::b", "ok"), ("d::c", "ok")])
         self.assertIsNone(offen)
 

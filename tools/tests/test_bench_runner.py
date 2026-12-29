@@ -21,6 +21,9 @@ from bench_lib.lauf import auswertung, basis, konstanten, setup, umgebung  # noq
 
 
 
+from bench_lib import compute_safe_build_jobs  # noqa: E402
+
+
 def _make_mock_ctx(tmpdir: Path, repo_root: Path):
     outdir = tmpdir / "evidence" / "bench-test"
     (outdir / "logs").mkdir(parents=True, exist_ok=True)
@@ -168,10 +171,10 @@ class SignalFinalizationTest(unittest.TestCase):
 
 class BuildJobsTest(unittest.TestCase):
     def test_compute_safe_build_jobs(self):
-        self.assertEqual(runner.compute_safe_build_jobs(8, 9.0), 2)
-        self.assertEqual(runner.compute_safe_build_jobs(8, 3.0), 1)
-        self.assertEqual(runner.compute_safe_build_jobs(4, 32.0), 4)
-        self.assertEqual(runner.compute_safe_build_jobs(4, 0.0), 1)
+        self.assertEqual(compute_safe_build_jobs(8, 9.0), 2)
+        self.assertEqual(compute_safe_build_jobs(8, 3.0), 1)
+        self.assertEqual(compute_safe_build_jobs(4, 32.0), 4)
+        self.assertEqual(compute_safe_build_jobs(4, 0.0), 1)
 
 
 class D01FsyncGateTest(unittest.TestCase):

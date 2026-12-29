@@ -33,7 +33,8 @@ scale = _load("bench_scale_mf", "bench_scale.py")
 verify = _load("bench_verify_mf", "bench_verify.py")
 colab = _load("colab_bench_mf", "colab_bench.py")
 
-from bench_lib.lauf import auswertung, basis  # noqa: E402
+from bench_lib.lauf import auswertung, basis, pruefungen, stress  # noqa: E402
+
 
 
 
@@ -167,7 +168,7 @@ class GateUndKonfigurationTest(unittest.TestCase):
     def test_zero_panic_verbietet_dieselben_lints_wie_gate_sh(self):
         gate = (_ROOT / "tools" / "cc" / "gate.sh").read_text(encoding="utf-8")
         block = gate.split("run_step clippy-zero-panic", 1)[1].split("|| return", 1)[0]
-        self.assertEqual(sorted(runner.ZERO_PANIC_LINTS), sorted(re.findall(r"-F (clippy::\w+)", block)))
+        self.assertEqual(sorted(pruefungen.ZERO_PANIC_LINTS), sorted(re.findall(r"-F (clippy::\w+)", block)))
 
     def test_kaputte_oder_fehlende_budgetdatei_ist_kein_stiller_vorgabewert(self):
         with tempfile.TemporaryDirectory() as td:
@@ -180,10 +181,10 @@ class GateUndKonfigurationTest(unittest.TestCase):
 
     def test_stress_ohne_lto_nutzt_eigenes_target(self):
         ctx = SimpleNamespace(target_dir=Path("/t"))
-        env = runner.stress_isolation_env(ctx, {}, True)
+        env = stress.stress_isolation_env(ctx, {}, True)
         self.assertEqual(env["CARGO_TARGET_DIR"], str(Path("/t") / "stress-fast"))
         self.assertEqual(env["CARGO_PROFILE_RELEASE_LTO"], "off")
-        self.assertNotIn("CARGO_TARGET_DIR", runner.stress_isolation_env(ctx, {}, False))
+        self.assertNotIn("CARGO_TARGET_DIR", stress.stress_isolation_env(ctx, {}, False))
 
 
 HEADER = ["crate", "step", "benchmark", "median_ns", "mad_ns", "cv_pct", "belastbar"]

@@ -16,7 +16,7 @@ sys.modules[_SPEC.name] = runner
 _SPEC.loader.exec_module(runner)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_bench_runner import _make_mock_ctx  # noqa: E402
-from bench_lib.lauf import auswertung, basis, setup, umgebung  # noqa: E402
+from bench_lib.lauf import auswertung, basis, benchziele, setup, umgebung  # noqa: E402
 
 
 def _ctx(td):
@@ -101,13 +101,13 @@ class HarnessProbeTest(unittest.TestCase):
 class OhneMetrikTest(unittest.TestCase):
     def test_ohne_filter_ist_fail(self):
         ctx = SimpleNamespace(args=SimpleNamespace(filter=None))
-        status, detail = runner.ohne_metrik(ctx, "ohne Criterion")
+        status, detail = benchziele.ohne_metrik(ctx, "ohne Criterion")
         self.assertEqual(status, "FAIL")
         self.assertIn("kein --filter", detail)
 
     def test_mit_nutzerfilter_bleibt_info(self):
         ctx = SimpleNamespace(args=SimpleNamespace(filter="wal"))
-        status, _ = runner.ohne_metrik(ctx, "ohne Criterion")
+        status, _ = benchziele.ohne_metrik(ctx, "ohne Criterion")
         self.assertEqual(status, "INFO")
 
 

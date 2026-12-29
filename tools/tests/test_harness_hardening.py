@@ -22,7 +22,7 @@ sys.modules[_SPEC.name] = runner
 _SPEC.loader.exec_module(runner)
 
 from bench_lib import hardware, proc, testparse  # noqa: E402
-from bench_lib.lauf import basis, umgebung  # noqa: E402
+from bench_lib.lauf import basis, stress, umgebung  # noqa: E402
 
 
 class HeartbeatAndFinalMarkerTest(unittest.TestCase):
@@ -154,10 +154,10 @@ class NextestTimeoutCountTest(unittest.TestCase):
                 fh.write(sample_out)
                 return SimpleNamespace(rc=100, timeout=False, mem_exceeded=False, low_mem_abort=False, user=0.1, sys=0.0, rss_mb=10.0)
 
-            with mock.patch.object(runner, "run_proc", side_effect=fake_run_proc), \
+            with mock.patch.object(stress, "run_proc", side_effect=fake_run_proc), \
                  mock.patch.object(basis, "run_proc", side_effect=fake_run_proc), \
-                 mock.patch.object(runner, "test_targets", return_value=["--test", "core"]):
-                status, detail = runner.make_stress("contextra-store")(ctx, step)
+                 mock.patch.object(stress, "test_targets", return_value=["--test", "core"]):
+                status, detail = stress.make_stress("contextra-store")(ctx, step)
             self.assertEqual(status, "FAIL")
             self.assertEqual(step.metrics["timeouts"], 1)
             self.assertEqual(step.metrics["hangs"], 1)

@@ -15,6 +15,7 @@ from bench_lib import (
     compute_safe_build_jobs,
     detect_recommended_profile,
     hygiene,
+    read_meminfo,
     read_thermal_sensors,
     required_features,
     run_proc_monitored,
@@ -484,3 +485,15 @@ def test_features(pkg: dict) -> list:
     if pkg.get("name") in ALL_FEATURES_CRATES:
         return sorted(f for f in pkg["features"] if f != "default")
     return sorted({f for f in testparse.TEST_FEATURES if f in pkg["features"]} | required_features(pkg))
+
+
+def _check_mem_avail_before_step(ctx: Ctx, step: Step) -> None:
+    min_mb = float(getattr(ctx, "min_mem_avail_mb", 0.0) or 0.0)
+    if min_mb <= 0:
+        return
+    avail = read_meminfo().get("mem_available_mb")
+    if avail is not None and 0 < avail < min_mb:
+        step.status = "ABGEBROCHEN"
+        step.detail = f"Speicherschutz: MemAvailable {avail:.0f} MiB < {min_mb:.0f} MiB"
+        Path(step.log).write_text(step.detail + "\n")
+        raise _LowMemoryAbort(avail, min_mb)

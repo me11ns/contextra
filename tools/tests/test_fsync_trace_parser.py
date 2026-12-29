@@ -26,6 +26,9 @@ TRACE = """\
 from bench_lib.stats import parse_fsync_trace  # noqa: E402
 
 
+from bench_lib.stats import evaluate_fsync_trace  # noqa: E402
+
+
 class ParseTrace(unittest.TestCase):
     def test_counts_completed_calls_including_resumed_lines(self):
         r = parse_fsync_trace(TRACE)
@@ -48,19 +51,19 @@ class ParseTrace(unittest.TestCase):
 
 class Evaluate(unittest.TestCase):
     def status(self, rc, trace, min_us=20.0, stderr=""):
-        return runner.evaluate_fsync_trace(rc, trace, stderr, min_us)[0]
+        return evaluate_fsync_trace(rc, trace, stderr, min_us)[0]
 
     def test_healthy_medium_passes(self):
         self.assertEqual(self.status(0, TRACE), "PASS")
 
     def test_aborted_bench_is_not_evaluated(self):
-        status, msg, _ = runner.evaluate_fsync_trace(101, TRACE, "panicked", 20.0)
+        status, msg, _ = evaluate_fsync_trace(101, TRACE, "panicked", 20.0)
         self.assertEqual(status, "FAIL")
         self.assertIn("rc=101", msg)
         self.assertNotIn("P0", msg)
 
     def test_aborted_bench_without_calls_is_not_reported_as_p0(self):
-        self.assertNotIn("P0", runner.evaluate_fsync_trace(101, "", "boom", 20.0)[1])
+        self.assertNotIn("P0", evaluate_fsync_trace(101, "", "boom", 20.0)[1])
 
     def test_timeout_is_not_evaluated(self):
         self.assertEqual(self.status(None, TRACE), "FAIL")
@@ -72,7 +75,7 @@ class Evaluate(unittest.TestCase):
         )
 
     def test_no_syscall_in_successful_run_is_p0(self):
-        status, msg, _ = runner.evaluate_fsync_trace(0, "", "", 20.0)
+        status, msg, _ = evaluate_fsync_trace(0, "", "", 20.0)
         self.assertEqual(status, "FAIL")
         self.assertIn("P0", msg)
 
