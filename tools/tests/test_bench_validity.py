@@ -35,7 +35,10 @@ _CHILD = (
     "  f.write('x'); f.flush(); time.sleep(0.05)\n"
 )
 
-from bench_lib.lauf import basis, konstanten  # noqa: E402
+
+
+from bench_lib.stats import scale_findings  # noqa: E402
+from bench_lib.lauf import auswertung, basis, konstanten, umgebung  # noqa: E402
 
 
 def _parent_cmd(tick: Path, mib: int, ticks: int) -> list:
@@ -177,10 +180,10 @@ class MediumTest(unittest.TestCase):
 class EmptyEvidenceTest(unittest.TestCase):
     def test_filter_without_tests_is_not_green(self):
         s = basis.Step("deep", "power_loss__x")
-        runner.post_min_tests(s, "test result: ok. 0 passed; 0 failed; 9 ignored; 0 measured; 5 filtered out; finished in 0.00s\n", None, 0)
+        auswertung.post_min_tests(s, "test result: ok. 0 passed; 0 failed; 9 ignored; 0 measured; 5 filtered out; finished in 0.00s\n", None, 0)
         self.assertTrue(s.force_fail)
         s = basis.Step("deep", "power_loss__x")
-        runner.post_min_tests(s, "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s\n", None, 0)
+        auswertung.post_min_tests(s, "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s\n", None, 0)
         self.assertFalse(s.force_fail)
 
     def _storebench(self, **over):
@@ -195,7 +198,7 @@ class EmptyEvidenceTest(unittest.TestCase):
             f = Path(t) / "s.json"
             f.write_text(json.dumps({"contextra": c, "corpus_chunks": 10000, "repeats": 1}))
             s = basis.Step("harness", "harness_storebench", env={"_STOREBENCH_OUT": str(f)}, crate="storebench")
-            runner.post_storebench(s, "", _ctx(Path(t)), 0)
+            auswertung.post_storebench(s, "", _ctx(Path(t)), 0)
         return s
 
     def test_complete_storebench_is_accepted_and_labelled(self):
@@ -281,23 +284,23 @@ class ResumeTest(unittest.TestCase):
     def test_docs_commit_keeps_fingerprint_but_source_change_does_not(self):
         with tempfile.TemporaryDirectory() as t:
             r = self._repo(Path(t))
-            fp = runner.source_fingerprint(r)
+            fp = umgebung.source_fingerprint(r)
             (r / "doc.md").write_text("y\n")
             self.git("commit", "-qam", "2")
-            self.assertEqual(fp, runner.source_fingerprint(r))
+            self.assertEqual(fp, umgebung.source_fingerprint(r))
             (r / "a.rs").write_text("fn b() {}\n")
-            changed = runner.source_fingerprint(r)
+            changed = umgebung.source_fingerprint(r)
             self.assertNotEqual(fp, changed)
             self.git("commit", "-qam", "3")
-            self.assertNotEqual(fp, runner.source_fingerprint(r))
+            self.assertNotEqual(fp, umgebung.source_fingerprint(r))
 
     def test_resume_rejects_other_source(self):
         new = {"source_fp": "b", "commit": "2", "dirty": False}
-        self.assertTrue(runner.resume_conflict({"source_fp": "a", "commit": "1"}, new))
-        self.assertFalse(runner.resume_conflict({"source_fp": "b", "commit": "1"}, new))
-        self.assertTrue(runner.resume_conflict({"commit": "1", "dirty": False}, new))
-        self.assertFalse(runner.resume_conflict({"commit": "2", "dirty": False}, new))
-        self.assertTrue(runner.resume_conflict({"commit": "2", "dirty": True}, new))
+        self.assertTrue(umgebung.resume_conflict({"source_fp": "a", "commit": "1"}, new))
+        self.assertFalse(umgebung.resume_conflict({"source_fp": "b", "commit": "1"}, new))
+        self.assertTrue(umgebung.resume_conflict({"commit": "1", "dirty": False}, new))
+        self.assertFalse(umgebung.resume_conflict({"commit": "2", "dirty": False}, new))
+        self.assertTrue(umgebung.resume_conflict({"commit": "2", "dirty": True}, new))
 
     def test_scale_findings_rejects_tmpfs_and_extracts_wa_pss(self):
         base = {
@@ -320,13 +323,13 @@ class ResumeTest(unittest.TestCase):
             "invalid_reasons": [],
             "erase": {"docs_erased": 20, "found_before": 20, "found_after": 0},
         }
-        m, probs = runner.scale_findings(base, 0.90)
+        m, probs = scale_findings(base, 0.90)
         self.assertEqual(probs, [])
         self.assertEqual(m["pss_anon_mb_last"], 32.0)
         self.assertEqual(m["write_amplification_last"], 4.25)
 
         tmpfs_case = dict(base, data_fs_type="tmpfs")
-        _m2, probs2 = runner.scale_findings(tmpfs_case, 0.90)
+        _m2, probs2 = scale_findings(tmpfs_case, 0.90)
         self.assertTrue(any("tmpfs" in p for p in probs2))
 
     def test_maybe_prune_deep_target_cleans_only_after_last_phase_step(self):

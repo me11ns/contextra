@@ -33,7 +33,8 @@ scale = _load("bench_scale_mf", "bench_scale.py")
 verify = _load("bench_verify_mf", "bench_verify.py")
 colab = _load("colab_bench_mf", "colab_bench.py")
 
-from bench_lib.lauf import basis  # noqa: E402
+from bench_lib.lauf import auswertung, basis  # noqa: E402
+
 
 
 def step(name="bench__store__wal", status="PASS", group="bench"):
@@ -83,7 +84,7 @@ class RoteSchritteTest(unittest.TestCase):
         def kaputt(*_):
             raise KeyError("ndcg_at_10")
 
-        self.assertFalse(runner.apply_post(s, "Auswertung", kaputt, s, "", None, 0))
+        self.assertFalse(auswertung.apply_post(s, "Auswertung", kaputt, s, "", None, 0))
         self.assertTrue(s.force_fail)
         self.assertIn("KeyError", s.detail)
 
@@ -128,13 +129,13 @@ class LeereErgebnisseTest(unittest.TestCase):
 
     def test_ann_ohne_kennzahlen(self):
         s = step("harness_ann_synthetisch", group="harness")
-        runner.post_ann(s, "nichts", None, 0)
+        auswertung.post_ann(s, "nichts", None, 0)
         self.assertTrue(s.force_fail)
 
     def test_synthetisch_ohne_ergebnisdateien(self):
         with tempfile.TemporaryDirectory() as td:
             s = basis.Step("harness", "harness_synthetisch", cwd=Path(td))
-            runner.post_synthetic(s, "", self._ctx(td), 0)
+            auswertung.post_synthetic(s, "", self._ctx(td), 0)
             self.assertTrue(s.force_fail)
 
     def test_r1_ohne_metriken(self):
@@ -142,7 +143,7 @@ class LeereErgebnisseTest(unittest.TestCase):
             out = Path(td) / "r1.json"
             out.write_text(json.dumps({"docs": 10, "metrics": []}))
             s = basis.Step("harness", "harness_r1_measure", env={"_R1_OUT": str(out)})
-            runner.post_r1_measure(s, "", self._ctx(td), 0)
+            auswertung.post_r1_measure(s, "", self._ctx(td), 0)
             self.assertTrue(s.force_fail)
 
     def test_storebench_ok_ohne_median_oder_crashfelder_ist_nicht_gemessen(self):
@@ -157,7 +158,7 @@ class LeereErgebnisseTest(unittest.TestCase):
                     "cold_start_total_ms": ok, "search_1t_p50_ms": ok, "write_docs_per_sec": ok,
                     "erasure_hits": erasure, "search_under_load": {"status": "ok", "data": {}}, "crash": crash}}))
                 s = basis.Step("harness", "harness_storebench", env={"_STOREBENCH_OUT": str(out)})
-                runner.post_storebench(s, "", self._ctx(td), 0)
+                auswertung.post_storebench(s, "", self._ctx(td), 0)
                 self.assertTrue(s.force_fail, s.detail)
                 self.assertIn("nicht gemessen", s.detail)
 

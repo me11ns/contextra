@@ -17,7 +17,8 @@ runner = importlib.util.module_from_spec(_SPEC)
 sys.modules[_SPEC.name] = runner
 _SPEC.loader.exec_module(runner)
 
-from bench_lib.lauf import basis, konstanten  # noqa: E402
+from bench_lib.lauf import auswertung, basis, konstanten, setup, umgebung  # noqa: E402
+
 
 
 def _make_mock_ctx(tmpdir: Path, repo_root: Path):
@@ -107,7 +108,7 @@ class SanitizePathsTest(unittest.TestCase):
             step2.log = str(log_file)
 
             with mock.patch.object(Path, "home", return_value=fake_home):
-                runner.write_env(ctx)
+                umgebung.write_env(ctx)
                 runner.write_reports(ctx, [step1, step2], ctx.meta, final=True)
                 runner.write_failures(ctx, [step1, step2])
 
@@ -182,13 +183,13 @@ class D01FsyncGateTest(unittest.TestCase):
             ctx.env.pop("CONTEXTRA_BENCH_ALLOW_FAST_FS", None)
             step = basis.Step("setup", "messumgebung", cargo=False)
             step.log = str(ctx.outdir / "logs" / "messumgebung.log")
-            with mock.patch.object(runner, "wait_quiet", return_value=(True, 0.1)), \
-                 mock.patch.object(runner, "swap_used_mb", return_value=0.0), \
-                 mock.patch.object(runner, "fsync_probe", return_value={"overwrite": {"median_us": 1.0}}), \
-                 mock.patch.object(runner, "fsync_is_effective", return_value=(False, "tmpfs/no-op")), \
-                 mock.patch.object(runner, "mount_info", return_value={"fstype": "tmpfs", "source": "tmpfs", "options": ""}), \
-                 mock.patch.object(runner, "sh", return_value=""):
-                runner.step_messumgebung(ctx, step)
+            with mock.patch.object(umgebung, "wait_quiet", return_value=(True, 0.1)), \
+                 mock.patch.object(umgebung, "swap_used_mb", return_value=0.0), \
+                 mock.patch.object(umgebung, "fsync_probe", return_value={"overwrite": {"median_us": 1.0}}), \
+                 mock.patch.object(umgebung, "fsync_is_effective", return_value=(False, "tmpfs/no-op")), \
+                 mock.patch.object(umgebung, "mount_info", return_value={"fstype": "tmpfs", "source": "tmpfs", "options": ""}), \
+                 mock.patch.object(umgebung, "sh", return_value=""):
+                umgebung.step_messumgebung(ctx, step)
             self.assertFalse(ctx.durability_valid)
             self.assertNotIn("CONTEXTRA_BENCH_ALLOW_FAST_FS", ctx.env)
 
@@ -211,7 +212,7 @@ class CoverageCompletenessTest(unittest.TestCase):
                 },
             }), encoding="utf-8")
             step = basis.Step("harness", "harness_storebench", env={"_STOREBENCH_OUT": str(out_json)})
-            runner.post_storebench(step, "", ctx, 0)
+            auswertung.post_storebench(step, "", ctx, 0)
             self.assertTrue(step.force_fail)
             self.assertIn("Aufbau inkonsistent", step.detail)
 
@@ -227,7 +228,7 @@ class CoverageCompletenessTest(unittest.TestCase):
                 "harness_r1_measure_wal_rest",
                 env={"_R1_OUT": str(out_json), "_R1_EXPECT_WAL_REST": "1"},
             )
-            runner.post_r1_measure(step, "", ctx, 0)
+            auswertung.post_r1_measure(step, "", ctx, 0)
             self.assertTrue(step.force_fail)
             self.assertIn("wal_rest_bytes=0", step.detail)
 
@@ -239,9 +240,9 @@ class CoverageCompletenessTest(unittest.TestCase):
             step = basis.Step("setup", "cargo_fetch")
             step.log = str(ctx.outdir / "logs" / "cargo_fetch.log")
             err = "error: the lock file /repo/Cargo.lock needs to be updated but --locked was passed to prevent this\n"
-            with mock.patch.object(runner, "capture", return_value=(101, "", err)) as m_cap, \
-                 mock.patch.object(runner, "run_proc") as m_run:
-                status, detail = runner.step_fetch(ctx, step)
+            with mock.patch.object(setup, "capture", return_value=(101, "", err)) as m_cap, \
+                 mock.patch.object(setup, "run_proc") as m_run:
+                status, detail = setup.step_fetch(ctx, step)
             self.assertEqual(status, "FAIL")
             self.assertIn("Cargo.lock", detail)
             self.assertEqual(m_cap.call_args[0][0], ["cargo", "fetch", "--offline", "--locked"])

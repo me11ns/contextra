@@ -24,6 +24,9 @@ from bench_lib import hygiene  # noqa: E402
 from bench_lib.lauf import basis, konstanten  # noqa: E402
 
 
+from bench_lib.stats import criterion_collect  # noqa: E402
+
+
 def _mock_ctx(base: Path) -> SimpleNamespace:
     repo = base / "repo"
     outdir = base / "out"
@@ -101,7 +104,7 @@ class OvernightFixesTest(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            rows = runner.criterion_collect(Path(td), "bench__store__wal_bench")
+            rows = criterion_collect(Path(td), "bench__store__wal_bench")
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["mad_ns"], 3.5)
 

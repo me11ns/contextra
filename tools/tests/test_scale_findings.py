@@ -25,15 +25,18 @@ GOOD = {
 }
 
 
+from bench_lib.stats import scale_findings  # noqa: E402
+
+
 class ScaleFindingsTest(unittest.TestCase):
     def check(self, mutate, needle, min_recall=0.90):
         d = copy.deepcopy(GOOD)
         mutate(d)
-        _, problems = runner.scale_findings(d, min_recall)
+        _, problems = scale_findings(d, min_recall)
         self.assertTrue(any(needle in p for p in problems), problems)
 
     def test_gut(self):
-        m, problems = runner.scale_findings(copy.deepcopy(GOOD), 0.90)
+        m, problems = scale_findings(copy.deepcopy(GOOD), 0.90)
         self.assertEqual(problems, [])
         self.assertEqual(m["docs_reached"], 30000)
         self.assertEqual(m["reopen_hits"], 10)
@@ -42,7 +45,7 @@ class ScaleFindingsTest(unittest.TestCase):
         self.check(lambda d: d["intervals"][0].update(recall_at_10=0.89), "Recall@10")
 
     def test_recall_grenze_ist_inklusiv_und_einstellbar(self):
-        _, p = runner.scale_findings(copy.deepcopy(GOOD), 0.94)
+        _, p = scale_findings(copy.deepcopy(GOOD), 0.94)
         self.assertEqual(p, [])
         self.check(lambda d: None, "Recall@10", min_recall=0.96)
 
@@ -71,11 +74,11 @@ class ScaleFindingsTest(unittest.TestCase):
         self.check(lambda d: d.update(aborted_at_docs=100, error="boom"), "ABBRUCH")
 
     def test_leer(self):
-        _, p = runner.scale_findings({}, 0.90)
+        _, p = scale_findings({}, 0.90)
         self.assertTrue(p)
 
     def test_loeschnachweis_gut_ist_kein_problem(self):
-        _, p = runner.scale_findings(copy.deepcopy(GOOD), 0.90)
+        _, p = scale_findings(copy.deepcopy(GOOD), 0.90)
         self.assertEqual(p, [])
 
     def test_found_after_ungleich_null_ist_fail(self):

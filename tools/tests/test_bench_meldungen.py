@@ -16,7 +16,7 @@ sys.modules[_SPEC.name] = runner
 _SPEC.loader.exec_module(runner)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_bench_runner import _make_mock_ctx  # noqa: E402
-from bench_lib.lauf import basis  # noqa: E402
+from bench_lib.lauf import auswertung, basis, setup, umgebung  # noqa: E402
 
 
 def _ctx(td):
@@ -36,7 +36,7 @@ class R1AuswertungTest(unittest.TestCase):
             out = Path(td) / "r1.json"
             out.write_text(json.dumps(bericht), encoding="utf-8")
             s = basis.Step("harness", "harness_r1_measure", env={"_R1_OUT": str(out)})
-            runner.post_r1_measure(s, "", _ctx(td), 0)
+            auswertung.post_r1_measure(s, "", _ctx(td), 0)
             return s
 
     def test_ungueltiger_lauf_ist_fail(self):
@@ -70,7 +70,7 @@ class RetrievalTotalQueriesTest(unittest.TestCase):
             (res / "szenario.json").write_text(json.dumps(doc), encoding="utf-8")
             s = basis.Step("harness", "harness_synthetisch", cwd=Path(td))
             s.t0 = 0.0  # Datei ist neuer als der Lauf
-            runner.post_synthetic(s, "", _ctx(td), 0)
+            auswertung.post_synthetic(s, "", _ctx(td), 0)
             return s
 
     def test_total_queries_null_ist_fail(self):
@@ -92,8 +92,8 @@ class HarnessProbeTest(unittest.TestCase):
             ctx = SimpleNamespace(root=Path(td), target_dir=Path(td) / "target", env={})
             s = basis.Step("harness", "harness_cli_probe")
             s.log = str(Path(td) / "probe.log")
-            with mock.patch.object(runner, "capture", return_value=(127, "", "No such file")):
-                status, detail = runner.step_harness_probe(ctx, s)
+            with mock.patch.object(setup, "capture", return_value=(127, "", "No such file")):
+                status, detail = setup.step_harness_probe(ctx, s)
             self.assertEqual(status, "FAIL")
             self.assertIn("rc 127", detail)
 
@@ -161,29 +161,29 @@ class OnlyLuckenTest(unittest.TestCase):
 class TuneRueckgabeTest(unittest.TestCase):
     def test_fehlgeschlagenes_schreiben_wird_gemeldet_und_nicht_gemerkt(self):
         ctx = SimpleNamespace(tuned=[])
-        with mock.patch.object(runner, "privileged", return_value=["sh", "-c"]), \
-             mock.patch.object(runner.subprocess, "run", return_value=SimpleNamespace(returncode=1)):
-            err = runner._sysfs_setzen(ctx, "echo 1 > /x", "echo 0 > /x")
+        with mock.patch.object(umgebung, "privileged", return_value=["sh", "-c"]), \
+             mock.patch.object(umgebung.subprocess, "run", return_value=SimpleNamespace(returncode=1)):
+            err = umgebung._sysfs_setzen(ctx, "echo 1 > /x", "echo 0 > /x")
         self.assertIn("rc=1", err)
         self.assertEqual(ctx.tuned, [])
 
     def test_ohne_root_wird_gemeldet(self):
         ctx = SimpleNamespace(tuned=[])
-        with mock.patch.object(runner, "privileged", return_value=None):
-            self.assertIn("root", runner._sysfs_setzen(ctx, "echo 1 > /x", "echo 0 > /x"))
+        with mock.patch.object(umgebung, "privileged", return_value=None):
+            self.assertIn("root", umgebung._sysfs_setzen(ctx, "echo 1 > /x", "echo 0 > /x"))
 
     def test_erfolg_wird_zum_zuruecksetzen_gemerkt(self):
         ctx = SimpleNamespace(tuned=[])
-        with mock.patch.object(runner, "privileged", return_value=["sh", "-c"]), \
-             mock.patch.object(runner.subprocess, "run", return_value=SimpleNamespace(returncode=0)):
-            self.assertIsNone(runner._sysfs_setzen(ctx, "echo 1 > /x", "echo 0 > /x"))
+        with mock.patch.object(umgebung, "privileged", return_value=["sh", "-c"]), \
+             mock.patch.object(umgebung.subprocess, "run", return_value=SimpleNamespace(returncode=0)):
+            self.assertIsNone(umgebung._sysfs_setzen(ctx, "echo 1 > /x", "echo 0 > /x"))
         self.assertEqual(ctx.tuned, [("sh", "echo 0 > /x")])
 
     def test_untune_meldet_fehlschlag(self):
         ctx = SimpleNamespace(tuned=[("sh", "echo 0 > /x")])
-        with mock.patch.object(runner, "privileged", return_value=["sh", "-c"]), \
-             mock.patch.object(runner.subprocess, "run", return_value=SimpleNamespace(returncode=1)):
-            fehler = runner.untune(ctx)
+        with mock.patch.object(umgebung, "privileged", return_value=["sh", "-c"]), \
+             mock.patch.object(umgebung.subprocess, "run", return_value=SimpleNamespace(returncode=1)):
+            fehler = umgebung.untune(ctx)
         self.assertEqual(len(fehler), 1)
         self.assertIn("rc=1", fehler[0])
         self.assertEqual(ctx.tuned, [])

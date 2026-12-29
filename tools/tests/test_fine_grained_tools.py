@@ -18,7 +18,8 @@ runner = importlib.util.module_from_spec(_RUNNER_SPEC)
 sys.modules[_RUNNER_SPEC.name] = runner
 _RUNNER_SPEC.loader.exec_module(runner)
 
-from bench_lib.lauf import basis, konstanten  # noqa: E402
+from bench_lib.lauf import basis, konstanten, umgebung  # noqa: E402
+
 
 
 class FineGrainedCliSmokeTest(unittest.TestCase):
@@ -120,14 +121,14 @@ class MasterRunnerHardeningTest(unittest.TestCase):
             )
             step = basis.Step("setup", "messumgebung", cargo=False)
             step.log = str(outdir / "logs" / "messumgebung.log")
-            with mock.patch.object(runner, "wait_quiet", return_value=(True, 0.1)), \
-                 mock.patch.object(runner, "swap_used_mb", return_value=900.0), \
-                 mock.patch.object(runner, "probe_swap_activity", return_value={"active_thrashing": False, "swap_io_pages": 0}), \
-                 mock.patch.object(runner, "fsync_probe", return_value={"append": {"median_us": 4500.0}}), \
-                 mock.patch.object(runner, "fsync_is_effective", return_value=(True, "")), \
-                 mock.patch.object(runner, "mount_info", return_value={"fstype": "ext4", "source": "/dev/nvme0n1p3", "options": ""}), \
-                 mock.patch.object(runner, "sh", return_value="ondemand"):
-                status, _detail = runner.step_messumgebung(ctx, step)
+            with mock.patch.object(umgebung, "wait_quiet", return_value=(True, 0.1)), \
+                 mock.patch.object(umgebung, "swap_used_mb", return_value=900.0), \
+                 mock.patch.object(umgebung, "probe_swap_activity", return_value={"active_thrashing": False, "swap_io_pages": 0}), \
+                 mock.patch.object(umgebung, "fsync_probe", return_value={"append": {"median_us": 4500.0}}), \
+                 mock.patch.object(umgebung, "fsync_is_effective", return_value=(True, "")), \
+                 mock.patch.object(umgebung, "mount_info", return_value={"fstype": "ext4", "source": "/dev/nvme0n1p3", "options": ""}), \
+                 mock.patch.object(umgebung, "sh", return_value="ondemand"):
+                status, _detail = umgebung.step_messumgebung(ctx, step)
             self.assertEqual(status, "INFO")
             self.assertFalse(ctx.gate_blocked)
 

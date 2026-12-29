@@ -22,7 +22,7 @@ sys.modules[_SPEC.name] = runner
 _SPEC.loader.exec_module(runner)
 
 from bench_lib import hardware, proc, testparse  # noqa: E402
-from bench_lib.lauf import basis  # noqa: E402
+from bench_lib.lauf import basis, umgebung  # noqa: E402
 
 
 class HeartbeatAndFinalMarkerTest(unittest.TestCase):
@@ -93,7 +93,7 @@ class MemoryAndPsiTelemetryTest(unittest.TestCase):
 
 class MemoryScopeOptionTest(unittest.TestCase):
     def test_build_memory_scope_cmd(self):
-        cmd = runner.build_memory_scope_cmd(["tools/bench/bench_all.py", "--profil", "laptop"], "6G", "0")
+        cmd = umgebung.build_memory_scope_cmd(["tools/bench/bench_all.py", "--profil", "laptop"], "6G", "0")
         self.assertEqual(
             cmd,
             [
@@ -107,14 +107,14 @@ class MemoryScopeOptionTest(unittest.TestCase):
     def test_maybe_reexec_respects_guard_and_missing_systemd_run(self):
         args = SimpleNamespace(memory_scope="6G", memory_swap_max="0")
         with mock.patch.dict(os.environ, {"CONTEXTRA_IN_MEMORY_SCOPE": "1"}):
-            self.assertIsNone(runner.maybe_reexec_in_memory_scope(args, ["x.py"]))
+            self.assertIsNone(umgebung.maybe_reexec_in_memory_scope(args, ["x.py"]))
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("CONTEXTRA_IN_MEMORY_SCOPE", None)
             with mock.patch("shutil.which", return_value=None):
-                self.assertEqual(runner.maybe_reexec_in_memory_scope(args, ["x.py"]), 2)
+                self.assertEqual(umgebung.maybe_reexec_in_memory_scope(args, ["x.py"]), 2)
             with mock.patch("shutil.which", return_value="/usr/bin/systemd-run"), \
                  mock.patch("subprocess.run", return_value=SimpleNamespace(returncode=0)) as m_run:
-                self.assertEqual(runner.maybe_reexec_in_memory_scope(args, ["x.py", "--smoke"]), 0)
+                self.assertEqual(umgebung.maybe_reexec_in_memory_scope(args, ["x.py", "--smoke"]), 0)
                 called_cmd = m_run.call_args[0][0]
                 self.assertEqual(called_cmd[:6], ["systemd-run", "--user", "--scope", "-p", "MemoryMax=6G", "-p"])
 
@@ -166,11 +166,11 @@ class NextestTimeoutCountTest(unittest.TestCase):
 
 class DirtyWorktreeGuardTest(unittest.TestCase):
     def test_dirty_worktree_blocked_without_flag(self):
-        err = runner.check_clean_worktree(dirty=True, allow_dirty_worktree=False)
+        err = umgebung.check_clean_worktree(dirty=True, allow_dirty_worktree=False)
         self.assertIsNotNone(err)
         self.assertIn("--allow-dirty-worktree", err)
-        self.assertIsNone(runner.check_clean_worktree(dirty=True, allow_dirty_worktree=True))
-        self.assertIsNone(runner.check_clean_worktree(dirty=False, allow_dirty_worktree=False))
+        self.assertIsNone(umgebung.check_clean_worktree(dirty=True, allow_dirty_worktree=True))
+        self.assertIsNone(umgebung.check_clean_worktree(dirty=False, allow_dirty_worktree=False))
 
 
 if __name__ == "__main__":
