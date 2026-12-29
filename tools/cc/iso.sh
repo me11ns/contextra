@@ -3,12 +3,12 @@
 # Mehrere Läufe zugleich sind erlaubt, solange der freie Speicher reicht; sonst wartet der Aufruf.
 # Ein Überlauf beendet nur dieses Kommando, nicht die Sitzung. Danach folgen Laufzeit und Spitze.
 # Aufruf: tools/cc/iso.sh <kommando …>
-#   ISO_MEM (Standard 3G), ISO_CPUS (Standard 2), ISO_MIN_FREE_MB (Standard 1500, Bedarf je Lauf;
+#   ISO_MEM (Standard 4G), ISO_CPUS (Standard 4), ISO_MIN_FREE_MB (Standard 1000, Bedarf je Lauf;
 #   90 % der gemessenen Läufe blieben unter 1700 MiB)
-#   ISO_SLOTS (Standard 3): höchstens so viele Läufe zugleich
+#   ISO_SLOTS (Standard 4): höchstens so viele Läufe zugleich
 #   ISO_ALLEIN=1: wartet, bis kein anderer Lauf aktiv ist, und läuft allein (Messungen, Zeitschranken)
 #   ISO_VORRANG=1: kommt vor allen anderen wartenden Aufrufen dran (kritischer Pfad)
-#   ISO_TEST_THREADS (Standard 1; höher nur für Tests ohne Zeit- oder RSS-Schranken)
+#   ISO_TEST_THREADS (Standard 4, mit ISO_ALLEIN=1 nur 1: Zeit- und RSS-Schranken)
 
 set -euo pipefail
 
@@ -19,10 +19,10 @@ cd "$(dirname "$0")/../.."
 # Zeilentabellen reichen für Backtraces. Für einen Debugger auf 2 setzen.
 export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-line-tables-only}"
 
-MEM="${ISO_MEM:-3G}"
-CPUS="${ISO_CPUS:-2}"
-BEDARF="${ISO_MIN_FREE_MB:-1500}"
-SLOTS="${ISO_SLOTS:-3}"
+MEM="${ISO_MEM:-4G}"
+CPUS="${ISO_CPUS:-4}"
+BEDARF="${ISO_MIN_FREE_MB:-1000}"
+SLOTS="${ISO_SLOTS:-4}"
 ALLEIN="${ISO_ALLEIN:-0}"
 VORRANG="${ISO_VORRANG:-0}"
 
@@ -111,11 +111,8 @@ else
             fi
         done
         frei=$(verfuegbar_mb)
-        if [ "$belegt" -eq 0 ] && [ "$frei" -lt "$BEDARF" ]; then
-            echo "iso: nur $frei MiB verfügbar (< $BEDARF), nicht gestartet" >&2
-            exit 75
-        fi
-        if ! vorrang_wartet && [ "$kandidat" -gt 0 ] && [ "$belegt" -lt "$SLOTS" ] && [ $((frei - reserviert)) -ge "$BEDARF" ]; then
+        # Läuft nichts anderes, startet der Aufruf immer; die cgroup begrenzt ihn.
+        if ! vorrang_wartet && [ "$kandidat" -gt 0 ] && [ "$belegt" -lt "$SLOTS" ] && { [ "$belegt" -eq 0 ] || [ $((frei - reserviert)) -ge "$BEDARF" ]; }; then
             exec 9>"$(slot_datei "$kandidat")"
             if flock -n 9; then
                 SLOT=$kandidat
@@ -138,10 +135,10 @@ exec 8>&- 7>&-
 export TMPDIR="$PWD/target/tmp"
 # Der inkrementelle Zwischenspeicher wuchs an einem halben Tag auf 21 GB; die Platte ist knapp.
 export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
-export CARGO_BUILD_JOBS="$CPUS" RUST_TEST_THREADS="${ISO_TEST_THREADS:-1}"
+export CARGO_BUILD_JOBS="$CPUS" RUST_TEST_THREADS="${ISO_TEST_THREADS:-$([ "$ALLEIN" = 1 ] && echo 1 || echo 4)}"
 
 exec systemd-run --user --scope --quiet --collect \
-    -p "MemoryMax=$MEM" -p MemorySwapMax=256M -p OOMPolicy=continue -p "CPUQuota=$((CPUS * 100))%" \
+    -p "MemoryMax=$MEM" -p MemorySwapMax=1G -p OOMPolicy=continue -p "CPUQuota=$((CPUS * 100))%" \
     nice -n 10 bash -c '
         SECONDS=0
         rc=0

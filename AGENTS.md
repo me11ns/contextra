@@ -49,7 +49,7 @@ Vollständige Pflicht-Gates: [`.github/workflows/ci.yml`](.github/workflows/ci.y
 ## Orchestrierung und Git
 
 - Die Hauptsitzung orchestriert: Aufträge nach Dateien disjunkt schneiden (in der Regel ein Crate), je Auftrag ein Worktree (`tools/cc/worktree.sh neu <kennung>`, `D-228`). Ein Auftrag nennt Ziel, Dateien, Fertig-Kriterium und Testbefehl.
-- **Prüf-Token:** Mehrere schreiben parallel ohne Cargo; übersetzt und getestet wird nacheinander, nur vom Inhaber des einen Tokens. Bei gemeinsamem `CARGO_TARGET_DIR` vor dem ersten Lauf in einem anderen Worktree `git ls-files -z '*.rs' '*.toml' | xargs -0 touch`, sonst gelten fremde Artefakte als frisch.
+- **Parallel bauen:** Jeder Worktree nutzt sein eigenes `target/` (kein gemeinsames `CARGO_TARGET_DIR`, keine eigene Sperre). `tools/cc/iso.sh` regelt nach freiem Speicher, wie viele Läufe zugleich starten. Nur Messungen laufen allein (`ISO_ALLEIN=1`).
 - Löschrelevante Diffs liest die Hauptsitzung selbst gegen. Nur sie integriert (Fast-Forward nach `main`).
 - Commit mit `git commit -m … -- <eigene Pfade>` (neue Dateien vorher `git add <Pfad>`); nie `git add -A`/`-u`, kein Stash. Fremde uncommittete Änderungen bleiben unberührt, dort auch kein Pull oder Rebase.
 - Push nach integrierter und geprüfter Arbeit ohne Rückfrage, auch wenn fremde Änderungen offen sind; Subagenten pushen nicht. **Kein Force-Push.**
