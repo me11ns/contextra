@@ -12,8 +12,6 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
-| `B-749a` | P0 | **`Purged` wurde unter gleichzeitigen Lesern nicht fertig** (CI-Lauf 52279788859; Ursache seit `8533f604e`): Siegel und `Completed` (`contextra-store/src/erasure/mod.rs`) warteten auf jeden Snapshot `<= gated_seq`, also auch auf Leser von nach dem Gate. Behoben im Code (`D-222` Nr. 14; Kennung als Teilstück, weil der Bereich voll ist). Offen: Tests rot ohne und grün mit Fix laufen lassen; danach Zeile entfernen. | — | `L-5`, `INV-DELETE-2`, `D-222` | Statisch geprüft |
-| `B-749b` | P0 | **Falscher Erfolg, im Code behoben** (`D-222` Nr. 15): Blieb die alte Fassung einer Ableitung in einem offenen Auftrag, versteckte das Gate sie vor `derived_documents`; ein Aufruf mit Ableitungsregel meldete die Quelle `Purged`, ihr Schlüssel lag noch auf der Platte (auch `Reject`, `Cascade`; `erase` ohne Optionen prüft laut `D-219` keine Ableitungen). Offen: `purge_tests::offene_alte_fassung_einer_ableitung_verhindert_purged_der_quelle` rot ohne und grün mit `finish_other_jobs`; danach Zeile entfernen. | — | `D-222` Nr. 1, `D-219` | Statisch geprüft |
 | `B-749c` | P2 | Marken einer erst später abgeschlossenen Löschung gehen verloren: `record_disk_check` (`collection/resume.rs`) nimmt das Dokument aus `awaiting_scan`, auch wenn noch kein Beleg existiert. Über die Fassade wird er danach `Purged{Seal}`, obwohl gescannt wurde, und ein `Residue`-Befund fällt weg (im Klartext gegen `L-5`); ohne `record_scan` bleibt er bis zum Neustart `Unscanned`. Vorschlag: In `record_scan` Dokumente ohne Beleg mit offenem Auftrag samt Marken an `resume_check` übergeben (Sperrordnung `resume_check` vor Dokumentsperren passt); `finish_resume_check` sucht dann nach Abschluss. Roter Test: gepinnter Leser, `erase`, Pin lösen, Beleg nach Abschluss prüfen. | — | `L-5`, `D-226`, `B-762` | Statisch geprüft |
 | `B-749d` | P1 | **Vermutet, nicht behoben:** `purge_retired` (`collection/purge.rs::purge_retired_inner`) beendet am Ende nur Aufträge mit Manifestschlüssel (`open_job_manifest_keys`). Szenario: Ein offener Auftrag hält die alte Fassung einer lebenden Ableitung (ohne `dm:`), das Gate versteckt sie vor dem Scan, `purge` meldet `Purged`, obwohl sie eine gelöschte Quelle nennen kann. Nächster Schritt: roter Test wie `offene_alte_fassung_einer_ableitung_verhindert_purged_der_quelle` mit `delete` und `purge_retired`; dann `finish_other_jobs(&[])` am Anfang und die `B-734`-Tests gegenprüfen. | — | `D-222` Nr. 1, `D-219` Nr. 4 | Statisch geprüft |
 | `B-734` | P2 | **Rest für `AP5` (versiegelte Vektoren/Manifeste in `AP3-5` erledigt):** Scan-Wege (`purge.rs::older_generations(None)`, `retired_current_records`) überspringen gesperrte, nicht öffenbare Records samt Schlüssel; der Plan muss diese vor dem Widerruf festhalten. Ebenfalls für `AP5`: `engine.rs:1025` (`reload_one_collection_single_scan`) bricht bei `record?` auch für widerrufene *retired* Records ab, die ungesperrt noch im Store liegen. | `AP5` | `D-229`, `L-1`, `L-7` | Statisch geprüft |
@@ -77,23 +75,6 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 - **Regel.** Baselines ändern sich nur mit einer neuen Messung, nie um ein rotes Gate grün zu machen.
 
 ## Wissen für Änderungen
-
-### `B-749a`/`B-749b`: Übergabe (2026-12-28, ungeprüft: nicht übersetzt, nicht getestet)
-
-- **Ursache `B-749a`** (seit `8533f604e`): Siegel und `prepare_complete_record` (`contextra-store/src/erasure/mod.rs`) warteten auf jeden Snapshot `<= gated_seq`. Ohne neuen Commit pinnt jeder spätere Leser genau diese Sequenz, neue Suchen hungerten `Purged` aus. Die Meldung „0 Reste nach 8 Durchläufen“ nannte den Grund nicht.
-- **Lösung:** `publish_gate` merkt sich `SnapshotRegistry::registration_mark`; nur ältere Registrierungen zählen (`Job::reader_blocker`). Die Engine wartet höchstens 2 s (`erasure/kernel.rs::drain_readers`), danach `Purging` mit `OverlappingSnapshotPinned` (`D-222` Nr. 14). `B-749b`: `finish_other_jobs` vor jeder Ableitungsregel (`D-222` Nr. 15, schränkt Nr. 10 ein; vom Orchestrator am 2026-12-28 angenommen).
-- **Geänderter Test:** In `seal_mit_ueberlappendem_snapshot_ergibt_kein_purged` entsteht der Pin jetzt vor dem Gate; der Pin nach dem Gate ist die Gegenprobe.
-- **Rotlauf `B-749a`** (drei Stellen vorübergehend ändern, danach zurücksetzen): (1) `txn/pins.rs::min_older_than`: `meta.id.0 < mark` durch `meta.id.0 < u64::MAX` ersetzen; (2) `erasure/kernel.rs`: `READER_DRAIN_LIMIT = Duration::ZERO`; (3) `blocked_by_reader`: sofort `None`. Erwartet rot: Store-Siegeltest, `purged_wartet_auf_kurzen_leser_von_vor_dem_gate`, `l07_…`, wahrscheinlich `wp5b_…`. `offene_ableitung_haelt_die_wurzel_zurueck` ist eine Absicherung und bleibt grün.
-- **Rotlauf `B-749b`:** Die Zeile `self.finish_other_jobs(&roots).await?;` in `collection/purge.rs::erase_batch_checked` entfernen; `offene_alte_fassung_einer_ableitung_…` wird rot.
-- **Testbefehle** (jeweils mit `tools/cc/iso.sh` davor):
-  - `cargo test -p contextra-store --locked --lib seal_mit_ueberlappendem`
-  - `cargo test -p contextra-engine --locked --test erase_recovery`
-  - `cargo test -p contextra-engine --locked --test erase_residue wp5b`
-  - `cargo test -p contextra-engine --locked --test relations`
-  - `cargo test -p contextra-engine --locked --lib -- erasure:: purge_tests`
-  - `cargo test -p contextra --locked --test ps_loeschen`
-  - `tools/cc/gate.sh lint`
-- **Kollisionen mit `wt/m4f-blaetter`** (Stand: `f045851f5` plus uncommittete Änderungen): Der Drei-Wege-Merge von `erasure/mod.rs`, `lsm/engine.rs` und `collection/purge.rs` ergab keine Textkonflikte; die übrigen Dateien dieses Fixes sind dort unverändert. Die synchrone Fassung dort betrifft Nachbarzeilen (`ks.journal.append_batch(…)` ohne `.await` in `publish_gate`, `open_batch_reader` ohne `.await`); `state.lock().await`, Siegel und `complete` bleiben async, `pending_reader` bleibt deshalb unverändert. Wird `state` später synchron: `pending_reader` und `erasure_pending_reader` ohne `async`/`operation`, und die `.await` an ihnen in `drain_readers` und `blocked_by_reader` entfallen. Nach dem Commit von `m4f` erneut prüfen.
 
 - Passphrasenwechsel (`D-229` Teilschritt 2, 2026-12-24): `Engine::change_passphrase` löst nur die beiden Geheimnisse auf und ruft `LsmStorage::change_passphrase`; die Unterscheidung `keys.hdr` v1 oder v2 liegt im Store. Die Engine öffnet Schlüsseldateien nie selbst.
 
