@@ -191,3 +191,8 @@ Befunde aus dieser Welle, für `main` offen:
 | `erase_tenant_*_absturz` | wie oben, alternativ das Schlusspräfix `erase-col-intent:` vor `finish_col_intent_locked` löschen (`B-737c`). | `--test erase_faults erase_tenant` |
 | `gleichzeitiger_hold_und_erase_melden_nie_beide_erfolg` | In `set_hold` Dokumentsperre und `erasure.run` weglassen und in `erase_batch_impl` die Hold-Abfrage übergehen; Treffer hängt vom Zeitverlauf ab. | `--test legal_hold gleichzeitiger` |
 | `hold_waehrend_offener_loeschung_wird_abgewiesen` | In `LsmStorage::set_legal_hold` die Prüfung `has_active_erasure_for_doc` und in `set_hold` die Datensatzprüfung entfernen; erwartet: `Ok(())`. | `--test legal_hold hold_waehrend` |
+
+## CI-Befunde 2026-12-29 (offen, Lauf 52464498142)
+
+- Dateigrößen-Ratsche rot (blockiert „Format, Hygiene“): `apply/mod.rs`, `collection/purge.rs`, `collection/resume.rs`, `commit/prepare.rs`, `engine.rs`.
+- `v0_red_d94` (ignoriert): `u64::MAX` in `engine.rs:2071`, `collection/purge.rs:1407`, `collection/resume.rs:301`, `collection/mod.rs:781`; vollständige Liste im Job-Log.

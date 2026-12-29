@@ -535,3 +535,9 @@ Nach `R1–R9` (`414c1b037`, `96ee88a61`) liegt `contextra-store/src` bei **41.4
 
 - `tests/core/crash_kill_durability.rs`: Gegenbeweis suchte `*.log` statt der WAL-Endung. Segmente heißen `wal_<6-stellig>.wal` (`src/lsm/actor/segment.rs`). Suche auf diese Namen umgestellt; fehlt ein Segment, schlägt der Test nun fehl statt leer durchzulaufen. Der erstmals laufende Gegenbeweis war rot, weil er unter der Vorgabe `Quarantine` einen Öffnungsfehler verlangte (vertragsgemäß, `B-589`); er verlangt ihn jetzt unter `Fail` und unter der Vorgabe den ausgewiesenen Verlust.
 - `tests/core/sstable_audit.rs`: `Ok(None)` für einen vorhandenen Schlüssel nach Bitfehler gilt jetzt als Fehler (stiller Datenverlust). Zulässig bleiben der unverfälschte Wert oder `Err`. Statisch: bei MFSX sind Blöcke, Bloom und Index per CRC32 gesichert, Schlüsselbereich kommt aus Block 0. Voraussichtlich grün; Restrisiko Footer (bei Formaten ohne Prüfwert). Lauf grün (2026-12-29).
+
+## CI-Befunde 2026-12-29 (offen, Lauf 52426006213 und 52464498142)
+
+- Windows: `tests/core/loeschfrist.rs:494`, `b599_frist_entfernt_alte_generation_nach_compact_cutover` erhält `Ok(())` statt `Conflict` (Snapshot vor Cutover soll die Bereinigung von `g:0` aufschieben). Ursache ungeklärt.
+- Dateigrößen-Ratsche rot (blockiert „Format, Hygiene“): `python3 tools/checks/file_size_ratchet.py`; ohne Verhaltensänderung aufteilen, Grenze nicht anheben.
+- `v0_red_d94` (ignoriert): `u64::MAX` u. a. in `compaction/engine.rs:1122,1266,1340`, `segments.rs:293,466`, `memtable.rs:84`; vollständige Liste im Job-Log.

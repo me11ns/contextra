@@ -59,3 +59,20 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 
 - `drop-collection`, `erase-tenant` und `purge` schließen über `finish_scope_erase` ab (ein Exit-Code-Weg). `contextra mcp` läuft über `McpServer::serve_until_closed`. Befehle, Optionen, Codes und Ausgaben sind unverändert.
 
+
+## CI-Stand 2026-12-29 (Zweig `wt/ci-plattform`)
+
+Ursachen je Job (Läufe 52426006213 auf `003ca279d`, 52464498142 auf `b25a13aec`):
+
+| Job | Ursache | Stand |
+|---|---|---|
+| Format, Hygiene & Erasure Gates | Dateigrößen-Ratsche: `contextra-cli/src/lib.rs` und Dateien in Store und Engine (`python3 tools/checks/file_size_ratchet.py`) | CLI behoben (Tests nach `src/tests.rs`); **Store und Engine offen**, Job bleibt rot |
+| Clippy macOS/Windows | `tests/output_safety.rs`: unbenutzter Import und `verify` | schon auf `main` behoben; Windows grün, macOS in 52464498142 abgebrochen, ungeprüft |
+| Windows-Tests, `erase_batch` | Test schrieb den Rest in die gesperrte `.dirlock` (`os error 33`) | behoben (`quarantine.seen`); unter Linux geprüft, Windows ungeprüft |
+| Windows-Tests, `output_safety:194` | Pfad unter einer Datei galt als `NotFound` | schon auf `main` behoben (`require_data_dir`), Windows ungeprüft |
+| Windows-Tests, `contextra-mcp-server` `resolve_data_dir_…` | Test ohne `LOCALAPPDATA` | behoben; unter Linux geprüft, Windows ungeprüft |
+| Windows-Tests, `ps_loeschen:36` | las leere gesperrte Sperrdateien | schon auf `main` behoben, Windows ungeprüft |
+| Windows-Tests, `contextra-store` `loeschfrist.rs:494` | `b599_frist_…_compact_cutover`: `Ok(())` statt `Conflict` | **offen** (Store-Backlog) |
+| Ignorierte Tests (nicht blockierend) | `v0_red_d94`: `u64::MAX` in Store und Engine | **offen** (Store- und Engine-Backlog) |
+
+Nächster Schritt: Windows- und macOS-Jobs des nächsten Laufs auf `main` lesen (`gh api --allow-escape-sequences repos/{owner}/{repo}/actions/jobs/<id>/logs`).
