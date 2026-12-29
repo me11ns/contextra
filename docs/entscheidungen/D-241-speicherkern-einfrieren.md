@@ -1,5 +1,7 @@
 # D-241 — Speicherkern: einfrieren, einmal abnehmen, sonst SQLite
 
+> **Vorläufig (Besitzer, 2026-12-29):** noch nicht endgültig. Erst wird mit einer unabhängigen Prüfung verglichen. Bis dahin keinen Code, Zweig oder Vertrag aufgrund von `D-240` bis `D-243` streichen (`B-1200`, `B-1210`, `B-1228` ruhen).
+
 **Status:** Angenommen 2026-12-29 · **Ersetzt:** `D-208` (Store-Teil), `D-209` (Format-9S-Teil), `D-210`, `D-217` und die Eskalationsstufen aus `D-207`/`D-211` · **Ändert:** `D-182`, `D-184`, `D-192`, `D-196`, `D-201`, `D-223`, `D-225` · **SPEC:** §5, §10
 
 ## Kontext
