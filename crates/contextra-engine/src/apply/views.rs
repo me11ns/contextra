@@ -321,6 +321,10 @@ impl TextView {
         slot: ChunkSlot,
         analysis: &Analysis,
     ) -> contextra_text::LocalResult<()> {
+        // Der Tail kennt die Segmente nicht; ein Slot in beiden zählte doppelt (B-420).
+        if self.segments.as_ref().and_then(|s| s.doc_len(slot)).is_some() {
+            return Err(contextra_text::TextError::StateConflict(slot.0));
+        }
         self.tail.insert(slot, analysis)?;
         self.slots.insert(slot.0);
         Ok(())
@@ -994,6 +998,23 @@ mod text_view_tests {
         check(&remapped, &remapped_all);
         let remapped_few: RoaringBitmap = (2..70).collect();
         check(&remapped, &remapped_few);
+    }
+
+    /// B-420: Ein Slot, der schon im Segment liegt, darf nicht zusätzlich in den Tail.
+    #[test]
+    fn segment_slot_wird_nicht_doppelt_aufgenommen() {
+        let a = analyze_text("Kündigungsfrist im Arbeitsvertrag").unwrap();
+        let mut source = TextTail::new(TextTailLimits::default());
+        source.insert(ChunkSlot(7), &a).unwrap();
+        let (postings, lengths) = source.freeze(|_| true);
+        let mut view = TextView::from_segment_postings(&lengths, &postings).unwrap();
+        let before = view.total_stats();
+
+        assert!(matches!(
+            view.insert_analysis(ChunkSlot(7), &a),
+            Err(contextra_text::TextError::StateConflict(7))
+        ));
+        assert_eq!(view.total_stats(), before);
     }
 
     /// S5: `freeze -> encode_csg2_text -> decode_csg2_text -> SegmentPostings` + Tail
