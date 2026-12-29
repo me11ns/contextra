@@ -1039,7 +1039,7 @@ impl CollectionHandle {
     }
 
     /// Führt die Hybrid-Suche über genau einen `QueryScope` aus:
-    /// Pin → Scope → `rayon::join(Vector, Text)` → `fuse` → 1× `hydrate_once`.
+    /// Pin → Scope → `compute_pool::join(Vector, Text)` → `fuse` → 1× `hydrate_once`.
     pub async fn search(&self, query: SearchQuery) -> Result<SearchResponse> {
         self.search_inner(query, None).await
     }

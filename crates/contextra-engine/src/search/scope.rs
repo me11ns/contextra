@@ -126,18 +126,6 @@ pub struct QueryScope {
     _prev_guard: Option<PrevPinGuard<CollectionView>>,
 }
 
-/// Die geprüften Bestandteile, aus denen beide Bauwege einen [`QueryScope`] zusammensetzen.
-struct ScopeParts<'a> {
-    pin: SnapshotGuard,
-    reader: ReaderGuard,
-    prev_guard: Option<PrevPinGuard<CollectionView>>,
-    view: Arc<CollectionView>,
-    gate: Arc<ErasureGate>,
-    principal: &'a Principal,
-    opts: ScopeOpts,
-    allowed: RoaringBitmap,
-}
-
 impl QueryScope {
     /// Baut einen `QueryScope` aus einem [`ConsistentSnapshot`], dem `Principal`, dem
     /// `ErasureGate` und den `ScopeOpts`. Fachliche Filter legt [`Self::narrowed`] darüber.
@@ -147,33 +135,9 @@ impl QueryScope {
         gate: Arc<ErasureGate>,
         opts: ScopeOpts,
     ) -> Result<Admission> {
-        let ConsistentSnapshot {
-            pin,
-            view,
-            _prev_guard,
-        } = snapshot;
-        if let Some(refused) = admit(&view, &pin, principal)? {
-            return Ok(refused);
-        }
-        let seq = pin.commit_seq();
-        let reader = view.enter(seq);
-
-        // 1. Sichtbare Slots am CommitSeq.
-        let max_slot = view.next_slot.load(std::sync::atomic::Ordering::Acquire);
-        let visible = view.vis.visible_bitmap(seq, max_slot);
-
-        // 2. Zugriffsregeln (gemeinsam mit `build_points`).
-        let allowed = apply_rules(&view, principal, &gate, opts, visible);
-        Ok(Admission::Granted(Self::assemble(ScopeParts {
-            pin,
-            reader,
-            prev_guard: _prev_guard,
-            view,
-            gate,
-            principal,
-            opts,
-            allowed,
-        })))
+        Self::build_from(snapshot, principal, gate, opts, |view, seq, max_slot| {
+            view.vis.visible_bitmap(seq, max_slot)
+        })
     }
 
     /// Wie [`Self::build`], prüft aber nur die übergebenen `slots` (`B-704`): Kosten hängen von
@@ -186,6 +150,23 @@ impl QueryScope {
         opts: ScopeOpts,
         slots: &[ChunkSlot],
     ) -> Result<Admission> {
+        Self::build_from(snapshot, principal, gate, opts, |view, seq, max_slot| {
+            slots
+                .iter()
+                .filter(|s| s.0 < max_slot && view.vis.visible(**s, seq))
+                .map(|s| s.0)
+                .collect()
+        })
+    }
+
+    /// Gemeinsamer Bauweg; `visible` bestimmt die am Lesestand sichtbaren Kandidaten.
+    fn build_from(
+        snapshot: ConsistentSnapshot<SnapshotGuard, CollectionView>,
+        principal: &Principal,
+        gate: Arc<ErasureGate>,
+        opts: ScopeOpts,
+        visible: impl FnOnce(&CollectionView, CommitSeq, u32) -> RoaringBitmap,
+    ) -> Result<Admission> {
         let ConsistentSnapshot {
             pin,
             view,
@@ -196,25 +177,21 @@ impl QueryScope {
         }
         let seq = pin.commit_seq();
         let reader = view.enter(seq);
-
         let max_slot = view.next_slot.load(std::sync::atomic::Ordering::Acquire);
-        let visible: RoaringBitmap = slots
-            .iter()
-            .filter(|s| s.0 < max_slot && view.vis.visible(**s, seq))
-            .map(|s| s.0)
-            .collect();
-
+        let visible = visible(&view, seq, max_slot);
         let allowed = apply_rules(&view, principal, &gate, opts, visible);
-        Ok(Admission::Granted(Self::assemble(ScopeParts {
-            pin,
-            reader,
-            prev_guard: _prev_guard,
+        Ok(Admission::Granted(Self {
+            seq,
+            tenant: principal.tenant,
+            allowed,
+            exclude_tainted: opts.exclude_tainted,
             view,
             gate,
-            principal,
-            opts,
-            allowed,
-        })))
+            principal: principal.clone(),
+            _pin: pin,
+            _reader: reader,
+            _prev_guard,
+        }))
     }
 
     /// Schneidet die fachlichen Einschränkungen heraus. `None`: `should_stop` hat abgebrochen.
@@ -243,31 +220,6 @@ impl QueryScope {
             }
         }
         Some(self)
-    }
-
-    fn assemble(parts: ScopeParts<'_>) -> Self {
-        let ScopeParts {
-            pin,
-            reader,
-            prev_guard,
-            view,
-            gate,
-            principal,
-            opts,
-            allowed,
-        } = parts;
-        Self {
-            seq: pin.commit_seq(),
-            tenant: principal.tenant,
-            allowed,
-            exclude_tainted: opts.exclude_tainted,
-            view,
-            gate,
-            principal: principal.clone(),
-            _pin: pin,
-            _reader: reader,
-            _prev_guard: prev_guard,
-        }
     }
 
     /// Prüft vor einem Zugriff, ob der Pin abgelaufen ist (`D-103`).
