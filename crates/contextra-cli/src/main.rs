@@ -18,7 +18,10 @@ use tracing_subscriber::EnvFilter;
 fn environment() -> BTreeMap<String, String> {
     std::env::vars_os()
         .filter_map(|(k, v)| {
-            let k = k.into_string().ok()?;
+            // Nicht-UTF-8-Namen kann keine Einstellung tragen.
+            let Ok(k) = k.into_string() else {
+                return None;
+            };
             let v = match v.into_string() {
                 Ok(v) => v,
                 // Ein unlesbares Profil ist ein unbekanntes, nie der Standard (`B-828`).
