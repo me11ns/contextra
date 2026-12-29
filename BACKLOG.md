@@ -76,6 +76,13 @@ Release-Gate ist `SPEC §10` A-9 mit den Kriterien `L-1` bis `L-9` aus `SPEC §9
 | F6 | Plattenprüfung ist nur eine Stichprobe. | offen (`B-760`) | `L-3`, `L-5` |
 | F7 | `LegalHold` und `drop_collection`. | `drop_collection` & `erase_tenant` in Store/Engine umgesetzt (`AP6`); `LegalHold` (`D-231`) in Store/Engine, Fassade/CLI/MCP-Anbindung offen | `L-8` |
 
+Weitere offene Punkte (2026-12-29):
+
+| ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
+| --- | --- | --- | --- | --- | --- |
+| `B-782` | P1 | **Zurückgespielte Sicherung macht spätere Löschungen rückgängig** (`docs/BETRIEB-LOESCHUNG.md` §4.3): Das `ErasureLedger` außerhalb des `data_dir` und der Löschnachlauf beim Öffnen fehlen. Bis dahin führt der Betreiber die Liste gelöschter Quellen selbst. | — | `SPEC §9.2`, `INV-BACKUP-1` | Statisch geprüft |
+| `B-783` | P1 | **DEK-Obergrenze (519.178 Dokumente je Store) am Schreibpfad nachweisen:** Das Anlegen muss an der Grenze mit Fehler scheitern. Belegt ist nur der Schlüsselspeicher (`contextra-crypto/tests/subject_keys_leaves.rs`, `obergrenze_wird_vor_jedem_schreibzugriff_…`); ein Test, dass der Fehler über Store und Fassade ankommt und nichts geschrieben wird, fehlt. | — | `D-229` Nr. 4 | Statisch geprüft |
+
 Zum Abschluss: E2E-Abnahme `B-1003` gegen das Release-Binary (`L-9`).
 
 Befunde aus der CI zu `2b8b1bdb8` (Lauf `51743666288`, 2026-12-25), die in die Löschkette gehören und noch nicht behoben sind:
