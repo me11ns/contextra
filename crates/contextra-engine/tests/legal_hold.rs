@@ -487,8 +487,13 @@ async fn gleichzeitiger_hold_und_erase_melden_nie_beide_erfolg() {
                 Err(ContextraError::NotFound(_) | ContextraError::Conflict(_)),
                 EraseStage::Purged,
             ) => {
+                // Die Engine selbst scannt die Platte nicht: ohne Fassade bleibt der Beleg
+                // `Unscanned`; die Reste prüft die Bytesuche am Ende.
                 assert!(
-                    matches!(beleg, ErasureEvidence::Purged { .. }),
+                    matches!(
+                        beleg,
+                        ErasureEvidence::Purged { .. } | ErasureEvidence::Unscanned
+                    ),
                     "{doc}: {beleg:?}"
                 );
             }
@@ -519,7 +524,13 @@ async fn hold_waehrend_offener_loeschung_wird_abgewiesen() {
     drop(pin);
     engine.resume_erasures().await.unwrap();
     let beleg = col.erasure_evidence(&key("a")).await.unwrap();
-    assert!(matches!(beleg, ErasureEvidence::Purged { .. }), "{beleg:?}");
+    assert!(
+        matches!(
+            beleg,
+            ErasureEvidence::Purged { .. } | ErasureEvidence::Unscanned
+        ),
+        "{beleg:?}"
+    );
     drop(col);
     engine.close().await.unwrap();
     assert!(!holds_bytes(dir.path(), CANARY), "Rest nach dem Abschluss");
