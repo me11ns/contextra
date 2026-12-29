@@ -233,9 +233,11 @@ async fn matrix_lauf(ziel: Ziel, stoerung: Stoerung, verschluesselt: bool, schri
         .map_or(schritt, |s| s.parse().unwrap())
         .max(1);
     let ende = spanne(ziel, verschluesselt).await;
-    let punkte: Vec<u64> = (1..=ende).step_by(schritt as usize).collect();
+    let punkte: Vec<u64> = (1..=ende)
+        .step_by(usize::try_from(schritt).unwrap())
+        .collect();
     let mut gescheitert = 0u32;
-    for block in punkte.chunks(PARALLEL as usize) {
+    for block in punkte.chunks(usize::try_from(PARALLEL).unwrap()) {
         let mut lauf = tokio::task::JoinSet::new();
         for &punkt in block {
             // Beim Absturz zählt auch der Punkt vor der ersten Operation.
