@@ -521,6 +521,34 @@ Nach `R1–R9` (`414c1b037`, `96ee88a61`) liegt `contextra-store/src` bei **41.4
 - `tests/core/crash_kill_durability.rs`: Gegenbeweis suchte `*.log` statt der WAL-Endung. Segmente heißen `wal_<6-stellig>.wal` (`src/lsm/actor/segment.rs`). Suche auf diese Namen umgestellt; fehlt ein Segment, schlägt der Test nun fehl statt leer durchzulaufen. Der erstmals laufende Gegenbeweis war rot, weil er unter der Vorgabe `Quarantine` einen Öffnungsfehler verlangte (vertragsgemäß, `B-589`); er verlangt ihn jetzt unter `Fail` und unter der Vorgabe den ausgewiesenen Verlust.
 - `tests/core/sstable_audit.rs`: `Ok(None)` für einen vorhandenen Schlüssel nach Bitfehler gilt jetzt als Fehler (stiller Datenverlust). Zulässig bleiben der unverfälschte Wert oder `Err`. Statisch: bei MFSX sind Blöcke, Bloom und Index per CRC32 gesichert, Schlüsselbereich kommt aus Block 0. Voraussichtlich grün; Restrisiko Footer (bei Formaten ohne Prüfwert). Lauf grün (2026-12-29).
 
+## Langsame Tests (Messung 2026-12-29, Befunde aus `bench-20261229T083403Z`)
+
+Alle folgenden Tests liefen einzeln grün (Release, `fault-injection,test-hooks`, 4 Kerne, parallel zu Kompilierläufen, also eher zu hoch). Keine Hänger. Die Zeitüberschreitungen kommen vom nextest-Limit (60 s × 3) unter Last; Grenzen und Abdeckung sind unverändert. Entscheidung über `.config/nextest.toml` steht aus.
+
+| Test | einzeln [s] |
+|---|---|
+| `schluessel_absturz::absturz_bei_der_uebernahme_eines_v1_bestands` | 154 |
+| `wal_crash_tail::b08_crashpunkte_verlieren_nie_bestaetigte_commits` | 145 |
+| `schluessel_absturz::absturz_beim_anlegen_der_registratur` | 135 |
+| `loeschkette_reste::crash_at_every_step_of_encrypted_purge_stays_resumable` | 109 |
+| `proptest_model_based::prop_model_based_lsm_simulation` | 100 |
+| `legal_hold::absturz_an_jeder_stelle_...` | 81 |
+| `wal_systematic_crash::absturz_an_jeder_operation_...` | 79 |
+| `redb_operation_sequence::differential_lsm_vs_redb` | 60 |
+| `second_crash_during_encrypted_recovery_...` | 58 |
+| `fault`/`differential`/`core` Rest (`b528`, `p6_ingest_*`, `loeschjournal_*`, `campaign_prop_lsm_ops`, `compaction_model`) | 14 bis 57 |
+| ignoriert: `b40_..._20_seeds` | 284 |
+| ignoriert: `s07_deterministic_sim_10k_seeds_nightly` | 667 |
+| ignoriert: `p6_full_{single_op,batch}` | je ca. 48 min (hochgerechnet) |
+| ignoriert: `p6_full_aead` | ca. 4 h (hochgerechnet) |
+| ignoriert: `p6_full_{segment_rollover,group_commit}` | ca. 22 bzw. 33 min (hochgerechnet) |
+
+`p6_full_*` (`D-183`, jeder Byte-Offset) schreitet stetig fort (Stichprobe 60 s je Variante), wurde aber nicht zu Ende geführt: **ungeprüft**. Die Offsets sind unabhängig und ließen sich ohne Abdeckungsverlust nebenläufig prüfen.
+
+`p6_ingest_create_collection_*`: Die Paniken im Log (`DurabilityOutcomeUnknown "simulated crash"`) sind erwartet (abgesetzter Task am Absturzpunkt) und erschienen nur, weil nextest beim Timeout die stderr ausgab. Crypto `subject_keys::absturz_nach_jedem_schritt_des_widerrufs`: 16,5 s bei einem Thread (Messlauf), nur unter Last langsam.
+
+`amplification_benchmark` (ignoriert) war rot: Der Hintergrundlauf (50 ms) nahm den gezählten Zyklen die Arbeit weg (1 statt mindestens 3). Behoben: Takt für den Lauf praktisch aus, Zusicherung unverändert.
+
 ## CI-Befunde 2026-12-29 (offen, Lauf 52426006213 und 52464498142)
 
 - **Erledigt 2026-12-29 (`loeschfrist.rs:494`, Windows und 2×CPU):** Fehler im Test, nicht im Produkt. `ManualClock::advance(24 h)` stellte auch die monotone Uhr vor; der Snapshot war damit nach `D-103` (60 s) abgelaufen, und der 1-s-Takt der Registry widerrief ihn je nach Zeitpunkt vor dem Fristlauf (`Ok(())` ist dann richtig). Jetzt stellt der Test nur die Wanduhr vor (`SimClock::jump_forward`), ebenso `deleted_after_pin` in `tests/fault/loeschkette_reste.rs`. Rot-Probe: 1,1 s Pause nach `advance` ließ beide Varianten deterministisch fallen.

@@ -138,7 +138,9 @@ async fn run_amplification_benchmark() {
         compaction: CompactionConfig {
             min_sstables_per_tier: 2, // 2 SSTables per tier triggers compaction early & frequently
             size_ratio: 2.0,
-            check_interval: Duration::from_millis(50),
+            // Praktisch aus: Gezählt werden nur die unten ausgelösten Zyklen, ein
+            // Hintergrundlauf nähme ihnen lastabhängig die Arbeit weg.
+            check_interval: Duration::from_secs(3_600),
             yield_threshold: 1000,
             max_memory_bytes: Some(128 * 1024 * 1024),
             ..Default::default()
