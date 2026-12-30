@@ -46,10 +46,10 @@ Befunde aus dieser Welle, für `main` offen:
 - `tests/acceptance_t01_t12.rs`: 5 grün, 3 rot (`t01`, `t06`, `t09`). `t06` und `t09` waren überholte Erwartungen (`--confirm-keep-derived` nach `B-765`; `doctor` gibt bei nicht öffenbarem Store keinen Bericht aus) und sind im Test berichtigt. Die Berichtigung ist nur übersetzt und mit Clippy geprüft, **nicht gefahren**.
 - `tests/erasure.rs`: `b1003_cli_encrypted_erase_survives_sigkill` grün. `b1003_cli_erase_leaves_no_canary` rot, weil der hängende `ingest` von außen beendet wurde (quadratischer Plattenscan in `contextra-engine/src/collection/purge.rs`, Behebung beim Koordinator). Die übrigen drei Tests sind nicht gelaufen.
 - Nächster Schritt: nach dem Fix auf `main` die ganze Abnahme neu fahren; Test-Binaries mit `--no-run` unter der Cargo-Sperre bauen und ohne Sperre ausführen.
+- 2026-12-30: `t01` grün gegen ein Debug-Binary (`CONTEXTRA_BIN`, 1 von 1); `B-1011` (`erase` mit selbst gewähltem Schlüssel, `e51b39812`) ist damit geschlossen. Der Lauf gegen das Release-Binary bleibt in `B-1005`.
 
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
-| `B-1011` | P0 | **`erase <Schlüssel>` findet selbst gewählte Dokumentschlüssel nicht** (`t01` rot). Ein über MCP angelegtes Dokument `m1` meldet bei `erase m1 --stage purged` `NotFound` (Exit 3), nur `mcp://m1` trifft. Nach MCP `contextra_erase` mit `await: gated` melden `erase m1` **und** `erase mcp://m1` `NotFound`, `erase --resume` findet nichts Offenes, `verify-erased m1` meldet `retired` mit 1 Rest; erst `purge` entfernt ihn. Ursache statisch: `resolve` in `crates/contextra/src/erase.rs` prüft den rohen Schlüssel (`ingest::doc_key(source)`, `B-763`) nicht, anders als `candidates` für `verify_erased`, und `keys_by_uri` kennt nur lebende Dokumente. | `contextra` (Fassade) | `L-2`, `B-763`, `B-778` | Verifiziert |
 | `B-1012` | P2 | **`doctor --json` ohne Bericht bei nicht öffenbarem Store:** Exit 7, Grund nur auf stderr. Wer die Ausgabe maschinell liest, braucht zusätzlich `wal inspect --json`. Entscheiden, ob `doctor` den Befund selbst als JSON ausgeben soll. | `contextra-cli` | `D-230` | Verifiziert |
 
 ## Löschfrist und Legal Hold (`loeschkette.rs`, 2026-12-29)
