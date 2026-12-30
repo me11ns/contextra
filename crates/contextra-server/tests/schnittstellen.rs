@@ -583,3 +583,61 @@ async fn beschreibung_passt_zum_server() {
     }
     server.shutdown().await.unwrap();
 }
+
+/// `L-5`: Ein gelöschtes Dokument erscheint weder in der Liste noch im Zähler noch im Abruf.
+#[tokio::test(flavor = "multi_thread")]
+async fn geloeschtes_bleibt_auf_jedem_weg_weg() {
+    let fixture = Fixture::new().await;
+    let server = fixture.start("", "").await;
+    let (_, body) = send(
+        server.local_addr(),
+        Method::GET,
+        "/v1/collections/notizen/documents",
+        &[],
+        None,
+    )
+    .await;
+    let documents = body["documents"].as_array().unwrap().clone();
+    assert_eq!(documents.len(), 3, "{body}");
+    let gone = documents
+        .iter()
+        .find(|d| d["source"].as_str().unwrap().ends_with("eins.txt"))
+        .unwrap()
+        .clone();
+    server.shutdown().await.unwrap();
+
+    let db = contextra::open(fixture.dir.path().join("akten"))
+        .await
+        .unwrap();
+    let collection = CollectionName::try_new("notizen".to_string()).unwrap();
+    db.delete_source(&collection, gone["source"].as_str().unwrap(), true)
+        .await
+        .unwrap();
+    db.close().await.unwrap();
+
+    let server = fixture.start("", "").await;
+    let addr = server.local_addr();
+    let (_, body) = send(
+        addr,
+        Method::GET,
+        "/v1/collections/notizen/documents",
+        &[],
+        None,
+    )
+    .await;
+    let left = body["documents"].as_array().unwrap();
+    assert_eq!(left.len(), 2, "{body}");
+    assert!(
+        left.iter().all(|d| d["doc_key"] != gone["doc_key"]),
+        "{body}"
+    );
+    let (_, body) = send(addr, Method::GET, "/v1/collections", &[], None).await;
+    assert_eq!(body["collections"][0]["documents"], 2, "{body}");
+    let path = format!(
+        "/v1/collections/notizen/documents/{}",
+        gone["doc_key"].as_str().unwrap()
+    );
+    let (status, body) = send(addr, Method::GET, &path, &[], None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    server.shutdown().await.unwrap();
+}
