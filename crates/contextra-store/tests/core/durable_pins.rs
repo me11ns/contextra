@@ -193,3 +193,36 @@ async fn checkpoint_pin_does_not_block_deletion_deadline() {
     assert!(storage.get_at_seq(b"k", seq).await.is_err());
     storage.close().await.expect("close");
 }
+
+/// Wie oben, aber beide Fassungen liegen in derselben Tabelle: Nur ihre Neufassung entfernt die
+/// alte, es gibt keine zweite Tabelle zum Verdichten.
+#[tokio::test]
+async fn deletion_deadline_rewrites_single_pinned_table() {
+    let dir = tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(1_000_000_000));
+    let storage = open_with_clock(&dir, &clock).await;
+    put(&storage, 1, b"kanarie-pin-frist").await;
+    let seq = storage.last_seq_no().await.expect("seq");
+    storage.pin_checkpoint(seq).await.expect("pin");
+    put(&storage, 2, b"new").await;
+    storage.flush().await.expect("flush");
+
+    clock.advance(Duration::from_secs(25 * 3_600));
+    storage
+        .run_deadline_maintenance()
+        .await
+        .expect("maintenance");
+
+    for entry in std::fs::read_dir(dir.path()).expect("read_dir") {
+        let path = entry.expect("entry").path();
+        if path.is_file() {
+            let bytes = contextra_testkit::canary::read_file(&path).expect("read");
+            assert!(
+                !bytes.windows(17).any(|w| w == b"kanarie-pin-frist"),
+                "{}",
+                path.display()
+            );
+        }
+    }
+    storage.close().await.expect("close");
+}

@@ -382,6 +382,8 @@ Die Fassade liest und sucht an einer genannten `CommitSeq`. Alle Signale, Filter
 
 Ausdrückliches Löschen (`erase`) entfernt **alle Fassungen**, auch in Checkpoints und Zweigen; Zurückziehen (`delete`) wirkt ebenso im Hauptstand und in allen Zweigen, auch wenn es in einem Zweig ausgeführt wird, und behält seine Löschfrist. Eine historische Abfrage meldet das Gelöschte als gelöscht und liefert nie still eine alte Fassung. `L-1` bis `L-9` (§9.2.1) und die Garantiegrenze (§9.2 Nr. 7) gelten unverändert für jede aufbewahrte Fassung. Historische Abfragen zeigen auch Zurückgezogenes nie.
 
+**Vorrang vor Pins:** Löschen und Löschfrist gehen einem Checkpoint-Pin vor.
+
 ### 11.6 Abnahme Stufe 1
 
 Als prüfende Tests auf `main`, in Sammlungen mit eingeschalteter Historie: **A** Lesen, Suchen und `as_of` liefern nach einem Überschreiben die alte Fassung. **B** Verdichtung erhält Fassungen in Zeitfenster und Checkpoint und darf andere entfernen. **C** Nach neueren Commits führt der Weg zu einem alten Stand über einen Zweig, ohne die Hauptlinie zu ändern. **D** Nach Checkpoint, Neustart und Verdichtung ist die alte Fassung lesbar.

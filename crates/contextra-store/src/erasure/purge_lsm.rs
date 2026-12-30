@@ -593,7 +593,9 @@ async fn write_filtered_memtables_sst(
         return Ok(None);
     }
 
-    let floor_seq = deps.snapshot_registry.min_active_seqno();
+    // Löschen geht einem Checkpoint-Pin vor: Auch abgelöste Werte lebender Schlüssel können
+    // Gelöschtes nennen (Ableitungen, `D-219`).
+    let floor_seq = deps.snapshot_registry.min_reader_seqno();
     let mut key_map: BTreeMap<Bytes, Vec<(Bytes, u64, u64)>> = BTreeMap::new();
     for mt in to_flush {
         for (k, v, seq, tx) in mt.iter() {
