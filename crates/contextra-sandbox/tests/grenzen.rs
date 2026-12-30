@@ -380,3 +380,50 @@ fn invalid_config_is_rejected_not_clamped() {
     }
     assert!(Sandbox::new(default()).is_ok());
 }
+
+/// Minimaler Executor ohne Tokio-Laufzeit.
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    struct Unpark(std::thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = std::sync::Arc::new(Unpark(std::thread::current())).into();
+    let mut context = std::task::Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let std::task::Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+        std::thread::park();
+    }
+}
+
+/// Zeitgrenze und Ergebnis dürfen an keiner Tokio-Ausstattung hängen (Zero-Panic).
+async fn works_and_times_out() -> TestResult {
+    run(default(), &guest(1, "")?, b"").await?;
+    let config = SandboxConfig {
+        fuel: 4_000_000_000,
+        timeout: Duration::from_millis(100),
+        ..default()
+    };
+    let result = run(config, &guest(1, ENDLESS)?, b"").await;
+    assert!(
+        matches!(result, Err(SandboxError::Timeout { limit_ms: 100 })),
+        "{result:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn runs_without_tokio_timer() -> TestResult {
+    tokio::runtime::Builder::new_current_thread()
+        .build()?
+        .block_on(works_and_times_out())
+}
+
+#[test]
+fn runs_without_tokio_runtime() -> TestResult {
+    block_on(works_and_times_out())
+}

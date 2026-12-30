@@ -19,5 +19,6 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 ## Wissen für Änderungen
 
 - Je Aufruf eine eigene `Engine`: Der Epochenzähler gilt engine-weit, eine geteilte Engine bräche fremde Aufrufe mit ab.
-- Store und Epochenfrist entstehen vor `spawn_blocking`, sonst geht eine frühe Unterbrechung verloren.
+- Weder Tokio-Zeitgeber noch `spawn_blocking`: Beide paniken ohne passende Laufzeit. Je Aufruf zwei eigene Threads (Gast und Frist).
+- Store und Epochenfrist entstehen vor dem Gast-Thread, sonst geht eine frühe Unterbrechung verloren.
 - `wasm_multi_memory(false)` gehört zur Speichergrenze (`second_memory_is_rejected`).

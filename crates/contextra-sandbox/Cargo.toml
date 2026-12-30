@@ -17,7 +17,8 @@ klasse = "A"
 # LTS-Linie 36 (MSRV 1.86, Toolchain 1.89); 48 verlangt 1.95. Ab 36.0.25 ohne offene Advisories.
 # Ohne `async`, `wat`, `component-model`, `threads`, `gc`: nur Laufzeit und Compiler.
 wasmtime = { version = "36.0.25", default-features = false, features = ["runtime", "cranelift"] }
-tokio = { workspace = true, features = ["rt", "sync", "time"] }
+# Nur `Semaphore` und `oneshot`: beide laufen ohne Tokio-Laufzeit.
+tokio = { workspace = true, features = ["sync"] }
 thiserror = { workspace = true }
 
 [dev-dependencies]

@@ -3,9 +3,10 @@
 //! Die eigene Engine ist nötig, weil der Epochenzähler zum Unterbrechen engine-weit gilt: Mit
 //! geteilter Engine bräche der Ablauf eines Aufrufs auch alle anderen ab.
 
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
+use std::time::Duration;
 
-use tokio::sync::Semaphore;
+use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
 use wasmtime::{
     Caller, Config, Engine, Extern, Linker, Memory, Module, ResourceLimiter, Store, Trap,
 };
@@ -55,9 +56,9 @@ impl Sandbox {
         Ok(Self { config, slots })
     }
 
-    /// Kompiliert `module` und ruft `_start` auf einem Blocking-Thread auf.
+    /// Kompiliert `module` und ruft `_start` auf einem eigenen Thread auf.
     ///
-    /// Braucht eine Tokio-Laufzeit mit aktivem Zeitgeber.
+    /// Braucht weder eine Tokio-Laufzeit noch einen Zeitgeber.
     ///
     /// # Errors
     /// Jede überschrittene Grenze, jeder verbotene Import und jeder Trap; ohne Teilausgabe.
@@ -86,18 +87,57 @@ impl Sandbox {
         let store = new_store(limits, input)?;
         let _interrupt = InterruptOnDrop(store.engine().clone());
         let module = module.to_vec();
-        let fuel = limits.fuel;
-        let limit_ms = limits.timeout.as_millis();
-        let task = tokio::task::spawn_blocking(move || {
-            // Der Platz wird erst frei, wenn der Thread wirklich fertig ist.
-            let _slot = slot;
-            run(store, &module, fuel, limit_ms)
-        });
-        match tokio::time::timeout(limits.timeout, task).await {
-            Ok(Ok(result)) => result,
-            Ok(Err(join)) => Err(SandboxError::Internal(join.to_string())),
-            Err(_) => Err(SandboxError::Timeout { limit_ms }),
+        let (fuel, timeout) = (limits.fuel, limits.timeout);
+        let (done, result) = oneshot::channel();
+        spawn("contextra-sandbox-frist", move || {
+            let outcome = supervise(store, module, fuel, timeout, slot);
+            if done.send(outcome).is_err() {
+                // Das Future wurde verworfen; `InterruptOnDrop` hat den Gast schon gestoppt.
+            }
+        })?;
+        result
+            .await
+            .map_err(|_| SandboxError::Internal("Sandbox-Thread ohne Ergebnis".into()))?
+    }
+}
+
+fn spawn(name: &str, body: impl FnOnce() + Send + 'static) -> Result<(), SandboxError> {
+    std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(body)
+        .map(drop)
+        .map_err(|e| SandboxError::Internal(format!("Thread {name}: {e}")))
+}
+
+/// Wartet höchstens `timeout` auf den Gast. Eigene Threads statt Tokio: Dessen Zeitgeber und
+/// Blocking-Pool paniken, wenn die Laufzeit des Aufrufers sie nicht hat.
+fn supervise(
+    store: Store<State>,
+    module: Vec<u8>,
+    fuel: u64,
+    timeout: Duration,
+    slot: OwnedSemaphorePermit,
+) -> Result<Execution, SandboxError> {
+    let engine = store.engine().clone();
+    let limit_ms = timeout.as_millis();
+    let (sender, receiver) = mpsc::sync_channel(1);
+    spawn("contextra-sandbox-gast", move || {
+        let outcome = run(store, &module, fuel, limit_ms);
+        // Der Platz wird erst frei, wenn der Gast wirklich fertig ist, aber vor dem Ergebnis.
+        drop(slot);
+        if sender.send(outcome).is_err() {
+            // Die Frist ist abgelaufen; der Aufrufer hat bereits `Timeout`.
         }
+    })?;
+    match receiver.recv_timeout(timeout) {
+        Ok(outcome) => outcome,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            engine.increment_epoch();
+            Err(SandboxError::Timeout { limit_ms })
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(SandboxError::Internal(
+            "Gast-Thread ohne Ergebnis beendet".into(),
+        )),
     }
 }
 
