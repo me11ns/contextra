@@ -532,6 +532,7 @@ dependencies = [
  "contextra-engine",
  "contextra-infer-http",
  "contextra-ingest",
+ "contextra-kvcache",
  "contextra-ports",
  "contextra-sandbox",
  "contextra-store",
@@ -690,6 +691,17 @@ dependencies = [
  "unicode-segmentation",
  "weezl",
  "zip",
+]
+
+[[package]]
+name = "contextra-kvcache"
+version = "0.1.0"
+dependencies = [
+ "contextra-ports",
+ "contextra-types",
+ "criterion",
+ "parking_lot",
+ "zeroize",
 ]
 
 [[package]]

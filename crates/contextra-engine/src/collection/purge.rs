@@ -13,6 +13,7 @@
 //! werden nie gespeichert. Überblick über die Kette: [`crate::erasure`].
 
 use crate::erasure::loeschliste;
+use contextra_ports::ContentScope;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::ErrorKind;
@@ -850,6 +851,12 @@ impl CollectionHandle {
     ) -> Result<(Vec<BatchEraseItem>, ErasureMarks)> {
         self.ensure_open()?;
         self.ensure_await_level_supported(level)?;
+        let changed = doc_keys.clone();
+        let _change = self.erasure.inhalt_aendert(ContentScope::Documents {
+            tenant: self.tenant,
+            collection: &self.name,
+            doc_keys: &changed,
+        });
         let nr = self.vermerke_dokumente(&doc_keys, false).await?;
         let result = self
             .erase_batch_locked(doc_keys, level, options, control)

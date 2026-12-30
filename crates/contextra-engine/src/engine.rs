@@ -610,6 +610,20 @@ impl Engine {
         self.storage.is_sealed_since_genesis()
     }
 
+    /// Meldet `observer` jede Änderung und Löschung von Dokumentinhalten (`D-248` Regel 4).
+    ///
+    /// # Errors
+    /// `Conflict`, wenn schon ein Beobachter angemeldet ist.
+    pub fn set_content_observer(
+        &self,
+        observer: Arc<dyn contextra_ports::ContentObserver>,
+    ) -> Result<()> {
+        self.erasure
+            .beobachter
+            .set(observer)
+            .map_err(|_| ContextraError::Conflict("ContentObserver ist bereits angemeldet".into()))
+    }
+
     /// Eindeutige 16-Byte-Kennung dieses Stores aus dem `MANIFEST`.
     #[must_use]
     pub fn store_id(&self) -> [u8; 16] {

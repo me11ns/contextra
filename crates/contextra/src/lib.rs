@@ -37,6 +37,8 @@ mod erase;
 mod frist;
 mod health;
 mod ingest;
+#[cfg(feature = "kvcache")]
+pub mod kvcache;
 mod person;
 mod person_match;
 pub mod provider;

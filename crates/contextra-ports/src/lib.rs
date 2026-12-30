@@ -43,6 +43,8 @@ pub mod clock;
 pub mod commit_applier;
 /// Nicht-blockierender Schreib-Port `CommitSink` und Ticket `CommitHandle` (`D-209`, `B-152`).
 pub mod commit_sink;
+/// Port `ContentObserver`: Module mit Ableitungen verwerfen sie bei Änderungen (`D-248`).
+pub mod content;
 /// Embedding provider and LLM generation traits.
 pub mod embedding;
 /// Synchroner Persistenz-Port `IndexCache` für ableitbare Schichten (`Z-9`, `B-152`).
@@ -81,6 +83,7 @@ pub use backup::{BackupFile, BackupLease, BackupSet, BackupSource};
 pub use clock::*;
 pub use commit_applier::*;
 pub use commit_sink::{CommitHandle, CommitSink, CommitStatus};
+pub use content::{ContentObserver, ContentScope};
 pub use embedding::*;
 pub use index_cache::{IndexCache, IndexCacheMeta};
 pub use index_cache_format::{

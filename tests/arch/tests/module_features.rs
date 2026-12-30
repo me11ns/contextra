@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 /// (Feature der Fassade, Modul-Crate, schwere Abhängigkeit, die nur das Modul nennen darf)
-const MODULE: [(&str, &str, &str); 1] = [("sandbox", "contextra-sandbox", "wasmtime")];
+const MODULE: [(&str, &str, Option<&str>); 2] = [
+    ("sandbox", "contextra-sandbox", Some("wasmtime")),
+    ("kvcache", "contextra-kvcache", None),
+];
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -32,8 +35,8 @@ fn verstoesse(name: &str, doc: &Table) -> Vec<String> {
     for (feature, modul, schwer) in MODULE {
         for (dep, wert) in abhaengigkeiten(doc) {
             let optional = wert.get("optional").and_then(Value::as_bool) == Some(true);
-            if dep == schwer && name != modul {
-                v.push(format!("{name}: {schwer} nur in {modul} erlaubt"));
+            if Some(dep.as_str()) == schwer && name != modul {
+                v.push(format!("{name}: {dep} nur in {modul} erlaubt"));
             }
             if dep == modul && (name != "contextra" || !optional) {
                 v.push(format!("{name}: {modul} nur optional in der Fassade"));
@@ -97,8 +100,10 @@ fn modul_gate_erkennt_verstoesse() -> Result<(), String> {
         let doc: Table = manifest.parse().map_err(|e| format!("{e}"))?;
         Ok(verstoesse(name, &doc).len())
     };
-    let fassade = "[dependencies]\ncontextra-sandbox = { optional = true }\n[features]\n\
-                   sandbox = [\"dep:contextra-sandbox\"]\n";
+    let fassade = "[dependencies]\ncontextra-sandbox = { optional = true }\n\
+                   contextra-kvcache = { optional = true }\n[features]\n\
+                   sandbox = [\"dep:contextra-sandbox\"]\n\
+                   kvcache = [\"dep:contextra-kvcache\"]\n";
     assert_eq!(pruefe("contextra", fassade)?, 0);
     assert_eq!(
         pruefe("contextra", &format!("{fassade}default = [\"sandbox\"]\n"))?,
@@ -109,7 +114,7 @@ fn modul_gate_erkennt_verstoesse() -> Result<(), String> {
             "contextra",
             &fassade.replace("optional = true", "optional = false")
         )?,
-        1
+        2
     );
     assert_eq!(pruefe("x", "[dependencies]\nwasmtime = \"36\"\n")?, 1);
     assert_eq!(

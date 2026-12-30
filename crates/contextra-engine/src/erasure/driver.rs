@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use contextra_crypto::InstallKey;
+use contextra_ports::{ContentObserver, ContentScope};
 use contextra_types::{
     CatalogColId, ChunkSlot, CollectionName, ContextraError, DocKey, ErasureException, ErasureId,
     ErasurePolicy, ErasureReason, GenerationId, ReinsertPolicy, Result, TenantId,
@@ -58,6 +59,8 @@ pub(crate) struct ErasureDriver {
     pub(crate) run: tokio::sync::Mutex<()>,
     /// Löschliste außerhalb des `data_dir`; gesetzt erst nach dem Nachlauf (`B-782`).
     pub(crate) liste: std::sync::OnceLock<super::loeschliste::Bindung>,
+    /// Modul mit Ableitungen der Inhalte (`D-248` Regel 4).
+    pub(crate) beobachter: std::sync::OnceLock<Arc<dyn ContentObserver>>,
     /// Weckt den Wiederaufnahme-Worker.
     pub(crate) wake: Notify,
     /// Beendet Worker und laufende Bereinigungen an der nächsten Tick-Grenze.
@@ -133,7 +136,35 @@ impl Lineage {
     }
 }
 
+/// Meldet dem Beobachter eine Inhaltsänderung beim Anlegen und noch einmal beim Fallenlassen,
+/// also auch nach Fehler oder Abbruch.
+pub(crate) struct Aenderung<'a> {
+    driver: &'a ErasureDriver,
+    scope: ContentScope<'a>,
+}
+
+impl Drop for Aenderung<'_> {
+    fn drop(&mut self) {
+        self.driver.melden(&self.scope);
+    }
+}
+
 impl ErasureDriver {
+    fn melden(&self, scope: &ContentScope<'_>) {
+        if let Some(beobachter) = self.beobachter.get() {
+            beobachter.content_changed(scope);
+        }
+    }
+
+    #[must_use = "die zweite Meldung folgt beim Fallenlassen"]
+    pub(crate) fn inhalt_aendert<'a>(&'a self, scope: ContentScope<'a>) -> Aenderung<'a> {
+        self.melden(&scope);
+        Aenderung {
+            driver: self,
+            scope,
+        }
+    }
+
     pub(crate) fn request_stop(&self) {
         self.stop.send_replace(true);
     }

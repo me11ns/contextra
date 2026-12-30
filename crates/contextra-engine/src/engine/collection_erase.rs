@@ -3,6 +3,7 @@
 //! **Zweck:** Collection und Mandant physisch löschen samt Wiederaufnahme offener
 //! Collection-Löschabsichten (`AP6`).
 
+use contextra_ports::ContentScope;
 use contextra_store::erasure::loeschliste::Loeschung;
 
 use super::*;
@@ -77,6 +78,7 @@ impl Engine {
         if self.storage.is_closed() {
             return Err(ContextraError::Closed);
         }
+        let _change = self.erasure.inhalt_aendert(ContentScope::Tenant { tenant });
         let nr = self
             .erasure
             .vermerken(&self.storage, tenant, Loeschung::Mandant)
@@ -316,6 +318,10 @@ impl Engine {
             ));
         };
 
+        let _change = self.erasure.inhalt_aendert(ContentScope::Collection {
+            tenant,
+            collection: name,
+        });
         let intent_k = col_intent_key(tenant, col);
         let intent_v = encode_intent(options, name)?;
 

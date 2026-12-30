@@ -21,6 +21,8 @@ pub use purge::{open_for_scan, ErasureMarks, RetiredBacklog, MAX_ERASE_BATCH_DOC
 
 pub(crate) use doc_locks::DocLocks;
 
+use crate::erasure::driver::Aenderung;
+use contextra_ports::ContentScope;
 use contextra_store::record::ManifestSource;
 use contextra_store::txn::SnapshotGuard;
 use std::collections::{BTreeMap, BTreeSet};
@@ -307,6 +309,15 @@ impl CollectionHandle {
         }
     }
 
+    /// Meldet Modulen mit Ableitungen, dass sich diese Dokumente ändern (`D-248` Regel 4).
+    fn content_change<'a>(&'a self, doc_keys: &'a [DocKey]) -> Aenderung<'a> {
+        self.erasure.inhalt_aendert(ContentScope::Documents {
+            tenant: self.tenant,
+            collection: &self.name,
+            doc_keys,
+        })
+    }
+
     /// Fügt ein neues Dokument ein (`ExpectedVersion::Absent`, genau ein `submit_commit`).
     pub async fn insert(&self, mut write: DocumentWrite) -> Result<WriteOutcome> {
         write.expected_version = ExpectedVersion::Absent;
@@ -320,6 +331,7 @@ impl CollectionHandle {
             .doc_locks
             .write(self.tenant, self.col, &write.doc_key)
             .await;
+        let _change = self.content_change(std::slice::from_ref(&write.doc_key));
         self.retry_any(write.expected_version, || self.upsert_once(&write))
             .await
     }
@@ -399,6 +411,8 @@ impl CollectionHandle {
         } else {
             ExpectedVersion::Absent
         };
+        let keys: Vec<DocKey> = writes.iter().map(|w| w.doc_key.clone()).collect();
+        let _change = self.content_change(&keys);
         self.retry_any(batch_expected, || self.upsert_batch_once(&writes))
             .await
     }
@@ -823,6 +837,7 @@ impl CollectionHandle {
             .doc_locks
             .purge_many(self.tenant, self.col, [doc_key])
             .await;
+        let _change = self.content_change(std::slice::from_ref(doc_key));
         let nr = self.vermerke_ausblenden(doc_key, expected_version).await?;
         let result = self
             .retry_any(expected_version, || {
@@ -1403,6 +1418,10 @@ impl CollectionHandle {
         // Besitzer eines Slots ändern sich innerhalb einer Generation nie: erst ermitteln, dann
         // sperren. Die Manifeste liest `slot_ops` unter der Sperre.
         let owners = self.slot_owners(gen, &slots).await?;
+        let _change = self.erasure.inhalt_aendert(ContentScope::Collection {
+            tenant: self.tenant,
+            collection: &self.name,
+        });
         let _docs = self
             .doc_locks
             .purge_many(self.tenant, self.col, owners.iter())

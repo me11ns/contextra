@@ -23,6 +23,7 @@ tokio = { workspace = true }
 contextra-infer-http = { workspace = true, optional = true }
 zeroize = { version = "1.8.2", features = ["zeroize_derive"] }
 contextra-sandbox = { workspace = true, optional = true }
+contextra-kvcache = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
@@ -38,6 +39,8 @@ ingest-office = ["contextra-ingest/ingest-office"]
 http-embeddings = ["dep:contextra-infer-http"]
 # Begrenzte WASM-Ausführung (`D-248`); zieht wasmtime.
 sandbox = ["dep:contextra-sandbox"]
+# Präfix-Cache für LLM-Zustände (`D-248`, `B-1235`); Standard aus.
+kvcache = ["dep:contextra-kvcache"]
 
 [lints]
 workspace = true
@@ -101,3 +104,8 @@ path = "tests/personensuche.rs"
 [[test]]
 name = "abgleich"
 path = "tests/abgleich.rs"
+
+[[test]]
+name = "kvcache_loeschen"
+path = "tests/kvcache_loeschen.rs"
+required-features = ["kvcache"]
