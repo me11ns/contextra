@@ -582,6 +582,7 @@ async fn finalize_after_replay(
         sst.set_oldest_tombstone_ms(published.oldest_tombstone_ms(sst.file_path()));
     }
     open_report.visible_seq = ctx.highest_seq;
+    ctx.manifest.adopt_history_floor(ctx.highest_seq.as_u64())?;
 
     let sstables_vec = remove_orphan_stages_sync(
         OrphanStageCtx {

@@ -388,10 +388,6 @@ pub struct SstableReader {
     pub(super) has_crc: bool,
     /// Format version of the SSTable file (0 bis 6).
     pub format_version: u16,
-    /// Verwerf-Horizont (ST-00b, `D-103`): Beim Erzeugen dieser Tabelle in diesem Prozess
-    /// können Versionen mit `seq < history_floor` verworfen worden sein. Nur im Speicher;
-    /// beim Öffnen 0, denn jeder Leser eines neuen Prozesses liegt über allen Altdaten.
-    history_floor: AtomicU64,
     /// Entstehung des ältesten Grabsteins bzw. der ältesten Ablösung in ms seit 1970 (`B-593`),
     /// 0 ohne. Dauerhaft steht der Wert im `MANIFEST`, nicht in der Datei.
     oldest_tombstone_ms: AtomicU64,
@@ -511,7 +507,6 @@ impl SstableReader {
             bloom_hash: footer.bloom_hash,
             has_crc: footer.has_crc,
             format_version: footer.format_version,
-            history_floor: AtomicU64::new(0),
             oldest_tombstone_ms: AtomicU64::new(0),
             first_data_key: std::sync::OnceLock::new(),
         })
@@ -1005,16 +1000,6 @@ impl SstableReader {
             Some(bloom) => bloom.num_bits as u64 / 9,
             None => self.metadata.file_size / 23,
         }
-    }
-
-    /// Verwerf-Horizont dieser Tabelle (ST-00b); siehe Feld `history_floor`.
-    pub(crate) fn history_floor(&self) -> u64 {
-        self.history_floor.load(Ordering::Acquire)
-    }
-
-    /// Hebt den Verwerf-Horizont an (nie ab). Vor der Veröffentlichung im Katalog aufrufen.
-    pub(crate) fn raise_history_floor(&self, floor: u64) {
-        self.history_floor.fetch_max(floor, Ordering::AcqRel);
     }
 
     /// Erzeugt synchron einen Streaming-Iterator über die gesamte SSTable (`B-541`).

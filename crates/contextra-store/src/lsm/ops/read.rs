@@ -45,14 +45,10 @@ pub(crate) async fn scan_prefix_tracked(
     storage.scan_prefix_at(prefix, snapshot_seq).await
 }
 
-/// ST-00b (`D-103`): Hat eine Tabelle beim Erzeugen Versionen unterhalb von `eff_seq`
-/// verworfen, darf ein Leser bei `eff_seq` sie nicht befragen. Er bekäme still eine
-/// falsche Antwort; stattdessen `SnapshotExpired`.
-pub(in crate::lsm) fn ensure_history(
-    sst: &crate::sstable::SstableReader,
-    eff_seq: u64,
-) -> Result<()> {
-    if eff_seq < sst.history_floor() {
+/// ST-00b (`D-103`, `D-246`): Unterhalb des Historien-Horizonts wurden Versionen verworfen.
+/// Ein Leser darunter bekäme still eine falsche Antwort; stattdessen `SnapshotExpired`.
+pub(in crate::lsm) fn ensure_history(history_floor: u64, eff_seq: u64) -> Result<()> {
+    if eff_seq < history_floor {
         return Err(contextra_types::ContextraError::SnapshotExpired { seq: eff_seq });
     }
     Ok(())
@@ -110,9 +106,10 @@ pub(super) async fn get_at_seq(
         }
     }
 
+    // Nach dem Ziehen der Sicht gelesen, und unabhängig davon, ob noch Tabellen da sind.
+    ensure_history(storage.manifest.history_floor(), eff_seq)?;
+
     for sst in &view.sstables {
-        // Vor dem `min_seq`-Sprung: eine Tabelle, die nur neuere Versionen behielt, verdeckt sonst den Verlust.
-        ensure_history(sst, eff_seq)?;
         if (sst.metadata().min_tx_id < contextra_types::TxId::INTERNAL_BASE
             && snapshot_tx < sst.metadata().min_tx_id)
             || eff_seq < sst.metadata().min_seq

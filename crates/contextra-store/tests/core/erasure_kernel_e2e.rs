@@ -1094,3 +1094,37 @@ async fn erase_cut_drops_superseded_values_despite_checkpoint_pin() {
     assert_no_bytes(dir.path(), "kanarie-verweis", "nach Siegel");
     storage.close().await.unwrap();
 }
+
+/// `B-599b`: Auch der Flush des Löschlaufs verwirft Altfassungen; das übersteht den Neustart.
+#[tokio::test]
+async fn history_floor_ueberlebt_neustart_nach_purge() {
+    let dir = tempdir().unwrap();
+    let config = || LsmConfig {
+        path: dir.path().to_path_buf(),
+        ..Default::default()
+    };
+    let tenant = TenantId::try_new(7).unwrap();
+    let victim = TenantKeyCodec::new(tenant).encode_chunk_key(&CollectionId(1), DocId(1));
+    let old = {
+        let storage = LsmStorage::open(config()).await.unwrap();
+        storage.put(TxId(1), b"p:k", b"alt").await.unwrap();
+        storage.put(TxId(1), &victim, b"v").await.unwrap();
+        storage.commit(TxId(1)).await.unwrap();
+        let old = storage.last_seq_no().await.unwrap();
+        storage.put(TxId(2), b"p:k", b"neu").await.unwrap();
+        storage.commit(TxId(2)).await.unwrap();
+
+        let kernel = storage.erasure_kernel();
+        let (req, plan) = tenant_plan(tenant, 0xB5);
+        kernel.accept(&req, &plan).await.unwrap();
+        kernel.publish_gate(req.id).await.unwrap();
+        drive_purge_to_end(&storage, req.id).await;
+        old
+    };
+    let storage = LsmStorage::open(config()).await.unwrap();
+    let got = storage.get_at_seq(b"p:k", old).await;
+    assert!(
+        matches!(got, Err(ContextraError::SnapshotExpired { .. })),
+        "{got:?}"
+    );
+}

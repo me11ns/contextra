@@ -18,7 +18,7 @@ Was jetzt begonnen werden kann: `python3 tools/backlog.py` (ein Crate: `python3 
 
 | Stufe | Aufträge | Fertig, wenn |
 | --- | --- | --- |
-| **1 Zeitreise** | `B-599b`, `B-599c`, `B-749f`, `B-749g`, `B-749h`, `B-749j`, `B-794`, Zweige (`D-247`); Vergleich `B-1229` | die Fälle A bis D aus `evidence/2026-12-30-zeitreise-31-10/` sind auf `main` prüfende, grüne Tests; Termin 2027-02-28 |
+| **1 Zeitreise** | `B-599c`, `B-749f`, `B-749g`, `B-749h`, `B-749j`, `B-794`, Zweige (`D-247`); Vergleich `B-1229` | die Fälle A bis D aus `evidence/2026-12-30-zeitreise-31-10/` sind auf `main` prüfende, grüne Tests; Termin 2027-02-28 |
 | **2 Gedächtnis** | Herkunft (`Observation`, `Origin`), `B-1237`, `B-1238`, `B-1239`; vorher vergleichbare Arbeiten prüfen | ein Beispiel spielt eine Entscheidung mit dem damaligen Wissen nach |
 
 Offene P0 gehen jeder Stufe vor, auch im ruhenden Server-Code.

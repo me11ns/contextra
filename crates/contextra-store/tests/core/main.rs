@@ -73,6 +73,7 @@ mod format_golden_compat;
 mod fsync_syscall_verification;
 mod group_commit_leader_cancel_chain;
 mod group_commit_stress;
+mod history_floor;
 mod io_seam_temp_names;
 mod journal_fail_closed;
 mod lazy_scan_merge;

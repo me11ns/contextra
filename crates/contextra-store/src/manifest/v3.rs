@@ -31,6 +31,9 @@
 //! | … | 8 + n je Erweiterung | `tag u16`, `flags u16`, `len u32`, Wert |
 //! | Ende − 64 | 32 | MAC über alles davor, ohne Schlüssel null |
 //! | Ende − 32 | 32 | BLAKE3 über alles davor |
+//!
+//! Erweiterungen: `0x0001` Verweise auf Indexdateien, `0x0002` Historien-Horizont als `u64`
+//! (`D-246`). Fehlt `0x0002`, stammt der Bestand von davor.
 
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
@@ -78,8 +81,11 @@ const EXT_CRITICAL: u16 = 0x0001;
 /// Verweise auf ersetzbare Indexdateien. Sie müssen im `MANIFEST` stehen, weil der Löschlauf
 /// jede unbekannte Datei als Rest wertet (`D-222` Nr. 3).
 pub(crate) const EXT_DERIVED_FILES: u16 = 0x0001;
+/// Historien-Horizont (`D-246`). Zwingend: Ein Leser, der ihn nicht fortschreibt, dürfte
+/// nicht verdichten.
+const EXT_HISTORY_FLOOR: u16 = 0x0002;
 /// Erweiterungen, die dieser Stand schreibt und versteht. Alle sind zwingend.
-const KNOWN_EXTENSIONS: &[u16] = &[EXT_DERIVED_FILES];
+const KNOWN_EXTENSIONS: &[u16] = &[EXT_DERIVED_FILES, EXT_HISTORY_FLOOR];
 
 pub(super) fn corrupt(reason: impl Into<Box<str>>) -> ContextraError {
     ContextraError::SegmentCorrupt(Box::new(SegmentCorruptDetail {
@@ -95,7 +101,7 @@ pub(super) fn unsupported(found: impl Into<Box<str>>) -> ContextraError {
     }
 }
 
-fn is_no_space(error: &ContextraError) -> bool {
+pub(super) fn is_no_space(error: &ContextraError) -> bool {
     matches!(error, ContextraError::Io(io)
         if crate::io_seam::is_enospc_io(io) || io.kind() == ErrorKind::QuotaExceeded)
 }
@@ -417,6 +423,13 @@ impl ManifestV3 {
         }
     }
 
+    /// Unterhalb dieser Sequenz können Fassungen verworfen sein. `None` in einem Bestand von
+    /// vor `D-246`: Was er verworfen hat, ist unbekannt.
+    pub(crate) fn history_floor(&self) -> Option<u64> {
+        let value = self.extension(EXT_HISTORY_FLOOR)?;
+        <[u8; 8]>::try_from(value).map_or(None, |b| Some(u64::from_le_bytes(b)))
+    }
+
     /// Prüft Vorhandensein und Länge aller SSTables. Den Inhalt prüft der Leser je Block; den
     /// Digest braucht erst die Vollprüfung (`B-504`).
     ///
@@ -467,6 +480,10 @@ impl ManifestV3 {
                 "Grabstein aus der Zukunft",
             ),
             (self.next_sst_id >= 1, "next_sst_id ist 0"),
+            (
+                self.extension(EXT_HISTORY_FLOOR).is_none() || self.history_floor().is_some(),
+                "Historien-Horizont hat die falsche Länge",
+            ),
             (ascending(&ids), "SSTables nicht streng aufsteigend"),
             (ascending(&tags), "Erweiterungen nicht streng aufsteigend"),
             (
@@ -807,6 +824,8 @@ pub(crate) struct ManifestEdit {
     /// Schaltet `INCOMPAT_DOC_DEK` ein (v1→v2-Übernahme; setzt niemals `SEALED_SINCE_GENESIS`).
     enable_doc_dek: bool,
     extensions: Vec<(u16, Option<Vec<u8>>)>,
+    /// Höchster Horizont der in diesem Schritt verworfenen Fassungen, 0 ohne Verwurf.
+    history_floor: u64,
 }
 
 impl ManifestEdit {
@@ -871,6 +890,12 @@ impl ManifestEdit {
     /// Setzt **niemals** `INCOMPAT_SEALED_SINCE_GENESIS`.
     pub(crate) fn enable_doc_dek(mut self) -> Self {
         self.enable_doc_dek = true;
+        self
+    }
+
+    /// Hebt den Historien-Horizont auf mindestens `seq`; er sinkt nie. 0 ändert nichts.
+    pub(crate) fn history_floor(mut self, seq: u64) -> Self {
+        self.history_floor = self.history_floor.max(seq);
         self
     }
 
@@ -1065,7 +1090,7 @@ impl ManifestStore {
             seg_id: 0,
             offset: 0,
         };
-        let genesis = ManifestV3 {
+        let mut genesis = ManifestV3 {
             generation: 1,
             store_id,
             profile,
@@ -1085,6 +1110,8 @@ impl ManifestStore {
             ssts: Vec::new(),
             extensions: Vec::new(),
         };
+        // Schon 0 steht im `MANIFEST`: So unterscheidet sich ein neuer Store vom Altbestand.
+        set_history_floor(&mut genesis.extensions, 0);
         let mut store = Self {
             io,
             dir: dir.to_path_buf(),
@@ -1245,6 +1272,10 @@ impl ManifestStore {
                 value,
             }));
         }
+        if edit.history_floor > 0 {
+            let floor = edit.history_floor.max(next.history_floor().unwrap_or(0));
+            set_history_floor(&mut next.extensions, floor);
+        }
         next.extensions.sort_by_key(|e| e.tag);
         Ok(next)
     }
@@ -1275,6 +1306,24 @@ impl ManifestStore {
             }
         }
     }
+}
+
+fn set_history_floor(extensions: &mut Vec<Extension>, seq: u64) {
+    extensions.retain(|e| e.tag != EXT_HISTORY_FLOOR);
+    extensions.push(Extension {
+        tag: EXT_HISTORY_FLOOR,
+        flags: EXT_CRITICAL,
+        value: seq.to_le_bytes().to_vec(),
+    });
+}
+
+/// Schreibt das unverschlüsselte `MANIFEST` wie vor `D-246`, ohne Historien-Horizont.
+#[cfg(test)]
+pub(super) fn strip_history_floor_for_test(vfs: &dyn Vfs, dir: &Path) -> Result<()> {
+    let mut old = load(vfs, dir, None)?.ok_or_else(|| corrupt("MANIFEST fehlt"))?;
+    old.extensions.retain(|e| e.tag != EXT_HISTORY_FLOOR);
+    vfs.write_atomic(&dir.join(FILE_NAME), &old.encode(None)?)?;
+    Ok(())
 }
 
 fn next_id(id: u64) -> Result<u64> {

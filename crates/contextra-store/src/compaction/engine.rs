@@ -122,6 +122,8 @@ struct CompactionCommit {
     /// Ohne Store gibt es kein `MANIFEST` (nur Tests und Messungen).
     manifest: Option<crate::manifest::Manifest>,
     witness: DurableFileWitness,
+    /// ST-00b: geht atomar mit dem Tausch ins `MANIFEST`.
+    history_floor: u64,
     output_guard: OutputGuard,
     sstables: Arc<crate::locking::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
     read_view: Option<crate::read_view::ReadViewSlot>,
@@ -150,7 +152,8 @@ impl CompactionCommit {
         if let Some(ref manifest) = self.manifest {
             // Den Grabsteinstempel liefert `DR1-13`; 0 heißt bis dahin nur „keine Frist“.
             let mut edit = crate::manifest::ManifestEdit::default()
-                .add_sst(self.witness, self.new_reader.oldest_tombstone_ms());
+                .add_sst(self.witness, self.new_reader.oldest_tombstone_ms())
+                .history_floor(self.history_floor);
             for path in &self.old_paths {
                 edit = edit.remove_file(path)?;
             }
@@ -594,12 +597,11 @@ impl CompactionEngine {
         Ok(true)
     }
 
-    /// Öffnet die frisch geschriebene Ausgabedatei und überträgt `ST-00b`-Horizont und Grabsteinstempel.
+    /// Öffnet die frisch geschriebene Ausgabedatei und überträgt den Grabsteinstempel.
     async fn open_compacted_reader(
         &self,
         output_path: &std::path::Path,
         input_ssts: &[Arc<SstableReader>],
-        merged_history_floor: u64,
         merged_stale: bool,
         is_full_compaction: bool,
     ) -> Result<Arc<SstableReader>> {
@@ -611,13 +613,6 @@ impl CompactionEngine {
                 Arc::clone(&self.vfs),
             )
             .await?,
-        );
-        // ST-00b: Die Ausgabe erbt die Horizonte der Eingaben und trägt den eigenen.
-        new_reader.raise_history_floor(
-            input_ssts
-                .iter()
-                .map(|sst| sst.history_floor())
-                .fold(merged_history_floor, u64::max),
         );
         // Ab der ältesten Tabelle liegt nichts mehr darunter: Ohne Grabstein und Altfassung in der
         // Ausgabe ist die Frist erfüllt. Sonst gilt der älteste Stempel der Eingaben weiter.
@@ -715,13 +710,7 @@ impl CompactionEngine {
                 .await?;
 
             let new_reader = self
-                .open_compacted_reader(
-                    &output_path,
-                    &input_ssts,
-                    merged.history_floor,
-                    merged.stale,
-                    is_full_compaction,
-                )
+                .open_compacted_reader(&output_path, &input_ssts, merged.stale, is_full_compaction)
                 .await?;
 
             // Catalog mutations serialize publication, while the SSTables write lock covers only RAM work.
@@ -741,6 +730,7 @@ impl CompactionEngine {
                 catalog_guard,
                 manifest: self.manifest.clone(),
                 witness: merged.witness,
+                history_floor: merged.history_floor,
                 output_guard,
                 sstables: Arc::clone(sstables),
                 read_view: self.read_view.clone(),

@@ -177,6 +177,7 @@ struct BuiltFlushSstable {
     output_guard: OutputGuard,
     witness: DurableFileWitness,
     stamp: u64,
+    history_floor: u64,
 }
 
 /// Sammelt alle Einträge aus den eingefrorenen MemTables geordnet nach Schlüssel.
@@ -288,7 +289,6 @@ async fn build_flush_sstable(
         Arc::clone(storage.io.vfs()),
     )
     .await?;
-    reader.raise_history_floor(history_floor);
     let born = to_flush
         .iter()
         .map(|mt| mt.born_ms())
@@ -305,6 +305,7 @@ async fn build_flush_sstable(
         output_guard,
         witness,
         stamp,
+        history_floor,
     })
 }
 
@@ -340,6 +341,7 @@ async fn build_and_commit_flush_sstable(
 
     let edit = ManifestEdit::default()
         .add_sst(built.witness, built.stamp)
+        .history_floor(built.history_floor)
         .checkpoint(wal_checkpoint)
         .artifacts(cut_seq, &artifacts)?;
 

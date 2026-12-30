@@ -140,11 +140,14 @@ fn layout_is_fixed() {
     assert_eq!(bytes[96..112], [0xA5; 16]);
     assert_eq!(u64_at(112), 1);
     assert_eq!(u64_at(120), NOW);
-    assert_eq!((u32_at(128), u32_at(132)), (1, 1));
+    assert_eq!((u32_at(128), u32_at(132)), (1, 2));
     // SSTable: Kennung, Länge, ältester Grabstein, Digest.
     assert_eq!((u64_at(136), u64_at(144), u64_at(152)), (1, 12, NOW - 5));
     assert_eq!(bytes[160..192], *blake3::hash(b"eine SSTable").as_bytes());
-    assert_eq!(bytes.len(), 136 + 56 + 8 + 8 + 64);
+    // Historien-Horizont (`D-246`): Kennung 2, zwingend, 8 Byte.
+    assert_eq!(bytes[208..216], [2, 0, 1, 0, 8, 0, 0, 0]);
+    assert_eq!(u64_at(216), 0);
+    assert_eq!(bytes.len(), 136 + 56 + (8 + 8) + (8 + 8) + 64);
 }
 
 #[test]
@@ -199,7 +202,8 @@ fn forged_sizes_do_not_allocate() {
         (128, 0),
         (132, u32::MAX),
         (132, MAX_EXTENSIONS as u32),
-        (132, 2),
+        (132, 3),
+        (132, 1),
         (132, 0),
         (ext_len_at, u32::MAX),
         (ext_len_at, MAX_LEN as u32),
@@ -231,16 +235,16 @@ fn impossible_content_is_damage() {
     full(&vfs, None);
     let good = on_disk(&vfs);
     let patches: [(usize, &[u8]); 10] = [
-        (24, &[0; 8]),                                // generation 0
-        (32, &[0; 16]),                               // store_id fehlt
-        (48, &[9, 0, 0, 0]),                          // Profil
-        (56, &[1, 0, 0, 0, 0, 0, 0, 0]),              // next_sst_id <= sst_id
-        (80, &[23, 0, 0, 0, 0, 0, 0, 0]),             // Schnitt im Kopf
-        (88, &[23, 0, 0, 0, 0, 0, 0, 0]),             // Grenze vor dem Schnitt
-        (120, &[0; 8]),                               // Grabstein nach der höchsten Uhrzeit
-        (FIXED_LEN, &[0; 8]),                         // sst_id 0
-        (FIXED_LEN + 8, &[0; 8]),                     // leere SSTable
-        (FIXED_LEN + SST_ENTRY_LEN + 8 + 8, &[1; 1]), // MAC ohne Schlüssel
+        (24, &[0; 8]),                                  // generation 0
+        (32, &[0; 16]),                                 // store_id fehlt
+        (48, &[9, 0, 0, 0]),                            // Profil
+        (56, &[1, 0, 0, 0, 0, 0, 0, 0]),                // next_sst_id <= sst_id
+        (80, &[23, 0, 0, 0, 0, 0, 0, 0]),               // Schnitt im Kopf
+        (88, &[23, 0, 0, 0, 0, 0, 0, 0]),               // Grenze vor dem Schnitt
+        (120, &[0; 8]),                                 // Grabstein nach der höchsten Uhrzeit
+        (FIXED_LEN, &[0; 8]),                           // sst_id 0
+        (FIXED_LEN + 8, &[0; 8]),                       // leere SSTable
+        (FIXED_LEN + SST_ENTRY_LEN + 16 + 16, &[1; 1]), // MAC ohne Schlüssel
     ];
     for (at, value) in patches {
         let mut bad = good.clone();
@@ -319,7 +323,8 @@ fn unknown_extension_blocks_only_when_critical() {
     assert_eq!(loaded.extension(0x7000), Some(b"spaeter".as_slice()));
 
     let mut bytes = on_disk(&vfs);
-    bytes[FIXED_LEN + 2] = 1;
+    // Hinter dem Historien-Horizont (8 + 8 Byte): die Flags der unbekannten Erweiterung.
+    bytes[FIXED_LEN + 16 + 2] = 1;
     reseal(&mut bytes);
     assert!(is_foreign_version(ManifestV3::decode(&bytes, None)));
 
@@ -328,6 +333,22 @@ fn unknown_extension_blocks_only_when_critical() {
         store.publish(unknown, NOW).is_err(),
         "nie Unlesbares schreiben"
     );
+    assert_eq!(store.poison_cause(), None);
+}
+
+#[test]
+fn history_floor_only_rises_and_has_eight_bytes() {
+    let vfs = CrashVfs::new(CrashSeed(21));
+    let mut store = fresh(&vfs, None);
+    assert_eq!(store.current().history_floor(), Some(0));
+    for (seq, expected) in [(7, 7), (3, 7), (0, 7), (9, 9)] {
+        let edit = ManifestEdit::default().history_floor(seq);
+        store.publish(edit, NOW).unwrap();
+        let loaded = load_plain(&vfs).unwrap().unwrap();
+        assert_eq!(loaded.history_floor(), Some(expected), "nach {seq}");
+    }
+    let short = ManifestEdit::default().extension(EXT_HISTORY_FLOOR, Some(vec![0; 7]));
+    assert!(store.publish(short, NOW).is_err());
     assert_eq!(store.poison_cause(), None);
 }
 

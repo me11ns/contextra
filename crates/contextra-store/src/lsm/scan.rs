@@ -145,10 +145,9 @@ fn build_borrowing_scan_sync(
     start: Bound<&[u8]>,
     end: Bound<&[u8]>,
     gate: std::sync::Arc<crate::erasure::gate::StoreGate>,
+    history_floor: u64,
 ) -> Result<BorrowingScan> {
-    for sst in &ssts {
-        super::ops::read::ensure_history(sst, vis.snapshot_seq)?;
-    }
+    super::ops::read::ensure_history(history_floor, vis.snapshot_seq)?;
     let range = OwnedKeyRange::from_borrowed(KeyRange { start, end });
     let merge = if is_valid_range_bounds(start, end) {
         MergeScan::new(
@@ -295,9 +294,7 @@ impl LsmStorage {
                 end,
             )
         };
-        for sst in &sstables {
-            super::ops::read::ensure_history(sst, vis.snapshot_seq)?;
-        }
+        super::ops::read::ensure_history(self.manifest.history_floor(), vis.snapshot_seq)?;
 
         let mut merge = MergeScan::new(
             KeyRange { start, end },
@@ -397,6 +394,7 @@ impl LsmStorage {
             start,
             end,
             std::sync::Arc::clone(self.erasure.gate_ref()),
+            self.manifest.history_floor(),
         )
     }
 }

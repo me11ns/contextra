@@ -159,6 +159,7 @@ Nicht zurückgeholt werden `erasure`, `audit-export`, `avv-generator` und `licen
 | `INV-RECOVER-3` | Kaltes Neuladen nach einem Sync-Fehler liest das Log-Ende nachweislich am Seitencache vorbei; sonst bleibt der Store `Poisoned`. |
 | `INV-WAL-TRUNC-1` | Bestätigte Commits werden nie abgeschnitten. |
 | `INV-COMPACT-1` | Verdichtung entfernt einen Grabstein erst, wenn kein aktiver Snapshot und keine ältere Fassung ihn braucht. |
+| `INV-COMPACT-2` | Wer unterhalb der Historiengrenze liest, bekommt `SnapshotExpired`. Die Grenze steht im Manifest, bevor die verdichtete Tabelle sichtbar wird, und sinkt nie (`D-246`). |
 | `INV-PUB-1` | Keine Datei wird referenziert, bevor Inhalt und Verzeichniseintrag gesichert sind. |
 | `INV-PUB-2` | Alte Dateien verschwinden erst nach dem Wechsel des Manifests. |
 | `INV-LOG-1` | Bestätigte Log-Seiten werden nie überschrieben, Segmente nie wiederverwendet. |

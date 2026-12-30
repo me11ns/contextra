@@ -30,6 +30,8 @@ pub struct BatchReader {
     mems: Vec<Arc<MemTable>>,
     /// Neueste zuerst.
     ssts: Vec<Arc<SstableReader>>,
+    /// Horizont beim Öffnen; die gezogenen Handles verlieren danach nichts.
+    history_floor: u64,
     gate: Arc<crate::erasure::gate::StoreGate>,
     key_registry: Option<Arc<parking_lot::Mutex<SubjectKeyStore>>>,
     seq: u64,
@@ -47,6 +49,7 @@ impl LsmStorage {
                 .cloned()
                 .collect(),
             ssts: view.sstables.clone(),
+            history_floor: self.manifest.history_floor(),
             gate: Arc::clone(self.erasure.gate_ref()),
             key_registry: self.key_registry.as_ref().map(|r| r.store()),
             seq: (max_seq & !TOMBSTONE_BIT).min(visible),
@@ -103,13 +106,13 @@ impl BatchReader {
             }
         });
 
+        if !pending.is_empty() {
+            ensure_history(self.history_floor, self.seq)?;
+        }
         for sst in &self.ssts {
             if pending.is_empty() {
                 break;
             }
-            // Vor dem `min_seq`-Sprung: Eine Tabelle, die nur neuere Versionen behielt,
-            // verdeckt sonst den Verlust.
-            ensure_history(sst, self.seq)?;
             let meta = sst.metadata();
             if (meta.min_tx_id < TxId::INTERNAL_BASE && self.last_tx < meta.min_tx_id)
                 || self.seq < meta.min_seq

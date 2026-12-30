@@ -398,8 +398,6 @@ async fn compact_one_sstable(
         .await
         .map_err(ErasureError::from)?,
     );
-    // ST-00b: Der 1:1-Ersatz verwirft keine Versionen, erbt aber den Horizont.
-    new_reader.raise_history_floor(sst.history_floor());
     // Was blieb, kann noch verdecken: Der Stempel wandert mit (`B-593`).
     new_reader.set_oldest_tombstone_ms(sst.oldest_tombstone_ms());
 
@@ -588,7 +586,7 @@ async fn write_filtered_memtables_sst(
     to_flush: &[Arc<crate::memtable::MemTable>],
     filter: &EraseFilter,
     cut_seq: u64,
-) -> Result<Option<(DurableFileWitness, Arc<SstableReader>)>, ErasureError> {
+) -> Result<Option<(DurableFileWitness, Arc<SstableReader>, u64)>, ErasureError> {
     if to_flush.is_empty() {
         return Ok(None);
     }
@@ -657,7 +655,6 @@ async fn write_filtered_memtables_sst(
     )
     .await
     .map_err(ErasureError::from)?;
-    reader.raise_history_floor(history_floor);
     let born = to_flush
         .iter()
         .map(|mt| mt.born_ms())
@@ -668,7 +665,7 @@ async fn write_filtered_memtables_sst(
         deps.manifest.deadline_clock().now_unix_ms(),
     ));
 
-    Ok(Some((witness, Arc::new(reader))))
+    Ok(Some((witness, Arc::new(reader), history_floor)))
 }
 
 /// Synchroner In-Memory-Anteil des WAL-Schnitts nach erfolgreichem `manifest.publish`.
@@ -749,8 +746,12 @@ async fn erase_wal_cut_inner(
         .await
         .map_err(ErasureError::from)?;
 
-        let (added, reader) = written.unzip();
+        let history_floor = written.as_ref().map_or(0, |(_, _, floor)| *floor);
+        let (added, reader) = written
+            .map(|(witness, reader, _)| (witness, reader))
+            .unzip();
         let mut edit = ManifestEdit::default()
+            .history_floor(history_floor)
             .checkpoint(barrier.wal_checkpoint)
             .artifacts(barrier.cut_seq, &artifacts)
             .map_err(ErasureError::from)?;

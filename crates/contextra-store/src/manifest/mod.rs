@@ -144,6 +144,11 @@ impl ManifestState {
         &self.artifacts
     }
 
+    /// Siehe [`v3::ManifestV3::history_floor`].
+    pub(crate) fn history_floor(&self) -> Option<u64> {
+        self.manifest.history_floor()
+    }
+
     /// Obere Schranke der Segmentkette.
     pub(crate) fn artifacts_seq(&self) -> CommitSeq {
         self.artifacts_seq
@@ -235,6 +240,8 @@ struct Inner {
     state: parking_lot::RwLock<ManifestState>,
     poison: OnceLock<PoisonCauseKind>,
     confirmed_wal: Arc<ConfirmedWal>,
+    /// Geltender Historien-Horizont (`D-246`), ohne Lock für die Lesewege. Wächst nur.
+    history_floor: AtomicU64,
 }
 
 impl std::fmt::Debug for Manifest {
@@ -352,6 +359,7 @@ impl Manifest {
         deadline_clock: DeadlineClock,
     ) -> Result<Self> {
         let state = ManifestState::new(store.current().clone())?;
+        let history_floor = AtomicU64::new(state.history_floor().unwrap_or(0));
         Ok(Self {
             inner: Arc::new(Inner {
                 #[cfg(any(test, feature = "test-hooks"))]
@@ -362,6 +370,7 @@ impl Manifest {
                 state: parking_lot::RwLock::new(state),
                 poison: OnceLock::new(),
                 confirmed_wal: Arc::default(),
+                history_floor,
             }),
         })
     }
@@ -379,6 +388,30 @@ impl Manifest {
     /// Grund, aus dem das `MANIFEST` nichts mehr annimmt (`INV-FSYNC-1`).
     pub(crate) fn poison_cause(&self) -> Option<PoisonCauseKind> {
         self.inner.poison.get().copied()
+    }
+
+    /// Unterhalb dieser Sequenz können Fassungen verworfen sein (`D-246`).
+    pub(crate) fn history_floor(&self) -> u64 {
+        self.inner.history_floor.load(Ordering::Acquire)
+    }
+
+    /// Legt beim Öffnen den Horizont eines Bestands ohne Feld fest; `seq` ist sein letzter Stand.
+    ///
+    /// Eine volle Platte darf das Öffnen und damit das Löschen nicht verhindern: Dann gilt der
+    /// Wert im Speicher, und die nächste Veröffentlichung schreibt ihn mit. Ein Absturz davor
+    /// leitet ihn neu ab, nie niedriger.
+    pub(crate) fn adopt_history_floor(&self, seq: u64) -> Result<()> {
+        if self.state().history_floor().is_some() {
+            return Ok(());
+        }
+        self.inner.history_floor.fetch_max(seq, Ordering::AcqRel);
+        match self.publish_sync(ManifestEdit::default()) {
+            Err(error) if self.poison_cause().is_none() && v3::is_no_space(&error) => {
+                tracing::warn!(%error, "Historien-Horizont folgt mit der nächsten Veröffentlichung");
+                Ok(())
+            }
+            other => other,
+        }
     }
 
     /// Gemeinsamer Stand der bestätigten WAL-Grenze.
@@ -406,7 +439,9 @@ impl Manifest {
     pub(crate) fn publish_sync(&self, edit: ManifestEdit) -> Result<()> {
         let mut store = ranked(RANK_MANIFEST_MUTEX, || self.inner.store.lock());
         let now_unix_ms = self.inner.deadline_clock.now_unix_ms();
-        let edit = edit.confirmed_wal(self.inner.confirmed_wal.get());
+        let edit = edit
+            .confirmed_wal(self.inner.confirmed_wal.get())
+            .history_floor(self.history_floor());
         let published = store.publish(edit, now_unix_ms);
         if let Some(cause) = store.poison_cause() {
             self.inner.poison.get_or_init(|| cause);
@@ -415,6 +450,10 @@ impl Manifest {
         let state = ManifestState::new(store.current().clone())?;
         #[cfg(all(not(contextra_loom), any(test, feature = "test-hooks")))]
         let checked = state.clone();
+        // Vor der Rückkehr: Die neue Reader-Liste wird erst danach sichtbar.
+        self.inner
+            .history_floor
+            .fetch_max(state.history_floor().unwrap_or(0), Ordering::AcqRel);
         *self.inner.state.write() = state;
         drop(store);
         #[cfg(all(not(contextra_loom), any(test, feature = "test-hooks")))]
@@ -505,4 +544,40 @@ pub fn fuzz_load(dir: &Path) -> Result<()> {
         ManifestState::new(loaded)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod history_floor_tests {
+    use super::*;
+    use contextra_testkit::crash_vfs::{CrashSeed, CrashVfs, ErrKind};
+
+    /// `D-246`: Ein Altbestand auf voller Platte öffnet trotzdem, der Horizont gilt sofort und
+    /// steht mit der nächsten Veröffentlichung im `MANIFEST`.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn history_floor_altbestand_auf_voller_platte() -> Result<()> {
+        let vfs = CrashVfs::new(CrashSeed(246));
+        let dir = Path::new("/d");
+        contextra_ports::Vfs::create_dir_all(&vfs, dir)?;
+        let access = || ManifestAccess {
+            io: StoreIo::new(Arc::new(vfs.clone())),
+            dir: dir.to_path_buf(),
+            clock: Arc::new(contextra_ports::clock::SystemClock::new()),
+            mac_key: None,
+        };
+        access().create_sync([7; 16], ProfileId::EDGE)?;
+        v3::strip_history_floor_for_test(&vfs, dir)?;
+        let manifest = access().open_sync()?;
+        assert_eq!(manifest.state().history_floor(), None);
+
+        vfs.fail_op(vfs.op_count() + 1, ErrKind::NoSpace);
+        manifest.adopt_history_floor(5)?;
+        assert_eq!(manifest.history_floor(), 5);
+        assert_eq!(manifest.state().history_floor(), None, "nichts geschrieben");
+        assert_eq!(manifest.poison_cause(), None);
+
+        manifest.publish_sync(ManifestEdit::default())?;
+        assert_eq!(access().open_sync()?.history_floor(), 5);
+        Ok(())
+    }
 }
