@@ -59,11 +59,12 @@ Eine Datei je Entscheidung unter `docs/entscheidungen/`. Kennung suchen: `tools/
 | [`D-243`](entscheidungen/D-243-server-schnittstellen-verteilung.md) | Server, Schnittstellen, Rechte, Quellen, Kompatibilität, Verteilung | geändert durch `D-245`, Server ruht |
 | [`D-244`](entscheidungen/D-244-ergaenzungen-zweitpruefung.md) | `D-240` bis `D-243` endgültig; Kontrollpunkte, SQLite-Versuch, Betriebsrat-Modus | ersetzt durch `D-245` |
 | [`D-245`](entscheidungen/D-245-versioniertes-gedaechtnis.md) | **Produkt: versioniertes Gedächtnis für Agenten und Roboter** — Stufen, Löschen vor Historie, Speicherkern für Stufe 1 offen | führend |
+| [`D-248`](entscheidungen/D-248-modularer-aufbau.md) | Modularer Aufbau, Rückholung der Fähigkeiten, Historie je Sammlung | gilt |
 
 Ältere Kennungen (`D-01`…`D-179`, `E-xx`, `W-xx`, `PA-xx`): [`00-historische-kennungen.md`](entscheidungen/00-historische-kennungen.md). Ihre Herleitungstexte sind entfernt, der verbindliche Wortlaut steht in der SPEC.
 
 **Regeln (`D-181`):**
-- Kennungen werden nie wiederverwendet. D-232 ist für die ACL-Labels vergeben. D-218 und D-233 bis D-239 bleiben unbenutzt. Die nächste freie ist D-246.
+- Kennungen werden nie wiederverwendet. D-232 ist für die ACL-Labels vergeben. D-218 und D-233 bis D-239 bleiben unbenutzt. Die nächste freie ist D-249.
 - Ersetzte Entscheidungen behalten eine Kurzfassung. Jede andere Datei beschreibt den geltenden Stand und wird bei Änderungen umgeschrieben. Eine neue Kennung gibt es nur für ein neues Thema.
 - Wer an Contextra arbeitet, entscheidet selbst, wenn es dem Produkt hilft. SPEC, Entscheidung, Code und Backlog ändern sich im selben Commit.
 - Bei Widerspruch gilt die SPEC, danach die neuere Entscheidung.

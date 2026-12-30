@@ -1,0 +1,38 @@
+# D-248 — Modularer Aufbau und Rückholung der Fähigkeiten
+
+**Status:** Angenommen 2026-12-30 (Weisung und Antworten des Besitzers) · **Ändert:** `D-245` Nr. 2 und 3 · **SPEC:** §3, §9, §11
+
+## Kontext
+
+Der Besitzer will alle Fähigkeiten auf der heutigen Basis zurück: sauber entkoppelt, einzeln einbindbar, fein konfigurierbar. Die alten Stände (31.10., 10.11) bauen nicht als Ganzes; sie sind Teilequelle, keine Vorlage zum Kopieren. Die Einstiegskriterien für Sandbox und KV-Cache aus `D-245` Nr. 2 sind aufgehoben.
+
+## Regeln für jedes Modul
+
+1. Eigene Crate. Sie hängt nur von `contextra-types`, `contextra-ports` und dem Nötigsten ab; der Kern hängt nie von ihr ab. Ports statt Querverweise; ein neuer Trait nur, wenn der Kern das Modul rufen muss.
+2. Einbindung über ein gleichnamiges Feature der Fassade, **standardmäßig aus**. Ohne Feature kompiliert keine Abhängigkeit des Moduls mit; `tests/arch` prüft das.
+3. Eine Konfiguration als eigener Typ mit `Default`, Prüfung beim Bauen (ablehnen statt klemmen) und Obergrenzen für jede Menge im Speicher und auf der Platte.
+4. Wer Daten hält, nimmt am Löschen teil: `erase` und Löschfrist erfassen sie, mit Test. Ohne diesen Test wird das Modul nicht übernommen.
+5. Harte Regeln aus `AGENTS.md` gelten: Zero-Panic, Fehler nie verschlucken, `unsafe` nur in den zwei Inseln, Tests zurückgeholten Codes nie abschwächen. Was nicht trägt, bleibt draußen und steht mit Grund im Backlog.
+6. Zurückgeholt wird die kleinste tragende Fassung; experimentelle Verfahren nur hinter eigenem Feature und mit Test.
+
+## Module und Reihenfolge
+
+| Welle | Modul (Feature) | Inhalt |
+| --- | --- | --- |
+| 0 | Kern | Pins, Historiengrenze, Lesen je Sequenz, `as_of` |
+| 1 | Aufbewahrung; `sandbox`, `kvcache` | Historie je Sammlung; begrenzte WASM-Ausführung; Präfix-Cache |
+| 2 | `checkpoint`, `graph` | benannte Stände; zeitlich gültige Kanten und Traversierung |
+| 3 | `branch`, `agent`, `python` | Zweige; Nachspielen von Entscheidungen; Python-Anbindung |
+| 4 | `cognition`, `router`, `adapt`, `infer-onnx`, `infer-candle` | Konsolidierung, Modellwahl, lokale Inferenz |
+
+Nicht zurückgeholt werden die DSGVO-Produktteile (`erasure`, `audit-export`, `avv-generator`, `license`).
+
+## Historie und Löschen
+
+- **Historie je Sammlung wählbar.** Standard: aus; `L-4` gilt wie bisher auch für überschriebene Fassungen. Eingeschaltet bleiben überschriebene Fassungen nach Fenster oder Checkpoint erhalten, ohne Löschfrist.
+- **Ausdrückliches Löschen geht immer vor** und entfernt alle Fassungen, im Hauptstand **und in allen Zweigen**, auch wenn in einem Zweig nur dort gelöscht wird. Zurückgezogenes (`delete`) behält seine Löschfrist in jeder Sammlung.
+- `L-1` bis `L-9` werden nicht schwächer; die Tests für Sammlungen ohne Historie bleiben unverändert.
+
+## Abnahme
+
+Je Modul: baut allein, mit und ohne Feature; Tests grün; bei Datenhaltung ein Löschtest; Eintrag in `capabilities.toml` und `docs/WORKSPACE_MAP.md`.
