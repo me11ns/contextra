@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Contextra Server: ein Prozess als einziger Besitzer der Stores (HTTP/TLS unter /v1)"
+description = "Contextra Server: ein Prozess als einziger Besitzer der Stores (REST unter /v1 und MCP über Streamable HTTP)"
 
 [package.metadata.contextra]
 ring = "4"
@@ -12,7 +12,9 @@ ring = "4"
 [dependencies]
 # Ausschließlich über die Fassade (I-FAS-1).
 contextra = { path = "../contextra", default-features = false, features = ["http-embeddings"] }
-axum = { version = "0.8", default-features = false, features = ["json"] }
+axum = { version = "0.8", default-features = false, features = ["json", "query"] }
+# Nur für kodierte `Mcp-Name`-Köpfe.
+base64 = "0.22"
 # Eigene Annahmeschleife für TLS, Verbindungsgrenze und geordnetes Ende.
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
@@ -41,7 +43,6 @@ ingest-office = ["contextra/ingest-office"]
 [dev-dependencies]
 tempfile = { workspace = true }
 # Testzertifikat zur Laufzeit; kein Schlüssel im Repository.
-base64 = "0.22"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 

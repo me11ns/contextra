@@ -19,7 +19,7 @@ Was jetzt begonnen werden kann: `python3 tools/backlog.py` (ein Crate: `python3 
 | Stufe | Aufträge | Fertig, wenn | Abbruch |
 | --- | --- | --- | --- |
 | **0 Fundament** | alle P0, `B-1215`, `B-1213`, `B-1210`, `B-1200` | Rechte wirken an CLI und MCP, kein Store sieht nach einem Fehler leer aus, Löschungen überstehen eine Rücksicherung, CI grün | — |
-| **1 Pilotfassung** | `B-1202`, `B-1201`, `B-1203`, `B-1204`, `B-766`, `B-1069`, `B-1205` | Pilot-Gate `SPEC §10.2` grün | kein weiterer Konnektor vor dem ersten Pilotvertrag |
+| **1 Pilotfassung** | `B-1202`, `B-1201`, `B-1204`, `B-766`, `B-1069`, `B-1205` | Pilot-Gate `SPEC §10.2` grün | kein weiterer Konnektor vor dem ersten Pilotvertrag |
 | **2 Bezahlte Piloten** | `B-1206`, `B-1207`, `B-1208`, `B-1209`, `B-1216`, `B-1217`, `B-1218` | drei Piloten laufen, zwei verlängern | bis 2027-03-31 weniger als 10 Gespräche und 3 schriftliche Zusagen: Funktionsarbeit hält an |
 | **3 Version 1.0** | `B-539`, `B-1003`, `B-1219` | Gate A `SPEC §10.2` grün | Kernabnahme verfehlt oder nach 2027-03-31 offen: `B-1214` |
 
@@ -31,10 +31,10 @@ Die Kundengespräche (`B-1220`) beginnen **jetzt**, nicht erst nach Stufe 1.
 
 | Fähigkeit | Stand am Code | Weg | Auftrag | Stufe |
 | --- | --- | --- | --- | --- |
-| Mehrbenutzer-Server | Prozess mit TLS, Zustand, Suche, Anmeldung und Rechten | Schnittstellen ergänzen | `B-1203` | 1 |
+| Mehrbenutzer-Server | Prozess mit TLS, Anmeldung, Rechten und lesenden Schnittstellen | Aufnahme und Löschung ergänzen | `B-1204`, `B-766` | 1 |
 | Anmeldung, Gruppen | OIDC, Zugriffsschlüssel, vier Rollen; nicht gegen Keycloak oder Entra erprobt | erproben | `B-1259` | 1 |
 | Rechte je Dokument | Labels in Kern, Fassade, MCP, CLI und Server (`D-232`) | aus Quellen übernehmen | `B-1204` | 1 |
-| REST, MCP über HTTP | nur stdio | bauen, `rmcp` prüfen | `B-1203` | 1 |
+| REST, MCP über HTTP | lesend vorhanden; gegen die Client-Bibliothek von Open WebUI geprüft, nicht gegen Open WebUI selbst | im Schnellstart anschließen | `B-1205` | 1 |
 | Dateifreigabe mit Lösch- und Rechteabgleich | nur einmaliges Einlesen | bauen | `B-1204` | 1 |
 | Rücksicherung ohne Wiederkehr gelöschter Daten | Löschliste mit Nachlauf (`D-193`) | vorhanden; Rest `B-787` | `L-10` | 0 |
 | Auskunft und Löschung zu einer Person | Bibliothek und CLI da, Server fehlt | anbinden | `B-766` | 1 |
@@ -59,14 +59,13 @@ Die Kundengespräche (`B-1220`) beginnen **jetzt**, nicht erst nach Stufe 1.
 | `B-1211` | P2 | Profile `Micro` und `Edge` entfernen (types, engine, store, cli). Eine alte Angabe endet mit klarer Meldung, nicht mit stillem Ersatz. | — | `D-192` | Soll |
 | `B-1212` | P1 | Die Ausnahmen in `tests/arch` (`ALLOWLIST`: Test-Harness und `tokio` als Dev-Dependency) laufen am 2027-04-30 ab, dann ist die CI rot: dauerhaft zulassen oder auflösen. `E29` in `deny.toml` ist erledigt. | — | `D-241` Nr. 2 | Statisch geprüft |
 | `B-1200` | P1 | **`CSG2` entfernen** (store, engine, text, vector): `B-536`, `B-537`, `B-557`. Fertig, wenn kein Produktionscode es mehr liest oder schreibt und alle Löschtests grün sind. Danach `docs/SPEC-IMPL-8R.md` löschen. | `B-537`, `B-557` | `D-241` Nr. 3 | Soll |
-| `B-1203` | P1 | **REST `/v1` mit OpenAPI 3.1 und MCP über Streamable HTTP**, zuerst nur Lesewerkzeuge. Derselbe Suchfall liefert über beide Wege dieselben Fundstellen. Eigenbau gegen `rmcp` nach geprüftem Aufwand entscheiden. | `B-1202` | `D-243` Nr. 2 | Soll |
 | `B-1204` | P1 | **Abgleich einer Dateifreigabe:** neu, geändert, umbenannt, gelöscht, Rechte geändert; dauerhafter Fortschritt; Ausfall oder leer eingehängtes Verzeichnis löscht nichts (`INV-SYNC-1`), ungewöhnlich viele Löschungen warten auf Bestätigung. Rechte zuerst aus einer Zuordnungsdatei. | `B-1202` | `D-243` Nr. 4, `SPEC §10.2` P-3 | Soll |
-| `B-1205` | P1 | **Schnellstart:** Container, Beispielbestand, Anleitung deutsch und englisch, Anschluss an Open WebUI. Fertig, wenn eine fremde Person in 30 Minuten vom leeren Linux-Rechner zur ersten Fundstelle kommt; Zeit und Stolperstellen protokollieren. | `B-1201`, `B-1203`, `B-1204` | `SPEC §10.2` P-4 | Soll |
+| `B-1205` | P1 | **Schnellstart:** Container, Beispielbestand, Anleitung deutsch und englisch, Anschluss an Open WebUI. Fertig, wenn eine fremde Person in 30 Minuten vom leeren Linux-Rechner zur ersten Fundstelle kommt; Zeit und Stolperstellen protokollieren. | `B-1201`, `B-1204` | `SPEC §10.2` P-4 | Soll |
 | `B-1206` | P2 | Schmale Verwaltungsseite: Quellen, Zustand, Personensuche, Löschaufträge, Holds, Protokoll. Kein Chat. | `B-1201`, `B-766` | `D-243` Nr. 5 | Soll |
 | `B-1207` | P2 | Scans, Tabellen, Excel und PowerPoint über einen getrennten Prozess mit Zeit- und Speichergrenze. Zwischendateien gehören zur Löschung. | `B-1204` | `D-243` Nr. 4 | Soll |
 | `B-1208` | P2 | Reranker über HTTP wie der Embedder; nur einschalten, wenn `B-1069` einen Gewinn zeigt. Fällt er aus, bleibt die Suche mit Hinweis nutzbar. | `B-1069` | `D-202` | Soll |
 | `B-1209` | P2 | Konnektor für Microsoft 365 (SharePoint, OneDrive) mit Gruppen, Änderungen und Löschungen, geschlossen in getrenntem Repository. Beginn erst mit unterschriebenem Pilotvertrag, der ihn verlangt. | `B-1204`, `B-1220` | `D-240` Nr. 3 | Soll |
-| `B-1216` | P2 | Python-Client aus der OpenAPI-Beschreibung und ein Retriever-Beispiel für LangChain oder LlamaIndex. | `B-1203` | `D-243` Nr. 2 | Soll |
+| `B-1216` | P2 | Python-Client aus der OpenAPI-Beschreibung und ein Retriever-Beispiel für LangChain oder LlamaIndex. | — | `D-243` Nr. 2 | Soll |
 | `B-1217` | P2 | Kennzahlen im Prometheus-Format und inhaltsfreies Protokoll als JSON Lines für das zentrale Log des Kunden. | `B-1202` | `D-242` Nr. 7 | Soll |
 | `B-1218` | P3 | Warmstandby: Sicherung, Löschliste und Quellabgleich auf einem zweiten Rechner, Umschaltung von Hand; eine Löschung gilt erst nach Quittung beider Knoten als überall erledigt. Kein Cluster, kein eigenes Konsensprotokoll. | `B-1204`, `B-1220` | `D-243` Nr. 6 | Soll |
 | `B-1219` | P2 | Auslieferung: signierte Programme und Container, CycloneDX-Stückliste, Weg für Sicherheitsmeldungen und Korrekturen, Prüfung der Aktualisierung von der vorigen Fassung. | `B-1205` | `D-243` Nr. 5, `R-7` | Soll |

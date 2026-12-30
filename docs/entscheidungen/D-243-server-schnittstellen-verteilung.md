@@ -19,6 +19,14 @@ Neues Crate `contextra-server` in Ring 4 auf der Fassade. Er ist der einzige Bes
 - **Python:** ein dünner Client aus der OpenAPI-Beschreibung, dazu ein Retriever-Beispiel für LangChain oder LlamaIndex. Keine nativen Bindungen, keine C-Schnittstelle, bevor ein zahlender Kunde sie verlangt.
 - **Rust-Fassade** bleibt für OEM; sie hat vor 1.0 keine Stabilitätszusage.
 
+**Umsetzung (`B-1203`, 2026-12-29, nur lesend):**
+
+- **Eigenbau statt `rmcp`.** Gebraucht werden sechs Methoden ohne Sitzung und ohne Rückkanal (gut 400 Zeilen in `mcp.rs`, Prüfung der Köpfe eingeschlossen). `rmcp` 3.17.1 schreibt weiterhin ganze Nachrichten auf `trace` (`transport/streamable_http_server/tower.rs`), also Suchtexte; dazu käme die Brücke zwischen seinem Dienst und `auth.rs`. Der Protokollteil von `contextra-mcp` ist an stdio, einen Store und Schreibwerkzeuge gebunden und wird nicht geteilt.
+- **Beide Fassungsfamilien.** Open WebUI nutzt laut seinem Quelltext ab 0.13 die Bibliothek `mcp` 2.3.0 (`2026-07-28`, sonst Rückfall), bis 0.12 `mcp` 1.x mit `initialize`. Der Server bedient deshalb auch `2025-11-25` und `2025-06-18`, ohne Sitzung. Geprüft mit `mcp` 2.3.0 und 1.27.2, nicht mit Open WebUI selbst.
+- **Gleiche Rechte durch gleiche Funktionen:** REST und MCP rufen `ops.rs`.
+- **`Origin`:** auf allen Wegen; ohne Eintrag in `allowed_origins` wird jede Anfrage mit `Origin` abgewiesen. CORS gibt es nicht.
+- **Gründe aus `D-225`:** Test ohne Inhalte im Protokoll auf Stufe `trace` (`tests/protokollstille.rs`); Ende wartet auf laufende MCP-Anfragen; schreibende Werkzeuge gibt es nicht. Bevor Löschen dazukommt, muss es vom Abbruch der Anfrage entkoppelt sein (`B-1260`).
+
 ### 3. Identität und Rechte
 
 - Menschen: OIDC über den vorhandenen Dienst (Entra ID, Keycloak). Programme: Zugriffsschlüssel mit festem Bereich, nur gehasht gespeichert. Keine Kennwörter im Produkt.

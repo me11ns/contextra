@@ -1,0 +1,1274 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "Contextra Server",
+  "version": "1",
+  "description": "Lesende REST-Schnittstelle. Innerhalb von /v1 wird nur ergänzt. Was außerhalb der Rechte liegt, antwortet wie etwas, das es nicht gibt. Dieselben Vorgänge gibt es als MCP-Werkzeuge unter /mcp.",
+  "license": {
+   "name": "AGPL-3.0-only OR LicenseRef-Contextra-Commercial"
+  }
+ },
+ "paths": {
+  "/v1/health": {
+   "get": {
+    "operationId": "health",
+    "summary": "Zustand",
+    "security": [
+     {},
+     {
+      "bearer": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Erfolg",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Health"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Anmeldung fehlt oder ist ungültig",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Kein Leserecht oder fremde Herkunft",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "421": {
+      "description": "Fremder Host ohne Anmeldung",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "Ausgelastet, Index im Aufbau oder Aussteller nicht erreichbar",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/openapi.json": {
+   "get": {
+    "operationId": "openapi",
+    "summary": "Diese Beschreibung",
+    "security": [],
+    "responses": {
+     "200": {
+      "description": "OpenAPI 3.1",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Kein Leserecht oder fremde Herkunft",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "421": {
+      "description": "Fremder Host ohne Anmeldung",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/search": {
+   "post": {
+    "operationId": "search",
+    "summary": "Suche",
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SearchRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Erfolg",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SearchReply"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "Ungültige Anfrage",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Anmeldung fehlt oder ist ungültig",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Kein Leserecht oder fremde Herkunft",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "Nicht vorhanden oder außerhalb der Rechte",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "413": {
+      "description": "Anfrage zu groß",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "415": {
+      "description": "Falscher Content-Type",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "421": {
+      "description": "Fremder Host ohne Anmeldung",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Antwort zu groß oder Körper passt nicht zum Schema",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "500": {
+      "description": "Interner Fehler",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "Ausgelastet, Index im Aufbau oder Aussteller nicht erreichbar",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "504": {
+      "description": "Zeitgrenze; Ergebnis unbekannt",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/context": {
+   "post": {
+    "operationId": "context",
+    "summary": "Kontext mit Fundstellen",
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ContextRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Erfolg",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ContextReply"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "Ungültige Anfrage",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Anmeldung fehlt oder ist ungültig",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Kein Leserecht oder fremde Herkunft",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "Nicht vorhanden oder außerhalb der Rechte",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "413": {
+      "description": "Anfrage zu groß",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "415": {
+      "description": "Falscher Content-Type",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "421": {
+      "description": "Fremder Host ohne Anmeldung",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Antwort zu groß oder Körper passt nicht zum Schema",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "500": {
+      "description": "Interner Fehler",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "Ausgelastet, Index im Aufbau oder Aussteller nicht erreichbar",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "504": {
+      "description": "Zeitgrenze; Ergebnis unbekannt",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/collections": {
+   "get": {
+    "operationId": "collections",
+    "summary": "Sichtbare Collections",
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "store",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Store; entfällt, wenn nur einer zur Wahl steht"
+     },
+     {
+      "name": "after",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Fortsetzung nach diesem Namen"
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "description": "Seitengröße"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Erfolg",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Collections"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "Ungültige Anfrage",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Anmeldung fehlt oder ist ungültig",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Kein Leserecht oder fremde Herkunft",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "Nicht vorhanden oder außerhalb der Rechte",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "421": {
+      "description": "Fremder Host ohne Anmeldung",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Antwort zu groß oder Körper passt nicht zum Schema",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "500": {
+      "description": "Interner Fehler",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "Ausgelastet, Index im Aufbau oder Aussteller nicht erreichbar",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "504": {
+      "description": "Zeitgrenze; Ergebnis unbekannt",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/collections/{collection}/documents": {
+   "get": {
+    "operationId": "documents",
+    "summary": "Sichtbare Dokumente",
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "collection",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "store",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Store; entfällt, wenn nur einer zur Wahl steht"
+     },
+     {
+      "name": "after",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Fortsetzung nach diesem doc_key"
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 1
+      },
+      "description": "Seitengröße"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Erfolg",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Documents"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "Ungültige Anfrage",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Anmeldung fehlt oder ist ungültig",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Kein Leserecht oder fremde Herkunft",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "Nicht vorhanden oder außerhalb der Rechte",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "421": {
+      "description": "Fremder Host ohne Anmeldung",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Antwort zu groß oder Körper passt nicht zum Schema",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "500": {
+      "description": "Interner Fehler",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "Ausgelastet, Index im Aufbau oder Aussteller nicht erreichbar",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "504": {
+      "description": "Zeitgrenze; Ergebnis unbekannt",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/v1/collections/{collection}/documents/{doc_key}": {
+   "get": {
+    "operationId": "document",
+    "summary": "Ein Dokument",
+    "security": [
+     {
+      "bearer": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "collection",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "doc_key",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "store",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string"
+      },
+      "description": "Store; entfällt, wenn nur einer zur Wahl steht"
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0
+      },
+      "description": "Erster Abschnitt"
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Erfolg",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Document"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "Ungültige Anfrage",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Anmeldung fehlt oder ist ungültig",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "403": {
+      "description": "Kein Leserecht oder fremde Herkunft",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "Nicht vorhanden oder außerhalb der Rechte",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "421": {
+      "description": "Fremder Host ohne Anmeldung",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Antwort zu groß oder Körper passt nicht zum Schema",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "500": {
+      "description": "Interner Fehler",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "Ausgelastet, Index im Aufbau oder Aussteller nicht erreichbar",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     },
+     "504": {
+      "description": "Zeitgrenze; Ergebnis unbekannt",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "securitySchemes": {
+   "bearer": {
+    "type": "http",
+    "scheme": "bearer",
+    "description": "Zugriffsschlüssel oder OIDC-Token"
+   }
+  },
+  "schemas": {
+   "Error": {
+    "type": "object",
+    "properties": {
+     "error": {
+      "type": "object",
+      "properties": {
+       "code": {
+        "type": "string"
+       },
+       "message": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "code",
+       "message"
+      ]
+     }
+    },
+    "required": [
+     "error"
+    ]
+   },
+   "Health": {
+    "type": "object",
+    "properties": {
+     "status": {
+      "type": "string",
+      "enum": [
+       "ok",
+       "starting",
+       "degraded"
+      ]
+     },
+     "version": {
+      "type": "string"
+     },
+     "schedule_running": {
+      "type": "boolean"
+     },
+     "stores": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "description": "Nur für die Rolle Verwaltung: Zustand je Store",
+       "required": [
+        "name"
+       ],
+       "properties": {
+        "name": {
+         "type": "string"
+        }
+       },
+       "additionalProperties": true
+      }
+     }
+    },
+    "required": [
+     "status",
+     "version",
+     "schedule_running"
+    ]
+   },
+   "SearchRequest": {
+    "type": "object",
+    "properties": {
+     "store": {
+      "type": "string",
+      "description": "Store; entfällt, wenn der Aufrufer genau einen sieht"
+     },
+     "collection": {
+      "type": "string"
+     },
+     "query": {
+      "type": "string"
+     },
+     "k": {
+      "type": "integer",
+      "minimum": 1
+     }
+    },
+    "required": [
+     "collection",
+     "query"
+    ],
+    "additionalProperties": false
+   },
+   "Hit": {
+    "type": "object",
+    "properties": {
+     "doc_key": {
+      "type": "string",
+      "description": "Dokumentschlüssel, hexadezimal"
+     },
+     "chunk_index": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "text": {
+      "type": "string"
+     },
+     "score": {
+      "type": "number"
+     },
+     "source": {
+      "type": "string"
+     },
+     "page": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "minimum": 0
+     },
+     "section_id": {
+      "type": "string"
+     },
+     "tainted": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "doc_key",
+     "chunk_index",
+     "text",
+     "score",
+     "source",
+     "page",
+     "section_id",
+     "tainted"
+    ]
+   },
+   "SearchReply": {
+    "type": "object",
+    "properties": {
+     "hits": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Hit"
+      }
+     },
+     "degraded": {
+      "type": "boolean"
+     },
+     "degraded_signals": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "deadline_hit": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "hits",
+     "degraded",
+     "degraded_signals",
+     "deadline_hit"
+    ]
+   },
+   "ContextRequest": {
+    "type": "object",
+    "properties": {
+     "store": {
+      "type": "string",
+      "description": "Store; entfällt, wenn der Aufrufer genau einen sieht"
+     },
+     "collection": {
+      "type": "string"
+     },
+     "query": {
+      "type": "string"
+     },
+     "budget_tokens": {
+      "type": "integer",
+      "minimum": 1
+     },
+     "k": {
+      "type": "integer",
+      "minimum": 1
+     }
+    },
+    "required": [
+     "collection",
+     "query"
+    ],
+    "additionalProperties": false
+   },
+   "Citation": {
+    "type": "object",
+    "properties": {
+     "handle": {
+      "type": "string",
+      "description": "Marke des Blocks im Kontext"
+     },
+     "doc_key": {
+      "type": "string"
+     },
+     "chunk_index": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "source": {
+      "type": "string"
+     },
+     "page": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "minimum": 0
+     },
+     "section": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "score": {
+      "type": "number"
+     },
+     "tainted": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "handle",
+     "doc_key",
+     "chunk_index",
+     "source",
+     "page",
+     "section",
+     "score",
+     "tainted"
+    ]
+   },
+   "ContextReply": {
+    "type": "object",
+    "properties": {
+     "context": {
+      "type": "string"
+     },
+     "citations": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/Citation"
+      }
+     },
+     "used_tokens": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "omitted": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "degraded": {
+      "type": "boolean"
+     },
+     "degraded_signals": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "deadline_hit": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "context",
+     "citations",
+     "used_tokens",
+     "omitted",
+     "degraded",
+     "degraded_signals",
+     "deadline_hit"
+    ]
+   },
+   "Collections": {
+    "type": "object",
+    "properties": {
+     "collections": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "name": {
+         "type": "string"
+        },
+        "documents": {
+         "type": "integer",
+         "minimum": 0
+        }
+       },
+       "required": [
+        "name",
+        "documents"
+       ]
+      }
+     },
+     "next": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "collections",
+     "next"
+    ]
+   },
+   "Documents": {
+    "type": "object",
+    "properties": {
+     "documents": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "doc_key": {
+         "type": "string"
+        },
+        "source": {
+         "type": "string"
+        },
+        "mime": {
+         "type": "string"
+        },
+        "pages": {
+         "type": "integer",
+         "minimum": 0
+        }
+       },
+       "required": [
+        "doc_key",
+        "source",
+        "mime",
+        "pages"
+       ]
+      }
+     },
+     "next": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "documents",
+     "next"
+    ]
+   },
+   "Document": {
+    "type": "object",
+    "properties": {
+     "doc_key": {
+      "type": "string"
+     },
+     "source": {
+      "type": "string"
+     },
+     "mime": {
+      "type": "string"
+     },
+     "pages": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "version": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "chunks": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "chunk_index": {
+         "type": "integer",
+         "minimum": 0
+        },
+        "section_id": {
+         "type": "string"
+        },
+        "text": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "chunk_index",
+        "section_id",
+        "text"
+       ]
+      }
+     },
+     "next_offset": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "minimum": 0
+     }
+    },
+    "required": [
+     "doc_key",
+     "source",
+     "mime",
+     "pages",
+     "version",
+     "chunks",
+     "next_offset"
+    ]
+   }
+  }
+ }
+}

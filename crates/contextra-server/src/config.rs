@@ -44,6 +44,11 @@ pub struct Config {
     /// Freigaben unabhängig von Gruppen und Schlüsseln.
     #[serde(default)]
     pub access: Access,
+    /// Herkünfte (`Origin`), von denen Browser anfragen dürfen, wörtlich wie
+    /// `https://chat.example.org`. Vorgabe: keine (DNS-Rebinding). Programme schicken keinen
+    /// `Origin` und brauchen keinen Eintrag.
+    #[serde(default)]
+    pub allowed_origins: BTreeSet<String>,
     /// Anmeldung (`D-243` Nr. 3). Ohne einen Weg darin startet der Server nicht.
     #[serde(default)]
     pub auth: AuthConfig,
@@ -79,8 +84,12 @@ pub struct Limits {
     pub max_connections: usize,
     /// Größte Länge des Suchtexts.
     pub max_query_bytes: usize,
-    /// Größtes `k`.
+    /// Größtes `k`, zugleich die größte Seite beim Auflisten.
     pub max_results: usize,
+    /// Größtes Token-Budget eines Kontexts.
+    pub max_context_tokens: usize,
+    /// Größte Antwort eines Lesevorgangs; darüber wird abgewiesen, nicht gekürzt.
+    pub max_response_bytes: usize,
     /// Zeit, die laufende Anfragen beim Beenden noch bekommen.
     pub shutdown_grace_ms: u64,
 }
@@ -94,6 +103,8 @@ impl Default for Limits {
             max_connections: 256,
             max_query_bytes: 4096,
             max_results: 50,
+            max_context_tokens: 16 * 1024,
+            max_response_bytes: 1024 * 1024,
             shutdown_grace_ms: 30_000,
         }
     }
@@ -405,12 +416,21 @@ impl Config {
             || l.max_connections == 0
             || l.max_query_bytes == 0
             || l.max_results == 0
+            || l.max_context_tokens == 0
+            || l.max_response_bytes == 0
             || self.purge_check_ms == 0
         {
             return invalid("alle Grenzen und purge_check_ms müssen größer als 0 sein".into());
         }
         if l.max_concurrent_requests > 10_000 || l.max_connections > 100_000 {
             return invalid("max_concurrent_requests oder max_connections zu groß".into());
+        }
+        if self
+            .allowed_origins
+            .iter()
+            .any(|o| !(o.starts_with("https://") || o.starts_with("http://")))
+        {
+            return invalid("allowed_origins: nur volle Herkünfte mit http(s)://".into());
         }
         if self
             .access

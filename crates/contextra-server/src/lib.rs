@@ -1,7 +1,8 @@
 //! # Contextra Server (Ring 4, `D-243` Nr. 1)
 //!
-//! Ein Prozess als einziger Besitzer der Stores: Er hält ihre Verzeichnissperren, beantwortet
-//! `GET /v1/health` und `POST /v1/search`, hält die Löschfristen (`B-761`) und endet geordnet.
+//! Ein Prozess als einziger Besitzer der Stores: Er hält ihre Verzeichnissperren, liest für
+//! seine Aufrufer über REST unter `/v1` und über MCP unter `/mcp` (`B-1203`, nur lesend), hält
+//! die Löschfristen (`B-761`) und endet geordnet.
 //! Er komponiert ausschließlich über die Fassade `contextra` (I-FAS-1); der Kern bekommt keinen
 //! Netzwerkport (`INV-EGRESS-1`).
 //!
@@ -15,8 +16,10 @@
 mod api;
 mod auth;
 pub mod config;
+mod mcp;
 mod net;
 mod oidc;
+mod ops;
 mod schedule;
 mod server;
 

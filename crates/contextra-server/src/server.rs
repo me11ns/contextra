@@ -157,10 +157,12 @@ impl Server {
         let app = Arc::new(App {
             stores: Arc::clone(&stores),
             access: config.access.clone(),
+            allowed_origins: config.allowed_origins.clone(),
             auth: Auth::new(&config.auth, oidc, Arc::clone(&clock)),
             limits: config.limits.clone(),
             clock,
             searches: Arc::new(Semaphore::new(config.limits.max_concurrent_requests)),
+            scans: Arc::new(Semaphore::new(config.limits.max_concurrent_requests)),
             schedule_alive: alive,
         });
         let net = tokio::spawn(crate::net::serve(

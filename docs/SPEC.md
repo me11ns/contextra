@@ -97,7 +97,7 @@ Abhängigkeiten zeigen in denselben oder einen niedrigeren Ring (`INV-LAYER-1`).
 | 2 | `contextra-infer-http` | Embeddings über `localhost` oder Unix-Socket |
 | 3 | `contextra-engine` | Collections, Vorfilter, Hybridsuche, Fusion, Packer, Löschkette, `_ctx.relations` |
 | 4 | `contextra`, `contextra-cli`, `contextra-mcp` | Fassade, CLI, MCP über stdio |
-| 4 | `contextra-server` | Ist: HTTP/TLS mit `/v1/health` und `/v1/search`, Fristtakt, Anmeldung (OIDC, Zugriffsschlüssel), Rechteabbildung. Soll: Quellenabgleich, Verwaltungsseite |
+| 4 | `contextra-server` | Ist: HTTP/TLS mit lesendem REST unter `/v1` und MCP unter `/mcp`, Fristtakt, Anmeldung (OIDC, Zugriffsschlüssel), Rechteabbildung. Soll: Quellenabgleich, Verwaltungsseite |
 | Tooling | `contextra-testkit`, `tests/arch`, `tests/e2e`, `contextra-bench`, `storebench` | Fehlerinjektion, Gates, Abnahme, Messung |
 
 ---
@@ -166,7 +166,7 @@ Abhängigkeiten zeigen in denselben oder einen niedrigeren Ring (`INV-LAYER-1`).
 | `INV-EGRESS-1` | Im Kern existiert kein Code-Pfad für Datenabfluss außerhalb von `localhost` / Unix-Socket. |
 | `INV-CFG-1` | Ungültige Konfigurationskombinationen verhindern den Start fail-closed; nie stille Degradation. |
 | `INV-CFG-2` | Es gibt keine Store-Konfiguration ohne Profil. |
-| `INV-ACL-1` | Im Server sieht niemand ein Dokument, auch nicht seine Existenz oder Trefferzahl, ohne ein passendes Recht (`D-243`). Belegt für `/v1/health` und `/v1/search` (`contextra-server/tests/anmeldung.rs`); Grenzen: `B-1253`, `B-1254`. |
+| `INV-ACL-1` | Im Server sieht niemand ein Dokument, auch nicht seine Existenz oder Trefferzahl, ohne ein passendes Recht (`D-243`). Belegt für alle lesenden Routen unter `/v1` und die MCP-Werkzeuge (`contextra-server/tests/anmeldung.rs`); Grenzen: `B-1253`, `B-1254`. |
 | `INV-SYNC-1` | **Soll (`B-1204`):** Ein nicht erreichbares Quellsystem ist nie ein Löschsignal; eine bestätigte Löschung in der Quelle ist immer eines. |
 
 ---
@@ -235,7 +235,7 @@ Jedes Signal ist einzeln abschaltbar; **reine Textsuche** ist ein vollwertiger B
 
 ## 7. Contextra Server (Soll, `D-243`)
 
-Gebaut sind Nr. 1, Nr. 3 und Nr. 4 (ohne sichtbaren Rückstand, `B-1256`), aus Nr. 2 `/v1/health` und `/v1/search`, aus Nr. 7 TLS, Zustandsprüfung, Herunterfahren und Fristtakt.
+Gebaut sind Nr. 1, Nr. 3 und Nr. 4 (ohne sichtbaren Rückstand, `B-1256`), aus Nr. 2 die lesenden Teile (REST: Zustand, Suche, Kontext, Collections, Dokumente; MCP: dieselben als Werkzeuge; §9.3), aus Nr. 7 TLS, Zustandsprüfung, Herunterfahren und Fristtakt.
 
 1. **Ein Prozess besitzt die Stores.** CLI-Befehle gegen einen laufenden Server gehen über die Schnittstelle.
 2. **REST** mit OpenAPI 3.1 unter `/v1`; innerhalb von `/v1` wird nur ergänzt. **MCP** über Streamable HTTP mit denselben Rechten, zuerst nur lesend.
@@ -301,7 +301,9 @@ Ein Store gehört genau einem Prozess. Skaliert wird über mehrere Stores je Man
   - Lesen: `contextra_search`, `contextra_recall`, `contextra_get`, `contextra_collections`, `contextra_explain`, `contextra_erase_status`, `contextra_erase_dry_run`, `contextra_hold_state`.
   - Schreiben (`--allow-write`): `contextra_insert`, `contextra_upsert`, `contextra_delete`, `contextra_create_collection`, `contextra_compact`.
   - Löschen (`--allow-erase`): `contextra_erase`, `contextra_purge`, `contextra_drop_collection`, `contextra_hold_set`, `contextra_hold_release`.
-- **REST und MCP über HTTP:** Soll, §7.
+- **REST (`contextra-server`, Ist):** `GET /v1/health`, `GET /v1/openapi.json` (OpenAPI 3.1), `POST /v1/search`, `POST /v1/context`, `GET /v1/collections`, `GET /v1/collections/{collection}/documents` und `…/{doc_key}`. Listen und Dokumente seitenweise; eine Antwort über `limits.max_response_bytes` wird abgewiesen, nie gekürzt. Eine Anfrage mit `Origin` außerhalb von `allowed_origins` endet mit 403.
+- **MCP über HTTP (`contextra-server`, `POST /mcp`, Ist):** Fassung `2026-07-28` zustandslos, dazu `2025-11-25` und `2025-06-18` ohne Sitzung. Nur Lesewerkzeuge: `contextra_search`, `contextra_recall`, `contextra_collections`, `contextra_documents`, `contextra_get`. Anmeldung und Rechte wie REST.
+- **Soll:** Quellen, Löschung, Hold, Personensuche und Protokoll an beiden Wegen (§7).
 
 ---
 
