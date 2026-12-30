@@ -1,6 +1,6 @@
 # D-245 — Produktausrichtung: versioniertes Gedächtnis für Agenten und Roboter
 
-**Status:** Angenommen 2026-12-30 (Weisung des Besitzers) · **Führend** für Produkt, Nicht-Ziele und Reihenfolge · **Ersetzt:** `D-240`, `D-244` · **Ändert:** `D-241`, `D-242`, `D-243` · **SPEC:** §2, §5, §6, §7
+**Status:** Angenommen 2026-12-30 (Weisung des Besitzers) · **Führend** für Produkt, Nicht-Ziele und Reihenfolge · **Ersetzt:** `D-240`, `D-244` · **Ändert:** `D-241`, `D-242`, `D-243` · **Geändert durch:** `D-248` (Module, Wellen, Historie je Sammlung), `D-247` (Verzweigung) · **SPEC:** §2, §5, §6, §7
 
 ## Kontext
 
@@ -20,16 +20,14 @@ Sensorrohdaten speichert es nicht; es verweist auf Aufzeichnungen (etwa MCAP). D
 
 | Stufe | Inhalt | Fertig, wenn |
 | --- | --- | --- |
-| **1 Zeitreise** | Lesen und Suchen je Sequenz öffentlich; `as_of(Zeit)` über Zeit→Sequenz; Aufbewahrung nach Zeitfenster und benannten Checkpoints, dauerhaft über Neustart; Verzweigung statt zerstörendem Restore | die Fälle A bis D des Versuchs sind auf `main` prüfende, grüne Tests |
+| **1 Zeitreise** | Lesen und Suchen je Sequenz öffentlich; `as_of(Zeit)` über Zeit→Sequenz; Historie je Sammlung mit Zeitfenster und benannten Checkpoints, dauerhaft über Neustart; Verzweigung statt zerstörendem Restore | die Fälle A bis D des Versuchs sind auf `main` prüfende, grüne Tests |
 | **2 Gedächtnis** | Herkunft (`Observation`, `Origin`), zeitlich gültige Graphkanten, Nachspielen von Entscheidungen, Python-Anbindung | ein Beispiel spielt eine Entscheidung mit dem damaligen Wissen nach |
-| **3 Sandbox** | begrenzte Ausführung auf einem Zweig | Stufe 2 fertig und ein benannter Anwendungsfall |
-| **4 KV-Cache** | Präfix-Wiederverwendung an einer Inferenz-Engine | Stufe 2 fertig und eine Messung zeigt Gewinn gegenüber dem Cache der Engine |
 
-Die Robotik ist ein Profil desselben Kerns. Echtzeitzusagen gibt es keine.
+Alle weiteren Fähigkeiten, auch Sandbox und KV-Cache, kommen als Module in Wellen zurück (`D-248`); ihre früheren Einstiegskriterien sind aufgehoben. Die Robotik ist ein Profil desselben Kerns (`Edge` unterstützt, `Micro` experimentell, `D-192`). Echtzeitzusagen gibt es keine.
 
 ### 3. Löschen und Historie
 
-Historie ist Teil des Produkts, Löschen bleibt stärker: Eine ausdrückliche Löschung entfernt alle Fassungen, auch in Checkpoints und Zweigen. Eine historische Abfrage meldet das Gelöschte als gelöscht und liefert nie still eine alte Fassung. Die harte Regel „nie Löscherfolg ohne Nachweis“ und die Tests zu `L-1` bis `L-9` gelten unverändert.
+Historie ist Teil des Produkts (je Sammlung wählbar, Standard aus), Löschen bleibt stärker: `erase` entfernt alle Fassungen, auch in Checkpoints und Zweigen; `delete` wirkt ebenfalls in der ganzen Familie. Eine historische Abfrage meldet das Gelöschte als gelöscht und liefert nie still eine alte Fassung. Die harte Regel „nie Löscherfolg ohne Nachweis“ und die Tests zu `L-1` bis `L-9` gelten unverändert.
 
 ### 4. Speicherkern
 
@@ -37,7 +35,7 @@ Das Einfrieren aus `D-241` endet für das, was Stufe 1 braucht. Der Rückbau von
 
 ### 5. Angehalten
 
-Server, Konnektoren, Personensuche, Rechteabgleich, Pilotangebot, Preise und Fachanwalt (`D-240`, `D-243`, `D-244`) ruhen. Der vorhandene Code bleibt und muss grün bleiben; entfernt wird er nur auf ausdrückliche Weisung. „DSGVO-Löschung“ ist eine Eigenschaft, kein Verkaufsziel.
+Server, Konnektoren, Personensuche, Rechteabgleich, Pilotangebot, Preise und Fachanwalt (`D-240`, `D-243`, `D-244`) ruhen. Der vorhandene Code bleibt und muss grün bleiben; entfernt wird er nur auf ausdrückliche Weisung. „DSGVO-Löschung“ ist eine Eigenschaft, kein Verkaufsziel. Die externe Prüfung von Rechten und Löschweg (`B-1226`) ruht **nicht**: Sie bleibt Bedingung für Version 1.0, ohne Auftrag an einen Fachanwalt.
 
 Aufgehoben sind die Streichung der Robotik- und Kognitionstypen (`B-1210`) und der Profile `Micro` und `Edge` (`B-1211`).
 
@@ -47,7 +45,7 @@ Aufgehoben sind die Streichung der Robotik- und Kognitionstypen (`B-1210`) und d
 
 ## Risiken
 
-Ein Autor, ein Jahr mit mehreren Richtungswechseln. Gegen den nächsten: Stufe 1 bis 2027-02-28; danach Gespräche mit mindestens fünf Entwicklern von Agenten oder Robotern, bevor Stufe 3 beginnt. Vergleichbare Arbeiten (etwa eMEM auf SQLite) sind vor Stufe 2 zu prüfen.
+Ein Autor, ein Jahr mit mehreren Richtungswechseln. Gegen den nächsten: Stufe 1 bis 2027-02-28; danach Gespräche mit mindestens fünf Entwicklern von Agenten oder Robotern. Vergleichbare Arbeiten (etwa eMEM auf SQLite) sind vor Stufe 2 zu prüfen.
 
 ## Abnahme
 

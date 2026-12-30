@@ -50,12 +50,14 @@ cargo test -p contextra-store --features fault-injection --test fault --locked
 
 ---
 
-## Stufen (Soll, [`D-245`](docs/entscheidungen/D-245-versioniertes-gedaechtnis.md))
+## Stufen und Module (Soll, [`D-245`](docs/entscheidungen/D-245-versioniertes-gedaechtnis.md), [`D-248`](docs/entscheidungen/D-248-modularer-aufbau.md))
 
-1. **Zeitreise:** Lesen und Suchen je Sequenz, `as_of`, dauerhafte Aufbewahrung, Verzweigung.
+1. **Zeitreise:** Lesen und Suchen je Sequenz, `as_of`, Historie je Sammlung (Standard aus), Verzweigung ([`D-247`](docs/entscheidungen/D-247-verzweigung.md), vorläufig).
 2. **Gedächtnis:** Herkunft, zeitlich gültige Graphkanten, Nachspielen von Entscheidungen, Python-Anbindung.
-3. **Sandbox:** begrenzte Ausführung auf einem Zweig.
-4. **KV-Cache:** nur bei gemessenem Gewinn.
+
+Die Fähigkeiten kommen als getrennte Crates mit eigenem, standardmäßig ausgeschaltetem Feature zurück: Welle 1 `sandbox`, `kvcache`; Welle 2 `checkpoint`, `graph`; Welle 3 `branch`, `agent`, `python`; Welle 4 `cognition`, `router`, `adapt`, `infer-onnx`, `infer-candle`. **Keines davon ist auf `main` vorhanden.**
+
+Profile: `Standard`, `Regulated` und `Edge` werden unterstützt (`Edge` noch nicht abgenommen), `Micro` ist experimentell. Version 1.0 setzt eine externe Prüfung von Rechten und Löschweg voraus.
 
 ---
 
@@ -68,7 +70,7 @@ cargo test -p contextra-store --features fault-injection --test fault --locked
 | [`docs/SPEC-IMPL-8R.md`](docs/SPEC-IMPL-8R.md) | Anleitung für den Rückbau von `CSG2` |
 | [`BACKLOG.md`](BACKLOG.md) | Roadmap, Lücken und Aufträge über mehrere Crates; übrige Arbeit je Crate |
 | [`docs/WORKSPACE_MAP.md`](docs/WORKSPACE_MAP.md) | Automatisch generierte Crate-, Abhängigkeits- und Feature-Karte |
-| [`docs/ENTSCHEIDUNGEN.md`](docs/ENTSCHEIDUNGEN.md) | Entscheidungsregister Rev. 30, führend `D-245` |
+| [`docs/ENTSCHEIDUNGEN.md`](docs/ENTSCHEIDUNGEN.md) | Entscheidungsregister Rev. 30, führend `D-245`, `D-248` |
 | [`docs/research/INDEX.md`](docs/research/INDEX.md) | Verzeichnis der Recherchen (informativ) |
 | [`AGENTS.md`](AGENTS.md) | Arbeits- und Code-Regeln für Entwicklung und LLM-Sessions |
 | [`tools/README.md`](tools/README.md) | Leitfaden für Benchmarks, Gates und Audit-Skripte |

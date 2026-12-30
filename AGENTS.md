@@ -2,11 +2,12 @@
 
 Gemeinsame Quelle für Antigravity-CLI (liest diese Datei) und Claude Code (importiert sie in `CLAUDE.md`).
 
-**Contextra** (`D-245`): eingebettetes, versioniertes Gedächtnis für Agenten und Roboter, offline auf dem Gerät, als Rust-Bibliothek `contextra` und Binary mit CLI und MCP. Code-Kommentare, Doku und Commits sind deutsch.
+**Contextra** (`D-245`): eingebettetes, versioniertes Gedächtnis für Agenten und Roboter, offline auf dem Gerät, als Rust-Bibliothek `contextra` und Binary mit CLI und MCP, modular aufgebaut (`D-248`). Code-Kommentare, Doku und Commits sind deutsch.
 
 ## Prioritäten
 
-1. Stufe 1 Zeitreise (`SPEC §11`, Roadmap in [`BACKLOG.md`](BACKLOG.md)): Lesen und Suchen je Sequenz, `as_of`, dauerhafte Aufbewahrung, Verzweigung.
+1. Stufe 1 Zeitreise (`SPEC §11`, Roadmap in [`BACKLOG.md`](BACKLOG.md)): Lesen und Suchen je Sequenz, `as_of`, dauerhafte Aufbewahrung je Sammlung, Verzweigung (`D-247`, vorläufig).
+   Daneben die Module der Wellen 1 bis 4 (`D-248`): eigene Crate, Feature standardmäßig aus, bei Datenhaltung mit Löschtest. `D-248` ist der Auftrag für diese Crates.
 2. Der Speicherkern ist für das offen, was Stufe 1 braucht (`D-245` Nr. 4), sonst nur Datenverlust, Löschfehler, Sicherung und Entfernen von Code. Server und Konnektoren ruhen, bleiben aber grün.
 3. **Nie Löscherfolg ohne Nachweis.** Ist und Soll trennen, Garantiegrenze `SPEC §9.2` Nr. 7 nicht überschreiten. Tests zu `L-1` bis `L-9` (`SPEC §9.2.1`) nie schwächen. `delete` blendet nur logisch aus (`Retired`); physisch löscht erst `erase(…, Purged)`.
 

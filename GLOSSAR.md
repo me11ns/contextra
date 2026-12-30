@@ -130,7 +130,9 @@ Contextra ist als Workspace aus vielen Crates aufgebaut. Die Crates sind in Ring
 | **Sequenzierung** (`CommitSeq`) | Jeder Commit-Batch bekommt eine streng wachsende Nummer. Sie ist die einzige Zeitachse der Datenbank. | `contextra-types/src/ids.rs` | Ist |
 | **`TimeIndex`** | Zuordnung von Commit-Zeitpunkten zu `CommitSeq` (`resolve_time_at`). Grundlage für `as_of`, das öffentlich noch fehlt. | `contextra-store/src/time_index.rs`, SPEC §11 | Teilweise |
 | **Checkpoint** | Benannter, dauerhaft aufbewahrter Stand. Im Code gibt es nur unbenannte Pins (`pin_checkpoint`, Datei `PINS`). | SPEC §11 | Teilweise |
-| **Verzweigung** | Neue Linie ab einer Sequenz oder einem Checkpoint, ohne die Hauptlinie zu ändern. | SPEC §11.4 | Soll |
+| **Verzweigung** | Eigene Sammlung, kopiert vom Stand einer Sequenz oder eines Checkpoints; die Wurzel bleibt unverändert, `erase` und `delete` wirken in der ganzen Familie. Vorläufig (`D-247`). | SPEC §11.7 | Soll |
+| **Historie je Sammlung** | Wählbare Aufbewahrung überschriebener Fassungen, Standard aus. Nur dort geht ein Pin oder Checkpoint der Löschfrist vor. | SPEC §11.4 | Soll |
+| **Modul** | Eigene Crate mit gleichnamigem, standardmäßig ausgeschaltetem Feature (`D-248`). | SPEC §3.2 | Soll |
 | **Restore** | Zerstörendes Zurücksetzen auf einen älteren Stand gibt es nicht; an seine Stelle tritt die Verzweigung. | SPEC §11 | Entfernt |
 
 ---

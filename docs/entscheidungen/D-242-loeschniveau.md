@@ -1,8 +1,8 @@
 # D-242 — Löschniveau: was Pflicht ist, was hilft und was Überbau war
 
-**Status:** Angenommen 2026-12-29 · **Ersetzt:** `D-216` · **Ändert:** `D-193`, `D-203`, `D-224`, `D-229` · **SPEC:** §9.1, §9.2, §9.2.1 · **Geändert durch:** `D-245` (Löschen geht vor Historie, Löschung ist Eigenschaft statt Verkaufsziel)
+**Status:** Angenommen 2026-12-29 · **Ersetzt:** `D-216` · **Ändert:** `D-193`, `D-203`, `D-224`, `D-229` · **SPEC:** §9.1, §9.2, §9.2.1 · **Geändert durch:** `D-245` (Löschen geht vor Historie, Löschung ist Eigenschaft statt Verkaufsziel), `D-247` und `D-248` (Historie je Sammlung, Zweige)
 
-Technische Einordnung, keine Rechtsberatung. Die anwaltliche Prüfung steht aus (`D-240` Nr. 8).
+Technische Einordnung, keine Rechtsberatung. Ein Fachanwalt ist nicht beauftragt. Eine externe Prüfung von Rechten und Löschweg ist Bedingung für Version 1.0 (`B-1226`).
 
 ## Kontext
 
@@ -41,6 +41,10 @@ Verschlüsselung im Ruhezustand, Schlüssel je Dokument (`D-229`) als Ergänzung
 ### Reihenfolge
 
 Die Löschkette verliert den Vorrang vor allem anderen. Vorrang haben Rechte, Löschliste mit Nachlauf und Löschabgleich, zusammen mit dem Server. Bestehende Tests zu `L-1` bis `L-9` bleiben und dürfen nicht schwächer werden; neue Härtung entsteht nur für einen belegten Fehler.
+
+## Historie und Zweige (`D-247`, `D-248`, Soll)
+
+Je Sammlung wählbare Historie (Standard aus) ist die einzige Ausnahme von der Löschfrist für überschriebene Fassungen. `erase` und `delete` wirken im Hauptstand und in allen Zweigen; historische Abfragen zeigen Gelöschtes nie.
 
 ## Grenzen
 

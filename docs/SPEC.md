@@ -2,7 +2,7 @@
 
 *Stand: 2026-12-30 · Code-Basis: `feba21a1d` · Entscheidungsregister: [`docs/ENTSCHEIDUNGEN.md`](ENTSCHEIDUNGEN.md) (Rev. 30) · Technik des Speicherkerns: [`docs/SPEC-IMPL-8R.md`](SPEC-IMPL-8R.md)*
 
-*v12.0 richtet den Vertrag auf das versionierte Gedächtnis aus (`D-245`). Server, Konnektoren und Verteilung ruhen (§7, §8); Versionen und Zeit stehen in §11.*
+*v12.0 richtet den Vertrag auf das versionierte Gedächtnis aus (`D-245`), modular aufgebaut (`D-248`), mit Verzweigung nach `D-247` (vorläufig). Server, Konnektoren und Verteilung ruhen (§7, §8); Versionen und Zeit stehen in §11.*
 
 > **Evidenz-Legende (verbindlich in allen Dokumenten):**
 > - **Verifiziert:** Kompiliert und durch echten Test-/Werkzeuglauf belegt.
@@ -19,7 +19,7 @@
 Bei Widerspruch gewinnt die niedrigere Rangzahl:
 
 1. **`docs/SPEC.md`** — Architektur-, Produkt- und Engineering-Vertrag.
-2. **`docs/ENTSCHEIDUNGEN.md`** mit den Dateien unter `docs/entscheidungen/`; führend ist `D-245`. [`docs/SPEC-IMPL-8R.md`](SPEC-IMPL-8R.md) gilt nur für den Rückbau von `CSG2`. Ältere Kennungen: [`docs/entscheidungen/00-historische-kennungen.md`](entscheidungen/00-historische-kennungen.md).
+2. **`docs/ENTSCHEIDUNGEN.md`** mit den Dateien unter `docs/entscheidungen/`; führend sind `D-245` und `D-248`. [`docs/SPEC-IMPL-8R.md`](SPEC-IMPL-8R.md) gilt nur für den Rückbau von `CSG2`. Ältere Kennungen: [`docs/entscheidungen/00-historische-kennungen.md`](entscheidungen/00-historische-kennungen.md).
 3. **`capabilities.toml`** — Ringe, Reifegrade, Unsafe-Inseln und erlaubte Kanten, erzwungen durch `tests/arch`.
 4. **`BACKLOG.md`** in der Wurzel und je Crate (`D-194`): die einzige Stelle für offene Arbeit.
 5. **Code am HEAD mit grünen Tests** sowie die erzeugte **`docs/WORKSPACE_MAP.md`**.
@@ -58,29 +58,32 @@ Keine Sensorrohdaten (verwiesen wird auf Aufzeichnungen, etwa MCAP) und keine Ec
 
 | Zielkonflikt | Lösung |
 | --- | --- |
-| **Historie gegen Löschung** | Löschen gewinnt: Es entfernt alle Fassungen, auch in Checkpoints und Zweigen (§11.5). |
+| **Historie gegen Löschung** | Löschen gewinnt: `erase` und `delete` wirken im Hauptstand und in allen Zweigen; Historie zeigt Gelöschtes nie (§11.5). |
 | **Sicherung gegen Löschung** | Löschliste außerhalb des Datenverzeichnisses, Nachlauf vor dem ersten Lesen (`D-193`). |
 | **Zusammenfassungen gegen Löschung** | `derived_from` ist Pflicht; das Löschen der Quelle löscht Ableitungen mit (`D-205`). |
 | **Aufbewahrungspflicht gegen Löschung** | Hold: gesperrt statt gelöscht, danach nachgeholt (`D-231`). |
 | **Offenheit gegen Rechte** | Bibliothek: Dokument ohne Label ist im Mandanten sichtbar. Server (ruhend): ohne Recht unsichtbar (`D-243`). |
 | **Schlanker Kern gegen Funktionsumfang** | HTTP, Anmeldung und Konnektoren liegen in Ring 4 oder in getrennten Prozessen, nie im Kern. |
 
-### 2.4 Freigabestufen, Lieferform und Lizenz (`D-245` Nr. 2)
+### 2.4 Freigabestufen, Module, Lieferform und Lizenz (`D-245` Nr. 2, `D-248`)
 
-| Stufe | Inhalt | Fertig, wenn |
+Alle Fähigkeiten kommen als getrennte Module (§3.2) in Wellen zurück. **Soll:** Keines davon ist auf `main` vorhanden.
+
+| Welle | Inhalt | Stufe (`D-245`) |
 | --- | --- | --- |
-| **1 Zeitreise** | §11 | Fälle A bis D (§11.6) sind grüne, prüfende Tests auf `main` |
-| **2 Gedächtnis** | Herkunft (`Observation`, `Origin`), zeitlich gültige Graphkanten, Nachspielen von Entscheidungen, Python-Anbindung | ein Beispiel spielt eine Entscheidung mit dem damaligen Wissen nach |
-| **3 Sandbox** | begrenzte Ausführung auf einem Zweig | Stufe 2 fertig und ein benannter Anwendungsfall |
-| **4 KV-Cache** | Präfix-Wiederverwendung an einer Inferenz-Engine | Stufe 2 fertig und eine Messung zeigt Gewinn gegenüber dem Cache der Engine |
+| 0 | Kern: Pins, Historiengrenze, Lesen je Sequenz, `as_of` | 1 Zeitreise |
+| 1 | Historie je Sammlung; `sandbox`, `kvcache` | 1 und vorgezogen |
+| 2 | `checkpoint`, `graph` | 1 und 2 |
+| 3 | `branch`, `agent`, `python` | 1 und 2 |
+| 4 | `cognition`, `router`, `adapt`, `infer-onnx`, `infer-candle` | 2 und später |
 
-Stufe 1 bis 2027-02-28; danach Gespräche mit mindestens fünf Entwicklern von Agenten oder Robotern, bevor Stufe 3 beginnt. Vergleichbare Arbeiten (etwa eMEM auf SQLite) sind vor Stufe 2 zu prüfen.
+**Stufe 1** ist fertig, wenn die Fälle A bis D (§11.6) grüne, prüfende Tests auf `main` sind (bis 2027-02-28). **Stufe 2** ist fertig, wenn ein Beispiel eine Entscheidung mit dem damaligen Wissen nachspielt; vorher sind vergleichbare Arbeiten (etwa eMEM auf SQLite) zu prüfen. Eigene Einstiegskriterien für Sandbox und KV-Cache gibt es nicht (`D-248`). Nach Stufe 1 folgen Gespräche mit mindestens fünf Entwicklern von Agenten oder Robotern.
 
 - **Lizenz (`D-172`):** **Ist:** `AGPL-3.0-only OR LicenseRef-Contextra-Commercial` ([`LICENSE`](../LICENSE), [`COMMERCIAL.md`](../COMMERCIAL.md)). Fassungen vor dem 2026-12-22 bleiben unter `MIT OR Apache-2.0` nutzbar.
 
 ### 2.5 Einsatzprofile (`DeploymentProfile`, `D-192`)
 
-Werte und Prüfregeln für `Standard` und `Regulated` stehen in `D-192`. Ungültige Kombinationen scheitern in `ContextraBuilder::build()` (`INV-CFG-1`). `Micro` und `Edge` bleiben im Code wählbar; ihre Streichung ist aufgehoben (`D-245` Nr. 5), geprüfte Werte gibt es für sie nicht.
+`Standard`, `Regulated` und `Edge` sind unterstützte Profile, `Micro` bleibt experimentell und ohne Zusage (`D-192`). **Ist:** Alle vier sind im Code wählbar; die Abnahme von `Edge` steht aus (`B-796`). Werte und Prüfregeln: `D-192`. Ungültige Kombinationen scheitern in `ContextraBuilder::build()` (`INV-CFG-1`).
 
 ---
 
@@ -108,6 +111,16 @@ Abhängigkeiten zeigen in denselben oder einen niedrigeren Ring (`INV-LAYER-1`).
 | 4 | `contextra`, `contextra-cli`, `contextra-mcp` | Fassade, CLI, MCP über stdio |
 | 4 | `contextra-server` | Ruhend (`D-245`). Ist: HTTP/TLS mit lesendem REST unter `/v1` und MCP unter `/mcp`, Fristtakt, Anmeldung, Rechteabbildung, Abgleich einer Dateifreigabe |
 | Tooling | `contextra-testkit`, `tests/arch`, `tests/e2e`, `contextra-bench`, `storebench` | Fehlerinjektion, Gates, Abnahme, Messung |
+
+### 3.2 Module (`D-248`, Soll)
+
+1. Jedes Modul ist eine eigene Crate und hängt nur von `contextra-types`, `contextra-ports` und dem Nötigsten ab; der Kern hängt nie von ihr ab. Ein neuer Trait nur, wenn der Kern das Modul rufen muss.
+2. Einbindung über ein gleichnamiges Feature der Fassade, **standardmäßig aus**. Ohne Feature kompiliert keine Abhängigkeit des Moduls mit (`tests/arch`, `B-955`).
+3. Eigener Konfigurationstyp mit `Default`, Prüfung beim Bauen (ablehnen statt klemmen), Obergrenzen für jede Menge im Speicher und auf der Platte.
+4. Wer Daten hält, nimmt an `erase` und Löschfrist teil; ohne Löschtest wird das Modul nicht übernommen.
+5. Abnahme: baut allein, mit und ohne Feature; Tests grün; Eintrag in `capabilities.toml` und `docs/WORKSPACE_MAP.md`.
+
+Nicht zurückgeholt werden `erasure`, `audit-export`, `avv-generator` und `license`. Was das Löschen braucht, etwa das Zweigregister und der Löschfächer (§11.7), liegt im Kern.
 
 ---
 
@@ -163,7 +176,7 @@ Abhängigkeiten zeigen in denselben oder einen niedrigeren Ring (`INV-LAYER-1`).
 | `INV-DELETE-2` | Die Löschsperre wird bei jedem Zugriff live geprüft; `erase` wirkt sofort auch auf laufende Snapshots (`D-209`). |
 | `INV-DELETE-3` | `erase(Purged)` meldet Erfolg nur nach beanstandungsfreier Prüfung mit genannter Grundlage (§9.2). |
 | `INV-DELETE-4` | Nach `Purged` nennt kein gültiges Manifest eine Datei mit gelöschten Daten. |
-| `INV-DELETE-5` | Zurückgezogene Daten sind spätestens zur Löschfrist des Profils physisch entfernt. |
+| `INV-DELETE-5` | Zurückgezogene Daten sind in jeder Sammlung, überschriebene Fassungen in Sammlungen ohne eingeschaltete Historie (§11.4) spätestens zur Löschfrist des Profils physisch entfernt. |
 | `INV-DELETE-7` | Nach einer Rücksicherung werden spätere Löschungen ausgeführt, bevor gelesen werden kann (`D-193`); Voraussetzung ist eine Löschliste, die nicht mit zurückgesetzt wird. |
 | `INV-VEC-DEL-1` | Nach Vektor-Löschung mit HNSW-Reparatur zeigt kein Ghost-Pointer auf eine gelöschte ID. |
 | `INV-SEARCH-1` | Alle Signale einer Anfrage lesen denselben gepinnten `CommitSeq`. |
@@ -202,7 +215,7 @@ Reihenfolge beim Öffnen: `.dirlock` → Dateisystemprüfung → Schlüssel → 
 
 ### 5.4 Löschfrist im Kern (`D-227`)
 
-Die Frist zählt ab der Wanduhrzeit des Retire-Commits, auch über Neustarts; die Fristuhr läuft nie zurück. Grabsteine und überschriebene Fassungen verschwinden durch Verdichtung nach 7 Tagen, in `Regulated` nach 24 Stunden. Ohne laufenden Prozess gibt es keine Zusage. Das Verhältnis dieser Frist zur Aufbewahrung von Historie regelt §11.4. Die alte Generation nach `CompactCutover` erfasst die Frist nicht (`B-599`).
+Die Frist zählt ab der Wanduhrzeit des Retire-Commits, auch über Neustarts; die Fristuhr läuft nie zurück. Grabsteine und überschriebene Fassungen verschwinden durch Verdichtung nach 7 Tagen, in `Regulated` nach 24 Stunden. Ohne laufenden Prozess gibt es keine Zusage. Überschriebene Fassungen in Sammlungen mit eingeschalteter Historie sind davon nach §11.4 ausgenommen (**Soll**). Die alte Generation nach `CompactCutover` erfasst die Frist nicht (`B-599`).
 
 ### 5.5 Migration
 
@@ -287,7 +300,7 @@ Ein Store gehört genau einem Prozess. Weitere Verteilung ist nicht geplant.
 | `L-1` | Jede Löschprüfung läuft verschlüsselt **und** unverschlüsselt. |
 | `L-2` | Sie gilt im selben Prozess, nach Neustart und nach `SIGKILL` an jeder Schreib- und Entfernungsstelle: entweder `Purged` ohne Rest oder ein sichtbar offener Auftrag, der fortgesetzt wird. |
 | `L-3` | Erfasst sind alle aktiven Dateien: WAL, Tabellen, `MANIFEST`, Katalog, Text- und Vektordaten, `IndexCache`, Altfassungen, Ableitungen sowie Temp-, Quarantäne-, Verlust- und `orphan`-Verzeichnisse. Die Bytesuche hat je Schicht eine Positivkontrolle. |
-| `L-4` | Die Löschfrist (`INV-DELETE-5`) gilt auch für zurückgezogene Daten und Altfassungen, über Neustarts und bei ruhendem Store (Test mit simulierter Uhr). |
+| `L-4` | Die Löschfrist (`INV-DELETE-5`) gilt für zurückgezogene Daten in jeder Sammlung und für Altfassungen in Sammlungen ohne eingeschaltete Historie (§11.4), über Neustarts und bei ruhendem Store (Test mit simulierter Uhr). |
 | `L-5` | Nie Erfolg ohne Nachweis: Fassade, CLI und MCP melden `Purged` nur nach dem Siegel und nennen die Grundlage (`D-226`). Im Klartextspeicher ist „nicht prüfbar“ oder „Scan steht aus“ nie `Purged`; `basis=seal` nur verschlüsselt oder nach verlorenem Scan. |
 | `L-6` | Verschlüsselung und Löschung sind über Bibliothek, CLI und MCP nutzbar. |
 | `L-7` | Schlüsselwiderruf macht die Datensätze des Dokuments unlesbar, auch in einer vorher kopierten Datei ohne Schlüsselmedium. Er ergibt nie allein `Purged`. |
@@ -320,7 +333,9 @@ Ein Store gehört genau einem Prozess. Weitere Verteilung ist nicht geplant.
 
 ### 10.2 Release-Gates
 
-**Gate Stufe 1:** Fälle A bis D (§11.6) grün, die Löschkriterien `L-1` bis `L-10` gelten auch für Historie, CI auf `main` grün.
+**Gate Stufe 1:** Fälle A bis D (§11.6) grün, die Löschkriterien `L-1` bis `L-10` gelten auch für Historie und Zweige, CI auf `main` grün.
+
+**Gate je Modul (§3.2):** baut allein, mit und ohne Feature; Tests grün; bei Datenhaltung ein Löschtest.
 
 **Gate A (Version 1.0), zusätzlich:**
 
@@ -331,6 +346,7 @@ Ein Store gehört genau einem Prozess. Weitere Verteilung ist nicht geplant.
 | A-3 | Suche blockiert den Executor nicht; Vorfilter ohne Verlust gegen erschöpfende Suche | `D-198`, `D-202` |
 | A-4 | Suchgüte auf deutschem Testsatz gemessen und veröffentlicht | `B-1069` |
 | A-9 | `L-1` bis `L-10` grün, inkl. Rot-Probe | `B-1003` |
+| A-10 | Externe Prüfung von Rechten und Löschweg, ohne offene Befunde der Priorität P0 (ohne Auftrag an einen Fachanwalt) | `B-1226` |
 
 ---
 
@@ -353,26 +369,36 @@ Die Fassade liest und sucht an einer genannten `CommitSeq`. Alle Signale, Filter
 
 `as_of` löst die Zeit über Zeit→Sequenz auf den letzten Commit mit Zeitstempel ≤ Zeit auf und liest wie in §11.2. Die Abbildung übersteht Neustarts. Liegt die Zeit vor dem ersten bekannten Commit, ist das ein Fehler. Eine später geschriebene Fassung erscheint nie.
 
-### 11.4 Aufbewahrung und Verzweigung (Soll)
+### 11.4 Historie je Sammlung und Aufbewahrung (Soll)
 
-- Historie bleibt nach **Zeitfenster** und **benannten Checkpoints** erhalten, dauerhaft über Neustart und Verdichtung. Die Einstellung selbst ist dauerhaft.
-- Außerhalb davon darf die Verdichtung Fassungen entfernen; die Abfrage meldet den Stand dann als nicht verfügbar.
-- **Verzweigung statt zerstörendem Restore:** Ein Zweig beginnt an einer Sequenz oder einem Checkpoint; Schreiben im Zweig ändert die Hauptlinie nicht.
-- **Vor der Umsetzung zu entscheiden:** `L-4` und `INV-DELETE-5` verlangen heute auch für Altfassungen die Entfernung nach der Löschfrist. Die Aufbewahrung widerspricht dem für überschriebene Fassungen. Bis eine Entscheidung das regelt, gilt `L-4` unverändert; kein Test wird angepasst.
+- Historie ist **je Sammlung wählbar, Standard aus**. Die Einstellung ist dauerhaft.
+- **Aus:** `L-4` und `INV-DELETE-5` gelten auch für überschriebene Fassungen. Ein Pin oder Checkpoint geht der Löschfrist nicht vor.
+- **Ein:** Überschriebene Fassungen bleiben nach **Zeitfenster** oder **benanntem Checkpoint** erhalten, dauerhaft über Neustart und Verdichtung; ein Pin oder Checkpoint geht hier der Löschfrist vor. Fällt eine Fassung aus beidem, gilt die Löschfrist wieder.
+- Außerhalb des Aufbewahrten darf die Verdichtung Fassungen entfernen; die Abfrage meldet den Stand dann als nicht verfügbar.
+- Die Ausnahme gilt nie für Zurückgezogenes oder ausdrücklich Gelöschtes. Bis die Einstellung gebaut ist, hat keine Sammlung Historie und `L-4` gilt überall; kein bestehender Test wird angepasst.
+- Die Umsetzungsform ist vorläufig, bis der Entwurf aus `contextra-storage` geprüft ist (`B-1232`).
 
 ### 11.5 Löschen geht vor Historie (Soll)
 
-Eine ausdrückliche Löschung entfernt **alle Fassungen**, auch in Checkpoints und Zweigen. Eine historische Abfrage meldet das Gelöschte als gelöscht und liefert nie still eine alte Fassung. `L-1` bis `L-9` (§9.2.1) und die Garantiegrenze (§9.2 Nr. 7) gelten unverändert für jede aufbewahrte Fassung. Ob auch `delete` (`Retired`) historische Abfragen ausblendet, ist vor der Umsetzung festzulegen.
+Ausdrückliches Löschen (`erase`) entfernt **alle Fassungen**, auch in Checkpoints und Zweigen; Zurückziehen (`delete`) wirkt ebenso im Hauptstand und in allen Zweigen, auch wenn es in einem Zweig ausgeführt wird, und behält seine Löschfrist. Eine historische Abfrage meldet das Gelöschte als gelöscht und liefert nie still eine alte Fassung. `L-1` bis `L-9` (§9.2.1) und die Garantiegrenze (§9.2 Nr. 7) gelten unverändert für jede aufbewahrte Fassung. Historische Abfragen zeigen auch Zurückgezogenes nie.
 
 ### 11.6 Abnahme Stufe 1
 
-Als prüfende Tests auf `main`: **A** Lesen, Suchen und `as_of` liefern nach einem Überschreiben die alte Fassung. **B** Verdichtung erhält Fassungen in Zeitfenster und Checkpoint und darf andere entfernen. **C** Nach neueren Commits führt der Weg zu einem alten Stand über einen Zweig, ohne die Hauptlinie zu ändern. **D** Nach Checkpoint, Neustart und Verdichtung ist die alte Fassung lesbar.
+Als prüfende Tests auf `main`, in Sammlungen mit eingeschalteter Historie: **A** Lesen, Suchen und `as_of` liefern nach einem Überschreiben die alte Fassung. **B** Verdichtung erhält Fassungen in Zeitfenster und Checkpoint und darf andere entfernen. **C** Nach neueren Commits führt der Weg zu einem alten Stand über einen Zweig, ohne die Hauptlinie zu ändern. **D** Nach Checkpoint, Neustart und Verdichtung ist die alte Fassung lesbar.
+
+### 11.7 Zweige (`D-247`, vorläufig — Prüfung contextra-storage offen; Soll)
+
+- Ein Zweig ist eine eigene Sammlung, kopiert vom Stand einer Sequenz oder eines Checkpoints; Lesen fällt nie auf die Wurzel zurück. Gemeldet wird beim Anlegen nur die Zahl ausgelassener Dokumente.
+- Standard: höchstens 8 Zweige je Wurzel und Tiefe 1; konfigurierbar bis zur festen Obergrenze 64 und Tiefe 4 [P].
+- `erase`, `delete`, Hold und Rechteänderungen wirken auf die ganze Familie (Wurzel und Zweige).
+- Ein Store mit Zweigen lehnt ältere Programmversionen beim Öffnen ab (Formatgate).
+- Zusammenführen ist Nicht-Ziel bis auf Weiteres.
 
 ---
 
 ## Anhang A: Kernkonstanten (einzige Quelle: `contextra-types`, `R-14`)
 
-Werte für Format 9S entfallen mit `B-1210`; der Code trägt sie bis dahin noch. `Micro` und `Edge` bleiben (§2.5).
+Werte für Format 9S entfallen mit `B-1210`; der Code trägt sie bis dahin noch. `Micro` (experimentell) und `Edge` bleiben (§2.5).
 
 | Name | Wert | Status | Begründung |
 | --- | --- | --- | --- |

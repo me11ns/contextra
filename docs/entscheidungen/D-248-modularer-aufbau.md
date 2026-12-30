@@ -1,6 +1,6 @@
 # D-248 — Modularer Aufbau und Rückholung der Fähigkeiten
 
-**Status:** Angenommen 2026-12-30 (Weisung und Antworten des Besitzers) · **Ändert:** `D-245` Nr. 2 und 3 · **SPEC:** §3, §9, §11
+**Status:** Angenommen 2026-12-30 (Weisung und Antworten des Besitzers) · **Ändert:** `D-245` Nr. 2 und 3 · **Ergänzt durch:** `D-247` · **SPEC:** §2.4, §3.2, §9, §11
 
 ## Kontext
 
@@ -30,8 +30,13 @@ Nicht zurückgeholt werden die DSGVO-Produktteile (`erasure`, `audit-export`, `a
 ## Historie und Löschen
 
 - **Historie je Sammlung wählbar.** Standard: aus; `L-4` gilt wie bisher auch für überschriebene Fassungen. Eingeschaltet bleiben überschriebene Fassungen nach Fenster oder Checkpoint erhalten, ohne Löschfrist.
-- **Ausdrückliches Löschen geht immer vor** und entfernt alle Fassungen, im Hauptstand **und in allen Zweigen**, auch wenn in einem Zweig nur dort gelöscht wird. Zurückgezogenes (`delete`) behält seine Löschfrist in jeder Sammlung.
+- **Ein Pin oder Checkpoint geht der Löschfrist nur in Sammlungen mit eingeschalteter Historie vor.**
+- **Ausdrückliches Löschen (`erase`) und Zurückziehen (`delete`) wirken im Hauptstand und in allen Zweigen**, auch wenn sie in einem Zweig ausgeführt werden. `erase` entfernt alle Fassungen; historische Abfragen zeigen Gelöschtes nie. Zurückgezogenes behält seine Löschfrist in jeder Sammlung.
 - `L-1` bis `L-9` werden nicht schwächer; die Tests für Sammlungen ohne Historie bleiben unverändert.
+
+## Aufträge
+
+Wurzel-`BACKLOG.md`, „Module“. Die Umsetzungsform der Historie und die Zweigaufträge sind vorläufig, bis der Entwurf aus `contextra-storage` geprüft ist (`B-1232`).
 
 ## Abnahme
 

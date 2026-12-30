@@ -1,6 +1,6 @@
 # Contextra – Backlog
 
-Offene Arbeit steht genau einmal (`D-194`): in der `BACKLOG.md` des Crates, das geändert wird. Diese Datei enthält Regeln, Roadmap, Aufträge über mehrere Crates und Verträge. Produkt und Reihenfolge legt [`D-245`](docs/entscheidungen/D-245-versioniertes-gedaechtnis.md) fest: ein eingebettetes, versioniertes Gedächtnis für Agenten und Roboter.
+Offene Arbeit steht genau einmal (`D-194`): in der `BACKLOG.md` des Crates, das geändert wird. Diese Datei enthält Regeln, Roadmap, Aufträge über mehrere Crates und Verträge. Produkt und Reihenfolge legt [`D-245`](docs/entscheidungen/D-245-versioniertes-gedaechtnis.md) fest: ein eingebettetes, versioniertes Gedächtnis für Agenten und Roboter; den Modulaufbau legt [`D-248`](docs/entscheidungen/D-248-modularer-aufbau.md) fest.
 
 Was jetzt begonnen werden kann: `python3 tools/backlog.py` (ein Crate: `python3 tools/backlog.py contextra-store`).
 
@@ -18,12 +18,30 @@ Was jetzt begonnen werden kann: `python3 tools/backlog.py` (ein Crate: `python3 
 
 | Stufe | Aufträge | Fertig, wenn |
 | --- | --- | --- |
-| **1 Zeitreise** | `B-599a`, `B-599b`, `B-599c`, `B-749f`, `B-749g`, `B-749h`, `B-749i`, `B-749j`, `B-794`; Vergleich `B-1229` | die Fälle A bis D aus `evidence/2026-12-30-zeitreise-31-10/` sind auf `main` prüfende, grüne Tests; Termin 2027-02-28 |
-| **2 Gedächtnis** | noch keine: Herkunft (`Observation`, `Origin`), zeitlich gültige Graphkanten, Nachspielen von Entscheidungen, Python-Anbindung; vorher vergleichbare Arbeiten prüfen | ein Beispiel spielt eine Entscheidung mit dem damaligen Wissen nach |
-| **3 Sandbox** | noch keine: begrenzte Ausführung auf einem Zweig | Beginn erst, wenn Stufe 2 fertig ist, `B-1231` erledigt ist und ein Anwendungsfall benannt ist |
-| **4 KV-Cache** | noch keine: Präfix-Wiederverwendung an einer Inferenz-Engine | Beginn erst, wenn Stufe 2 fertig ist und eine Messung Gewinn gegenüber dem Cache der Engine zeigt |
+| **1 Zeitreise** | `B-599a`, `B-599b`, `B-599c`, `B-749f`, `B-749g`, `B-749h`, `B-749j`, `B-794`, Zweige (`D-247`); Vergleich `B-1229` | die Fälle A bis D aus `evidence/2026-12-30-zeitreise-31-10/` sind auf `main` prüfende, grüne Tests; Termin 2027-02-28 |
+| **2 Gedächtnis** | Herkunft (`Observation`, `Origin`), `B-1237`, `B-1238`, `B-1239`; vorher vergleichbare Arbeiten prüfen | ein Beispiel spielt eine Entscheidung mit dem damaligen Wissen nach |
 
 Offene P0 gehen jeder Stufe vor, auch im ruhenden Server-Code.
+
+## Module (`D-248`)
+
+Regeln für jedes Modul: `SPEC §3.2`. Quellen sind Teilequellen, keine Vorlage zum Kopieren; Tests zurückgeholten Codes werden nie abgeschwächt. Pfade: „10.11“ ist `/home/freddy/Projekte/contextra-stand-10-11`, „31.10.“ ist `/home/freddy/Projekte/contextra-31-10-26`, „Tag“ ist `archive/graph-adapt-checkpoint-20261221`. Sobald eine Crate angelegt ist, zieht ihr Auftrag in deren `BACKLOG.md` um. Testbefehl, wo nicht genannt: `tools/cc/iso.sh cargo test -p <crate> --locked`, mit und ohne Feature der Fassade.
+
+| ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
+| --- | --- | --- | --- | --- | --- |
+| `B-1233` | P1 | **Welle 1, Aufbewahrung je Sammlung:** Einstellung dauerhaft je Collection, Standard aus, Zeitfenster mit Obergrenze; Store-Teil ist `B-599c`. Quelle: neu gebaut (31.10. trug ohne Pin nicht). Rot: `aufbewahrung_je_sammlung`: zwei Sammlungen, überschreiben, Uhr über die Löschfrist: mit Historie bleibt die alte Fassung nach Neustart lesbar, ohne Historie ist sie trotz Checkpoint von der Platte. Löschtest: `erase(Purged)` in der Historien-Sammlung ohne Rest aller Fassungen. Test: `tools/cc/iso.sh cargo test -p contextra-engine --locked --test aufbewahrung`. | `B-599c`, `B-749h`, `B-1232` | `SPEC §11.4` | Soll |
+| `B-1234` | P2 | **Welle 1, `sandbox`** (`contextra-sandbox`, in Arbeit): begrenzte WASM-Ausführung mit Grenzen für Zeit, Speicher und Ausgabe, ohne Netz und Dateisystem als Vorgabe. Quelle: 31.10. `crates/contextra-sandbox`. Abhängig nur von `types`, `ports`; hält keine Daten. Rot: Endlosschleife, Speicherüberschreitung und verbotener Zugriff enden typisiert (`abuse_test_matrix.rs`). | — | `D-248` | Soll |
+| `B-1235` | P2 | **Welle 1, `kvcache`** (`contextra-kvcache`): Präfix-Cache mit Mandantentrennung, Byte-Obergrenze, Verschlüsselung; Nutzen gegenüber dem Cache der Engine messen, nicht behaupten. Quelle: 10.11 `crates/contextra-kvcache`. Abhängig von `types`, `ports`, `crypto`. Rot: fremder Mandant trifft nie (`tenant_isolation.rs`). Löschtest: nach `erase(Purged)` eines Dokuments liefert kein Präfix seinen Inhalt, kein Rest im Speicher oder auf der Platte. | — | `D-248`, `L-1` bis `L-3` | Soll |
+| `B-1236` | P2 | **Welle 2, `checkpoint`** (`contextra-checkpoint`): benannte Stände anlegen, auflisten, entfernen, mit Obergrenze; Schutz im Kern ist `B-749h`. Quelle: Tag `crates/contextra-checkpoint`; `hardlink_cloner` nur, wenn Klone am Löschen teilnehmen. Rot: Checkpoint übersteht Neustart. Löschtest: `erase(Purged)` lässt in keinem Checkpoint eine Fassung zurück; ohne Historie hält ein Checkpoint nichts über die Löschfrist. | `B-749h`, `B-749j`, `B-1233` | `D-248`, `SPEC §11.4` | Soll |
+| `B-1237` | P2 | **Welle 2, `graph`** (`contextra-graph`): zeitlich gültige Kanten und Traversierung, Grenzen für Knoten, Kanten und Tiefe. Quelle: Tag `crates/contextra-graph`, ergänzend 10.11. Abhängig von `types`, `ports`. Rot: Traversierung zu einer Zeit liefert nur damals gültige Kanten, auch nach Neustart. Löschtest: nach `erase(Purged)` keine Kante, Entität oder Ableitung des Dokuments, auch nicht in der Historie (`c1` bis `c7` aus `contextra-testkit`). | `B-749g` | `D-248`, `D-205` | Soll |
+| `B-1245` | P2 | **Welle 3, `branch`** (`contextra-branch`): `fork` und `drop_branch` nach `D-247`, Grenzen 8 und Tiefe 1, Meldung der Zahl ausgelassener Dokumente. Quelle: neu gebaut. Rot: `verzweigung.rs`, Fall C (`D-247`, Abnahme); Abbruch beim Kopieren hinterlässt nach dem Öffnen nichts; Zweig- und DEK-Grenze. Löschtest: `zweig_loeschen` an Wurzel und Zweig, auch nach `SIGKILL`. | `B-749l`, `B-599d`, `B-749j`, `B-1232` | `D-247` | Soll |
+| `B-1238` | P2 | **Welle 3, `agent`** (`contextra-agent`): Entscheidungen protokollieren und mit dem damaligen Wissen nachspielen. Quelle: 10.11 `crates/contextra-agent`, ohne Abhängigkeit von `router`. Abhängig von `types`, `ports`, `checkpoint`, `graph` über Ports. Rot: nach neuerem Wissen liefert das Nachspielen dieselben Treffer wie damals. Löschtest: nach `erase(Purged)` enthält kein Protokoll Text, Schlüssel oder Hash der Quelle; das Nachspielen meldet „gelöscht“. | `B-1236`, `B-1237` | `D-248` | Soll |
+| `B-1239` | P2 | **Welle 3, `python`** (`contextra-py`): Anbindung über die Fassade, keine eigene Datenhaltung. Quelle: 10.11 `crates/contextra-py`. Rot: der Python-Test `test_bindings.py` liest mit `as_of` den damaligen Stand und sieht nach `erase` nichts. Test: `tools/cc/iso.sh cargo test -p contextra-py --locked`, dann `pytest` über die Python-Tests der Crate. | `B-794` | `D-248` | Soll |
+| `B-1240` | P3 | **Welle 4, `cognition`** (`contextra-cognition`): Konsolidierung mit Pflicht `derived_from`, begrenzte Warteschlange. Quelle: 10.11 `crates/contextra-cognition`. Rot: Zusammenfassung nennt ihre Quellen. Löschtest: `erase(Purged)` der Quelle entfernt jede Ableitung von der Platte, auch bei laufender Konsolidierung. | `B-1237` | `D-248`, `D-205` | Soll |
+| `B-1242` | P3 | **Welle 4, `adapt`** (`contextra-adapt`): Regler und Bandit-Verfahren, deterministisch, experimentelle Verfahren je hinter eigenem Feature mit Test. Quelle: Tag `crates/contextra-adapt`, ergänzend 10.11. Keine Dokumentdaten im Zustand. Rot: gleiche Eingaben und gleicher `Rng` liefern auf allen Zielen gleiche Werte. | — | `D-248`, `R-3` | Soll |
+| `B-1241` | P3 | **Welle 4, `router`** (`contextra-router`): Modellwahl, nur `localhost` oder Unix-Socket (`INV-EGRESS-1`). Quelle: 10.11 `crates/contextra-router`. Abhängig von `types`, `ports`, `adapt`. Rot: ein fernes Ziel wird beim Bauen abgelehnt. Löschtest: gespeicherter Zustand enthält weder Anfragetext noch Hash davon, sonst `erase`-Test. | `B-1242` | `D-248` | Soll |
+| `B-1243` | P3 | **Welle 4, `infer-onnx`** (`contextra-infer-onnx`): lokale Embeddings und Reranking, Modell aus Datei, kein Nachladen aus dem Netz als Vorgabe. Quelle: 10.11 `crates/contextra-infer-onnx`; hält keine Daten. Rot: beschädigte Modelldatei endet typisiert (`model_security.rs`); Test mit kleinem Embedding-Modell oder Fake. | — | `D-248`, `INV-EGRESS-1` | Soll |
+| `B-1244` | P3 | **Welle 4, `infer-candle`** (`contextra-infer-candle`): lokale GGUF-Inferenz. Quelle: 10.11 `crates/contextra-infer-candle`. Abhängigkeiten auf `types`, `ports`, `crypto` begrenzen. Rot: beschädigte GGUF-Datei endet typisiert (`gguf_loader_test.rs`), ohne großes Modell. Löschtest für die KV-Brücke: nach `erase` kein Zustand mit dem Inhalt. | `B-1235` | `D-248` | Soll |
 
 ## Aufträge
 
@@ -32,7 +50,7 @@ Offene P0 gehen jeder Stufe vor, auch im ruhenden Server-Code.
 | `B-1213` | P1 | **CI auf `main` grün** (Linux; `P-5`): Dateigrößen-Gate, Windows-Sperrfehler 33, Clippy unter Windows und macOS. Grenzen nicht anheben. Windows und macOS dürfen danach nur mit benanntem Grund `continue-on-error` behalten. | — | `SPEC §10.2` P-5 | Statisch geprüft |
 | `B-1212` | P1 | Die Ausnahmen in `tests/arch` (`ALLOWLIST`: Test-Harness und `tokio` als Dev-Dependency) laufen am 2027-04-30 ab, dann ist die CI rot: dauerhaft zulassen oder auflösen. `E29` in `deny.toml` ist erledigt. | — | `D-241` Nr. 2 | Statisch geprüft |
 | `B-1200` | P1 | **`CSG2` entfernen** (store, engine, text, vector): `B-536`, `B-537`, `B-557`. Fertig, wenn kein Produktionscode es mehr liest oder schreibt und alle Löschtests grün sind. Danach `docs/SPEC-IMPL-8R.md` löschen. | `B-537`, `B-557` | `D-241` Nr. 3 | Soll |
-| `B-1229` | P2 | **Vergleichsmessung gegen SQLite** (`D-245` Nr. 4) über dieselben Aufgaben: Schreiben, `as_of`, Zweig, Neustart; dazu Löschen aller Fassungen. Kein automatischer Ausstieg, die Wahl trifft der Besitzer. Dateien: `tools/storebench/src/**`; Produktionscode unverändert. Vorhanden: SQLite-Backend und Löschkanarie. Vor dem Messen im Löschweg beheben: `VACUUM` je Löschung, FTS5 ohne `secure-delete`, ungeprüftes `wal_checkpoint`. Rot: ein Test `zeitreise_beide_backends_gleich` verlangt für beide Backends dieselben Antworten zu Fall A bis D. Test: `tools/cc/iso.sh cargo test -p storebench --locked zeitreise`. Die Aufgabe Zweig folgt dem Entwurf `B-749i`. | `B-749g`, `B-749h`, `B-749i` | `D-245` Nr. 4 | Soll |
+| `B-1229` | P2 | **Vergleichsmessung gegen SQLite** (`D-245` Nr. 4) über dieselben Aufgaben: Schreiben, `as_of`, Zweig, Neustart; dazu Löschen aller Fassungen. Kein automatischer Ausstieg, die Wahl trifft der Besitzer. Dateien: `tools/storebench/src/**`; Produktionscode unverändert. Vorhanden: SQLite-Backend und Löschkanarie. Vor dem Messen im Löschweg beheben: `VACUUM` je Löschung, FTS5 ohne `secure-delete`, ungeprüftes `wal_checkpoint`. Rot: ein Test `zeitreise_beide_backends_gleich` verlangt für beide Backends dieselben Antworten zu Fall A bis D. Test: `tools/cc/iso.sh cargo test -p storebench --locked zeitreise`. Die Aufgabe Zweig folgt `D-247`. | `B-749g`, `B-749h` | `D-245` Nr. 4 | Soll |
 | `B-1221` | P4 | Doku aufräumen: `docs/OFFENE_BEFUNDE_UND_BENCHMARKS.md`, `docs/agents/` und Glossareinträge zu gestrichenen Zielen prüfen, offene Befunde ins Crate-Backlog, Rest löschen. | — | `D-194` | Soll |
 | `B-33` | P4 | Windows und macOS für Bibliothek und CLI in der CI, ohne Zusage; Fuzzing und Sanitizer wöchentlich. | `B-1213` | `R-11` | Ungeprüft |
 | `B-38` | P4 | `tools/cc/gate.sh` über `tools/cc/iso.sh` leiten, sobald der Speicherbedarf der Workspace-Läufe gemessen ist. | — | `D-194` | Soll |
@@ -58,7 +76,9 @@ Niveau und Reihenfolge: `D-242`. Kriterien `L-1` bis `L-10`: `SPEC §9.2.1`. Neu
 
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
-| `B-1231` | P3 | **Gespräche mit mindestens fünf Entwicklern** von Agenten oder Robotern, nach Stufe 1 und vor Beginn von Stufe 3. Nachfrage und Zahlungsbereitschaft sind unbelegt. | `B-794` | `D-245` Risiken | Soll |
+| `B-1232` | P1 | **Früheren Entwurf „Löschen gegen Zeitreise“ aus `contextra-storage` prüfen:** Danach werden `D-247` und die Umsetzungsform der Historie (`B-599c`) bestätigt oder geändert. Fertig, wenn `D-247` nicht mehr „Vorläufig“ trägt. | — | `D-247` | Ungeprüft |
+| `B-1226` | P2 | **Externe Prüfung von Rechten und Löschweg** vor Version 1.0 (Gate A-10), ohne Auftrag an einen Fachanwalt. | `B-794`, `B-1003` | `D-245` Nr. 5 | Soll |
+| `B-1231` | P3 | **Gespräche mit mindestens fünf Entwicklern** von Agenten oder Robotern, nach Stufe 1. Nachfrage und Zahlungsbereitschaft sind unbelegt. | `B-794` | `D-245` Risiken | Soll |
 | `B-1228` | P2 | Zweig `wt/m4f-actor` (21 Commits, gestrichener Umbau): als Tag sichern, dann löschen? Vorher einzelne Fehlerkorrekturen auf `main` übernehmen. Ebenso entscheiden: `tools/extract/export_notebooklm.py` und `tools/baseline/` löschen; Wortlaut des Prüfberichts vom 2026-12-24 (im Repository nicht vorhanden) veröffentlichen? | — | `D-241` Nr. 2 | Statisch geprüft |
 
 ## Ruht (`D-245`)
@@ -78,7 +98,6 @@ Nicht beginnen. Der vorhandene Code bleibt und muss grün bleiben; entfernt wird
 - `B-1214` Ausstieg auf SQLite: ausgesetzt, `B-1229` misst nur.
 - `B-1220` Kundengespräche und Zusagen, Preise (ersetzt durch `B-1231`).
 - `B-1225` Fachanwalt vor bezahltem Vertrag.
-- `B-1226` Externe Prüfung von Rechten und Löschweg.
 
 Aufgehoben, nicht ruhend: `B-1210` (Streichung der Robotik- und Kognitionstypen) und `B-1211` (Profile `Micro` und `Edge` entfernen).
 
