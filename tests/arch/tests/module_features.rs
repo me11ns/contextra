@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 /// (Feature der Fassade, Modul-Crate, schwere Abhängigkeit, die nur das Modul nennen darf)
-const MODULE: [(&str, &str, Option<&str>); 2] = [
+const MODULE: [(&str, &str, Option<&str>); 3] = [
     ("sandbox", "contextra-sandbox", Some("wasmtime")),
     ("kvcache", "contextra-kvcache", None),
+    ("graph", "contextra-graph", None),
 ];
 
 fn root() -> PathBuf {
@@ -101,7 +102,9 @@ fn modul_gate_erkennt_verstoesse() -> Result<(), String> {
         Ok(verstoesse(name, &doc).len())
     };
     let fassade = "[dependencies]\ncontextra-sandbox = { optional = true }\n\
-                   contextra-kvcache = { optional = true }\n[features]\n\
+                   contextra-kvcache = { optional = true }\n\
+                   contextra-graph = { optional = true }\n[features]\n\
+                   graph = [\"dep:contextra-graph\"]\n\
                    sandbox = [\"dep:contextra-sandbox\"]\n\
                    kvcache = [\"dep:contextra-kvcache\"]\n";
     assert_eq!(pruefe("contextra", fassade)?, 0);
@@ -114,7 +117,7 @@ fn modul_gate_erkennt_verstoesse() -> Result<(), String> {
             "contextra",
             &fassade.replace("optional = true", "optional = false")
         )?,
-        2
+        3
     );
     assert_eq!(pruefe("x", "[dependencies]\nwasmtime = \"36\"\n")?, 1);
     assert_eq!(

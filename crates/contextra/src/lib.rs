@@ -35,6 +35,8 @@ mod compliance;
 mod disk_check;
 mod erase;
 mod frist;
+#[cfg(feature = "graph")]
+pub mod graph;
 mod health;
 mod ingest;
 #[cfg(feature = "kvcache")]

@@ -27,6 +27,8 @@ Der Besitzer will alle Fähigkeiten auf der heutigen Basis zurück: sauber entko
 
 Nicht zurückgeholt werden die DSGVO-Produktteile (`erasure`, `audit-export`, `avv-generator`, `license`).
 
+`graph` speichert nichts selbst: Die Kanten sind die Relationen der Chunks (`D-202`), das Modul lädt je Abfrage einen begrenzten Ausschnitt. Damit kommt die Crate zurück, die das Gate `G2` als entfallen führte; der alte Port und die übrigen dort gesperrten Verfahren bleiben verboten.
+
 ## Historie und Löschen
 
 - **Historie je Sammlung wählbar.** Standard: aus; `L-4` gilt wie bisher auch für überschriebene Fassungen. Eingeschaltet bleiben überschriebene Fassungen nach Fenster oder Checkpoint erhalten, ohne Löschfrist.

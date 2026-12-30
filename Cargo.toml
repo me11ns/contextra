@@ -20,6 +20,7 @@ members = [
     "crates/contextra-server",
     "crates/contextra-sandbox",
     "crates/contextra-kvcache",
+    "crates/contextra-graph",
     "tests/arch",
     "tests/e2e",
     "tools/storebench",
@@ -110,6 +111,7 @@ contextra-ports = { path = "crates/contextra-ports" }
 contextra-engine = { path = "crates/contextra-engine" }
 contextra-sandbox = { path = "crates/contextra-sandbox" }
 contextra-kvcache = { path = "crates/contextra-kvcache" }
+contextra-graph = { path = "crates/contextra-graph" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -47,6 +47,31 @@ impl CollectionHandle {
         Ok(st.relations.hits(entity, &scope.allowed, time))
     }
 
+    /// Wiederholtes Lesen aus genau einem Stand und einer Rechteprüfung: `read` erhält
+    /// einen Zugriff, der je Entität höchstens `limit` sichtbare Relationen liefert. Unter
+    /// der Lesesperre ausgeführt; `read` darf den Kern nicht zurückrufen.
+    pub fn with_relations<R>(
+        &self,
+        principal: &Principal,
+        opts: ScopeOpts,
+        time: &TimeScope,
+        read: impl FnOnce(&dyn Fn(&str, usize) -> Vec<RelationHit>) -> R,
+    ) -> Result<R> {
+        let scope = self.relation_scope(principal, opts)?;
+        let st = scope.view.state.read();
+        Ok(read(&|entity: &str, limit: usize| {
+            st.relations
+                .touching(entity, &scope.allowed, time)
+                .take(limit)
+                .map(|(relation, doc_key, chunk_index)| RelationHit {
+                    relation: relation.clone(),
+                    doc_key: doc_key.clone(),
+                    chunk_index,
+                })
+                .collect()
+        }))
+    }
+
     /// PathRAG: die flussstärksten Pfade ab `starts` über sichtbare Relationen.
     ///
     /// Jeder Schritt nennt Dokument und Chunk seines Belegs.

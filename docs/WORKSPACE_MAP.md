@@ -5,7 +5,7 @@
 ## Übersicht (Verifiziert)
 
 - **Toolchain (`rust-toolchain.toml`):** Rust `1.89.0`
-- **Workspace-Mitglieder:** 22 Crates (16 `default-members`, 6 nur mit `--workspace` oder `-p`)
+- **Workspace-Mitglieder:** 23 Crates (16 `default-members`, 7 nur mit `--workspace` oder `-p`)
 
 ## Crates, Ringe, Abhängigkeiten und Features
 
@@ -19,12 +19,13 @@
 | `contextra-types` | Ring 0 | beta | ja | `crates/contextra-types` | – | – |
 | `contextra-vector` | Ring 0 | beta | ja | `crates/contextra-vector` | `contextra-ports`, `contextra-simd`, `contextra-types` | `adaptive-ef`, `rabitq` |
 | `contextra-store` | Ring 1 | beta | ja | `crates/contextra-store` | `contextra-crypto`, `contextra-ports`, `contextra-sys`, `contextra-types` | `fault-injection`, `memory-only-storage`, `test-hooks` |
+| `contextra-graph` | Ring 2 | alpha | nein | `crates/contextra-graph` | `contextra-types` | – |
 | `contextra-infer-http` | Ring 2 | alpha | nein | `crates/contextra-infer-http` | `contextra-ports`, `contextra-types` (opt) | `client`, `ports-compat` (Default: `client`, `ports-compat`) |
 | `contextra-ingest` | Ring 2 | alpha | ja | `crates/contextra-ingest` | `contextra-types` | `all-formats`, `fmt-docx`, `fmt-email`, `fmt-pdf`, `ingest-office`, `xml`, `zip-container` (Default: `ingest-office`) |
 | `contextra-kvcache` | Ring 2 | alpha | nein | `crates/contextra-kvcache` | `contextra-ports`, `contextra-types` | – |
 | `contextra-sandbox` | Ring 2 | alpha | nein | `crates/contextra-sandbox` | – | – |
 | `contextra-engine` | Ring 3 | beta | ja | `crates/contextra-engine` | `contextra-crypto`, `contextra-ports`, `contextra-store`, `contextra-text`, `contextra-types`, `contextra-vector` | `test-utils` |
-| `contextra` | Ring 4 | beta | ja | `crates/contextra` | `contextra-engine`, `contextra-infer-http` (opt), `contextra-ingest`, `contextra-kvcache` (opt), `contextra-ports`, `contextra-sandbox` (opt), `contextra-store`, `contextra-sys`, `contextra-types` | `http-embeddings`, `ingest-office`, `kvcache`, `sandbox` (Default: `http-embeddings`, `ingest-office`) |
+| `contextra` | Ring 4 | beta | ja | `crates/contextra` | `contextra-engine`, `contextra-graph` (opt), `contextra-infer-http` (opt), `contextra-ingest`, `contextra-kvcache` (opt), `contextra-ports`, `contextra-sandbox` (opt), `contextra-store`, `contextra-sys`, `contextra-types` | `graph`, `http-embeddings`, `ingest-office`, `kvcache`, `sandbox` (Default: `http-embeddings`, `ingest-office`) |
 | `contextra-cli` | Ring 4 | alpha | ja | `crates/contextra-cli` | `contextra-mcp`, `contextra-sys`, `contextra` | `ingest-office` (Default: `ingest-office`) |
 | `contextra-mcp` | Ring 4 | beta | ja | `crates/contextra-mcp` | `contextra-ports`, `contextra-sys`, `contextra-types`, `contextra` | `ingest-office`, `test-utils` (Default: `ingest-office`) |
 | `contextra-server` | Ring 4 | alpha | ja | `crates/contextra-server` | `contextra` | `ingest-office` (Default: `ingest-office`) |

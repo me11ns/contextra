@@ -24,6 +24,7 @@ contextra-infer-http = { workspace = true, optional = true }
 zeroize = { version = "1.8.2", features = ["zeroize_derive"] }
 contextra-sandbox = { workspace = true, optional = true }
 contextra-kvcache = { workspace = true, optional = true }
+contextra-graph = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
@@ -41,6 +42,8 @@ http-embeddings = ["dep:contextra-infer-http"]
 sandbox = ["dep:contextra-sandbox"]
 # Präfix-Cache für LLM-Zustände (`D-248`, `B-1235`); Standard aus.
 kvcache = ["dep:contextra-kvcache"]
+# Zeitlich gültige Kanten und Traversierung (`D-248`, `B-1237`); Standard aus.
+graph = ["dep:contextra-graph"]
 
 [lints]
 workspace = true
@@ -109,3 +112,8 @@ path = "tests/abgleich.rs"
 name = "kvcache_loeschen"
 path = "tests/kvcache_loeschen.rs"
 required-features = ["kvcache"]
+
+[[test]]
+name = "graph_loeschen"
+path = "tests/graph_loeschen.rs"
+required-features = ["graph"]

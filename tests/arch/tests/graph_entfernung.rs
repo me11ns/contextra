@@ -101,10 +101,10 @@ fn g1_selbsttest_symbolsuche() -> Result<(), String> {
 }
 
 /// Pfade entfallener Graph-Module (graph `G2`, `D-134`, WP-F).
-const ENTFALLENE_PFADE: [&str; 2] = [
-    "crates/contextra-graph",
-    "crates/contextra-ports/src/graph.rs",
-];
+///
+/// Die Crate `contextra-graph` ist mit `D-248` als optionales Modul zurück; verboten bleiben
+/// der alte Port und die Verfahren aus `D-134`.
+const ENTFALLENE_PFADE: [&str; 1] = ["crates/contextra-ports/src/graph.rs"];
 
 /// Port-Symbole entfallener Module; geprüft in `contextra-ports`, `contextra-testkit`.
 const ENTFALLENE_PORT_SYMBOLE: [&str; 4] = [

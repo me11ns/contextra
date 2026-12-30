@@ -530,6 +530,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "contextra-engine",
+ "contextra-graph",
  "contextra-infer-http",
  "contextra-ingest",
  "contextra-kvcache",
@@ -652,6 +653,14 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "contextra-graph"
+version = "0.1.0"
+dependencies = [
+ "contextra-types",
+ "criterion",
 ]
 
 [[package]]
