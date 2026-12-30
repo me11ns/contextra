@@ -619,56 +619,56 @@ impl HoldStore {
         file_key: Option<&KeyManager>,
     ) -> Result<BTreeMap<[u8; 32], DocHolds>, ErasureError> {
         let Some((header, rest)) = bytes.split_at_checked(HOLDS_HEADER_LEN) else {
-            return Err(ErasureError::Io("holds.bin abgeschnitten (Header)".into()));
+            return Err(ErasureError::Corrupt("holds.bin abgeschnitten (Header)"));
         };
         if header.get(..8) != Some(HOLDS_MAGIC.as_slice()) {
-            return Err(ErasureError::Io("holds.bin ungültiges Magic".into()));
+            return Err(ErasureError::Corrupt("holds.bin ungültiges Magic"));
         }
         let version = header
             .get(8..10)
             .and_then(|s| s.first_chunk::<2>().copied())
             .map(u16::from_le_bytes);
         if version != Some(HOLDS_VERSION) {
-            return Err(ErasureError::Io(
-                "holds.bin nicht unterstützte Version".into(),
+            return Err(ErasureError::Corrupt(
+                "holds.bin nicht unterstützte Version",
             ));
         }
         let Some(&flags) = header.get(10) else {
-            return Err(ErasureError::Io("holds.bin Header-Flags fehlen".into()));
+            return Err(ErasureError::Corrupt("holds.bin Header-Flags fehlen"));
         };
         if header.get(11) != Some(&0u8) {
-            return Err(ErasureError::Io(
-                "holds.bin reserviertes Header-Byte gesetzt".into(),
+            return Err(ErasureError::Corrupt(
+                "holds.bin reserviertes Header-Byte gesetzt",
             ));
         }
         let payload_len = header
             .get(12..16)
             .and_then(|s| s.first_chunk::<4>().copied())
             .map(u32::from_le_bytes)
-            .ok_or_else(|| ErasureError::Io("holds.bin Payload-Länge fehlt".into()))?;
+            .ok_or(ErasureError::Corrupt("holds.bin Payload-Länge fehlt"))?;
         let payload_len_usize = usize::try_from(payload_len)
-            .map_err(|_| ErasureError::Io("holds.bin Payload-Länge überläuft usize".into()))?;
+            .map_err(|_| ErasureError::Corrupt("holds.bin Payload-Länge überläuft usize"))?;
 
         match (flags, file_key) {
             (HOLDS_FLAG_PLAIN, None) => {
                 let Some((payload, checksum)) = rest.split_at_checked(payload_len_usize) else {
-                    return Err(ErasureError::Io("holds.bin abgeschnitten (Payload)".into()));
+                    return Err(ErasureError::Corrupt("holds.bin abgeschnitten (Payload)"));
                 };
                 if checksum.len() != HOLDS_CHECKSUM_LEN {
-                    return Err(ErasureError::Io(
-                        "holds.bin ungültige Prüfsummenlänge oder Nachlauf".into(),
+                    return Err(ErasureError::Corrupt(
+                        "holds.bin ungültige Prüfsummenlänge oder Nachlauf",
                     ));
                 }
                 let signed_len = HOLDS_HEADER_LEN
                     .checked_add(payload_len_usize)
-                    .ok_or_else(|| ErasureError::Io("holds.bin Längenüberlauf".into()))?;
+                    .ok_or(ErasureError::Corrupt("holds.bin Längenüberlauf"))?;
                 let signed_slice = bytes
                     .get(..signed_len)
-                    .ok_or_else(|| ErasureError::Io("holds.bin Bereichsfehler".into()))?;
+                    .ok_or(ErasureError::Corrupt("holds.bin Bereichsfehler"))?;
                 let expected = blake3::hash(signed_slice);
                 if expected.as_bytes().as_slice() != checksum {
-                    return Err(ErasureError::Io(
-                        "holds.bin BLAKE3-Prüfsumme fehlerhaft".into(),
+                    return Err(ErasureError::Corrupt(
+                        "holds.bin BLAKE3-Prüfsumme fehlerhaft",
                     ));
                 }
                 Self::decode_payload(payload)
@@ -676,36 +676,34 @@ impl HoldStore {
             (HOLDS_FLAG_ENCRYPTED, Some(fk)) => {
                 let Some((nonce_slice, after_nonce)) = rest.split_at_checked(HOLDS_NONCE_LEN)
                 else {
-                    return Err(ErasureError::Io("holds.bin abgeschnitten (Nonce)".into()));
+                    return Err(ErasureError::Corrupt("holds.bin abgeschnitten (Nonce)"));
                 };
                 let Some((tag_slice, ct)) = after_nonce.split_at_checked(HOLDS_TAG_LEN) else {
-                    return Err(ErasureError::Io("holds.bin abgeschnitten (Tag)".into()));
+                    return Err(ErasureError::Corrupt("holds.bin abgeschnitten (Tag)"));
                 };
                 if ct.len() != payload_len_usize {
-                    return Err(ErasureError::Io(
-                        "holds.bin Chiffrat-Länge passt nicht zum Header".into(),
+                    return Err(ErasureError::Corrupt(
+                        "holds.bin Chiffrat-Länge passt nicht zum Header",
                     ));
                 }
                 let nonce: [u8; HOLDS_NONCE_LEN] = nonce_slice
                     .try_into()
-                    .map_err(|_| ErasureError::Io("holds.bin Nonce-Länge".into()))?;
+                    .map_err(|_| ErasureError::Corrupt("holds.bin Nonce-Länge"))?;
                 let tag: [u8; HOLDS_TAG_LEN] = tag_slice
                     .try_into()
-                    .map_err(|_| ErasureError::Io("holds.bin Tag-Länge".into()))?;
+                    .map_err(|_| ErasureError::Corrupt("holds.bin Tag-Länge"))?;
                 let plain = fk
                     .decrypt_with_nonce_and_aad(&nonce, header, ct, &tag)
-                    .map_err(|_| {
-                        ErasureError::Io("holds.bin AEAD-Prüfung fehlgeschlagen".into())
-                    })?;
+                    .map_err(|_| ErasureError::Corrupt("holds.bin AEAD-Prüfung fehlgeschlagen"))?;
                 Self::decode_payload(&plain)
             }
-            (HOLDS_FLAG_PLAIN, Some(_)) => Err(ErasureError::Io(
-                "holds.bin im Klartext in verschlüsseltem Store abgelehnt".into(),
+            (HOLDS_FLAG_PLAIN, Some(_)) => Err(ErasureError::Corrupt(
+                "holds.bin im Klartext in verschlüsseltem Store abgelehnt",
             )),
-            (HOLDS_FLAG_ENCRYPTED, None) => Err(ErasureError::Io(
-                "holds.bin verschlüsselt, aber kein Store-Schlüssel vorhanden".into(),
+            (HOLDS_FLAG_ENCRYPTED, None) => Err(ErasureError::Corrupt(
+                "holds.bin verschlüsselt, aber kein Store-Schlüssel vorhanden",
             )),
-            _ => Err(ErasureError::Io("holds.bin unbekannte Header-Flags".into())),
+            _ => Err(ErasureError::Corrupt("holds.bin unbekannte Header-Flags")),
         }
     }
 
@@ -773,10 +771,10 @@ impl HoldStore {
     fn decode_payload(payload: &[u8]) -> Result<BTreeMap<[u8; 32], DocHolds>, ErasureError> {
         let mut r = ByteReader::new(payload);
         let doc_count = usize::try_from(r.read_u32()?)
-            .map_err(|_| ErasureError::Io("holds doc_count überläuft usize".into()))?;
+            .map_err(|_| ErasureError::Corrupt("holds doc_count überläuft usize"))?;
         if doc_count > MAX_DOCS {
-            return Err(ErasureError::Io(
-                "holds.bin Dokumentanzahl übersteigt Limit".into(),
+            return Err(ErasureError::Corrupt(
+                "holds.bin Dokumentanzahl übersteigt Limit",
             ));
         }
         let mut docs = BTreeMap::new();
@@ -788,8 +786,8 @@ impl HoldStore {
                 0 => false,
                 1 => true,
                 _ => {
-                    return Err(ErasureError::Io(
-                        "holds.bin ungültiges restricted-Flag".into(),
+                    return Err(ErasureError::Corrupt(
+                        "holds.bin ungültiges restricted-Flag",
                     ))
                 }
             };
@@ -797,16 +795,16 @@ impl HoldStore {
                 0 => None,
                 1 => Some(ErasureId(r.read_arr32_or_16()?)),
                 _ => {
-                    return Err(ErasureError::Io(
-                        "holds.bin ungültiges erasure_id-Flag".into(),
+                    return Err(ErasureError::Corrupt(
+                        "holds.bin ungültiges erasure_id-Flag",
                     ))
                 }
             };
             let key_count = usize::try_from(r.read_u32()?)
-                .map_err(|_| ErasureError::Io("holds key_count überläuft usize".into()))?;
+                .map_err(|_| ErasureError::Corrupt("holds key_count überläuft usize"))?;
             if key_count > MAX_RESTRICTED_KEYS {
-                return Err(ErasureError::Io(
-                    "holds.bin zu viele gesperrte Schlüssel".into(),
+                return Err(ErasureError::Corrupt(
+                    "holds.bin zu viele gesperrte Schlüssel",
                 ));
             }
             let mut restricted_keys = BTreeSet::new();
@@ -815,10 +813,10 @@ impl HoldStore {
                 restricted_keys.insert(r.read_bytes(len)?.to_vec());
             }
             let hold_count = usize::try_from(r.read_u32()?)
-                .map_err(|_| ErasureError::Io("holds hold_count überläuft usize".into()))?;
+                .map_err(|_| ErasureError::Corrupt("holds hold_count überläuft usize"))?;
             if (hold_count == 0 && !restricted) || hold_count > MAX_HOLDS_PER_DOC {
-                return Err(ErasureError::Io(
-                    "holds.bin ungültige Hold-Anzahl je Dokument".into(),
+                return Err(ErasureError::Corrupt(
+                    "holds.bin ungültige Hold-Anzahl je Dokument",
                 ));
             }
             let mut holds = BTreeMap::new();
@@ -826,23 +824,23 @@ impl HoldStore {
                 let id_len = usize::from(r.read_u16()?);
                 let id_bytes = r.read_bytes(id_len)?;
                 let hold_id = std::str::from_utf8(id_bytes)
-                    .map_err(|_| ErasureError::Io("holds.bin ungültiges UTF-8 in hold_id".into()))?
+                    .map_err(|_| ErasureError::Corrupt("holds.bin ungültiges UTF-8 in hold_id"))?
                     .to_string();
                 if hold_id.is_empty() {
-                    return Err(ErasureError::Io("holds.bin leere hold_id".into()));
+                    return Err(ErasureError::Corrupt("holds.bin leere hold_id"));
                 }
                 let reason_len = usize::from(r.read_u16()?);
                 let reason_bytes = r.read_bytes(reason_len)?;
                 let reason = std::str::from_utf8(reason_bytes)
-                    .map_err(|_| ErasureError::Io("holds.bin ungültiges UTF-8 in reason".into()))?
+                    .map_err(|_| ErasureError::Corrupt("holds.bin ungültiges UTF-8 in reason"))?
                     .to_string();
                 let created_at_ms = r.read_u64()?;
                 let hold_key_id = match r.read_u8()? {
                     0 => None,
                     1 => Some(r.read_u64()?),
                     _ => {
-                        return Err(ErasureError::Io(
-                            "holds.bin ungültiges hold_key_id-Flag".into(),
+                        return Err(ErasureError::Corrupt(
+                            "holds.bin ungültiges hold_key_id-Flag",
                         ))
                     }
                 };
@@ -870,8 +868,8 @@ impl HoldStore {
             );
         }
         if !r.is_empty() {
-            return Err(ErasureError::Io(
-                "holds.bin enthält unerwartete Nachlauf-Bytes".into(),
+            return Err(ErasureError::Corrupt(
+                "holds.bin enthält unerwartete Nachlauf-Bytes",
             ));
         }
         Ok(docs)

@@ -21,7 +21,7 @@ use contextra_ports::{BoxFuture, ErasureKernel};
 use contextra_store::LsmStorage;
 use contextra_types::{
     ContextraError, EraseTarget as PortTarget, ErasureException, ErasureId, ErasureState,
-    RequestContext, Result, TargetKind, TenantId, TxId,
+    LayerErrorKind, RequestContext, Result, TargetKind, TenantId, TxId,
 };
 
 use super::driver::{keyed_id, ErasureDriver};
@@ -229,6 +229,10 @@ fn open_job_error(e: ErasureError) -> ContextraError {
         ErasureError::Cancelled => unfinished("Engine wird geschlossen".into()),
         // Der Auftrag ist angenommen: Ein I/O-Fehler hält ihn an, er verwirft ihn nicht.
         e @ (ErasureError::Io(_) | ErasureError::IoStage { .. }) => unfinished(e.to_string()),
+        // Beschädigung und Vergiftung behalten ihre Ursache (`B-505`).
+        e @ ErasureError::Store { .. } if e.kind() == LayerErrorKind::Retryable => {
+            unfinished(e.to_string())
+        }
         other => ContextraError::from(other),
     }
 }

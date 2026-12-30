@@ -121,7 +121,7 @@ impl PrivilegedRead for StorePrivilegedReader {
                 if let Some((val, seq, _tx)) = sst
                     .get_at(raw_key, seq_no, snapshot_tx)
                     .await
-                    .map_err(|e| ErasureError::Io(e.to_string()))?
+                    .map_err(ErasureError::from)?
                 {
                     return Ok(if (seq & TOMBSTONE_BIT) != 0 {
                         None
@@ -158,10 +158,7 @@ impl PrivilegedRead for StorePrivilegedReader {
 
             let ssts = self.deps.sstables.read().await.clone();
             for sst in &ssts {
-                let entries = sst
-                    .scan_prefix(prefix)
-                    .await
-                    .map_err(|e| ErasureError::Io(e.to_string()))?;
+                let entries = sst.scan_prefix(prefix).await.map_err(ErasureError::from)?;
                 for (k, v, seq, tx) in entries {
                     if tx <= snapshot_tx || tx >= contextra_types::TxId::INTERNAL_BASE {
                         let raw_seq = seq & !TOMBSTONE_BIT;

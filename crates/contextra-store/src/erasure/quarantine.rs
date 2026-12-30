@@ -72,8 +72,10 @@ pub(crate) fn dispose_for_purge_sync(
     }
     for sub in QUARANTINE_DIRS {
         let dir = deps.data_dir.join(sub);
-        if deps.io.exists_sync(&dir).map_err(io_err)? {
-            deps.io.sync_dir_blocking(&dir).map_err(io_err)?;
+        if deps.io.exists_sync(&dir).map_err(ErasureError::from)? {
+            deps.io
+                .sync_dir_blocking(&dir)
+                .map_err(ErasureError::from)?;
         }
     }
     if removed > 0 {
@@ -83,10 +85,6 @@ pub(crate) fn dispose_for_purge_sync(
         );
     }
     Ok(removed)
-}
-
-fn io_err(e: contextra_types::ContextraError) -> ErasureError {
-    ErasureError::Io(format!("quarantine disposal: {e}"))
 }
 
 fn is_not_found(e: &contextra_types::ContextraError) -> bool {
@@ -246,7 +244,7 @@ pub(crate) fn load_ledger(
             Ledger::new()
         }))),
         Err(e) if is_not_found(&e) => Ok(None),
-        Err(e) => Err(io_err(e)),
+        Err(e) => Err(ErasureError::from(e)),
     }
 }
 
@@ -260,7 +258,7 @@ pub(crate) fn store_ledger(
     ledger: &Ledger,
 ) -> std::result::Result<(), ErasureError> {
     vfs.write_atomic(&data_dir.join(LEDGER_FILE), &encode_ledger(ledger))
-        .map_err(io_err)
+        .map_err(ErasureError::from)
 }
 
 #[cfg(test)]

@@ -19,7 +19,9 @@ use contextra_ports::{
     RequestContext, StagedOp,
 };
 use contextra_store::{LsmConfig, LsmStorage};
-use contextra_types::{ChunkSlot, CommitSeq, GenerationId, TenantId, TxId};
+use contextra_types::{
+    ChunkSlot, CommitSeq, ContextraError, ErrorClass, GenerationId, LayerErrorKind, TenantId, TxId,
+};
 use std::sync::Arc;
 use tempfile::tempdir;
 
@@ -1414,4 +1416,62 @@ async fn seal_disposes_quarantine_files_that_may_hold_erased_data() {
     drop(kernel);
     store.close().await.unwrap();
     assert!(files_containing(dir.path(), CANARY.as_bytes()).is_empty());
+}
+
+/// `B-505`: Eine beschädigte SSTable heilt nicht durch Wiederholen. Der Löschlauf meldet die
+/// Ursache und keinen wiederholbaren Fehler.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn beschaedigte_sstable_im_loeschlauf_ist_nicht_wiederholbar() {
+    let dir = tempdir().unwrap();
+    let cfg = LsmConfig {
+        path: dir.path().to_path_buf(),
+        ..Default::default()
+    };
+    let store = LsmStorage::open_with_applier(cfg, Arc::new(DeltaApplier::default()))
+        .await
+        .unwrap();
+    setup(&store).await;
+    put_chunks(&store, 0, VICTIM).await;
+    put_canary(&store).await;
+    store.force_flush().await.unwrap();
+
+    let kernel = store.erasure_kernel();
+    let id = ErasureId([0x05; 16]);
+    let (req, scope) = victim_scope(id);
+    kernel.accept(&req, &scope).await.unwrap();
+    kernel.publish_gate(id).await.unwrap();
+
+    // Ein Byte im ersten Datenblock jeder SSTable kippen.
+    let mut beschaedigt = 0;
+    for e in std::fs::read_dir(dir.path()).unwrap() {
+        let p = e.unwrap().path();
+        if p.extension().is_some_and(|x| x == "sst") {
+            let mut bytes = std::fs::read(&p).unwrap();
+            bytes[16] ^= 0xff;
+            std::fs::write(&p, bytes).unwrap();
+            beschaedigt += 1;
+        }
+    }
+    assert!(beschaedigt > 0, "Vorbedingung: mindestens eine SSTable");
+
+    let reader = kernel.privileged_reader(id).unwrap();
+    let clock = SystemClock::new();
+    let progress = Progress {
+        kernel: kernel.as_ref(),
+        id,
+    };
+    let cx = PurgeCx {
+        erasure_id: id,
+        clock: &clock,
+        cancel: &NoCancel,
+        budget: &FreeBudget,
+        cursor: None,
+        reader: reader.as_ref(),
+        progress: &progress,
+        max_units: 4,
+    };
+    let err = kernel.purge_store(id, &cx).await.unwrap_err();
+    assert_ne!(err.kind(), LayerErrorKind::Retryable, "{err}");
+    let cause = ContextraError::from(err);
+    assert_eq!(cause.class(), ErrorClass::Integrity, "{cause:?}");
 }

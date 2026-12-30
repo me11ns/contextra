@@ -48,10 +48,6 @@ pub(crate) struct PendingDelete {
     sync_failures: Arc<AtomicU32>,
 }
 
-fn lock_error(e: ContextraError) -> ErasureError {
-    ErasureError::Io(e.to_string())
-}
-
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, ErasureError> + Send + 'static,
 ) -> Result<T, ErasureError> {
@@ -167,7 +163,7 @@ impl PendingDelete {
     }
 
     fn with_state<R>(&self, f: impl FnOnce(&mut PendingState) -> R) -> Result<R, ErasureError> {
-        LockScope::with_root(|root| f(&mut self.state.lock(root))).map_err(lock_error)
+        LockScope::with_root(|root| f(&mut self.state.lock(root))).map_err(ErasureError::from)
     }
 
     /// Synchroner Schnappschuss der aktuell ausstehenden relativen Pfade.
@@ -325,7 +321,7 @@ impl PendingDelete {
             };
             self.write_list(&encoded)
         })
-        .map_err(lock_error)?
+        .map_err(ErasureError::from)?
     }
 
     /// Blockierende Variante von [`Self::record_external_hardlink`] für synchrone Aufräumpfade.
@@ -337,7 +333,7 @@ impl PendingDelete {
             let mut io = self.io_lock.lock(root);
             self.record_external_hardlink_locked(count, io.scope_mut())
         })
-        .map_err(lock_error)?
+        .map_err(ErasureError::from)?
     }
 
     fn record_external_hardlink_locked(
@@ -391,7 +387,7 @@ impl PendingDelete {
             self.hardlinked.store(next, Ordering::Release);
             Ok(())
         })
-        .map_err(lock_error)?
+        .map_err(ErasureError::from)?
     }
 
     fn write_list(&self, encoded: &[u8]) -> Result<(), ErasureError> {
@@ -409,7 +405,7 @@ impl PendingDelete {
     fn retry_until_drained(&self) -> Result<bool, ErasureError> {
         let mut lease_waits = 0u32;
         loop {
-            if self.signal.is_stopped().map_err(lock_error)? {
+            if self.signal.is_stopped().map_err(ErasureError::from)? {
                 return Ok(false);
             }
             let (outstanding, retries) =
@@ -422,7 +418,7 @@ impl PendingDelete {
             }
             if retries > 0 {
                 let wait = std::time::Duration::from_millis(backoff_ms(retries));
-                if !self.signal.sleep(wait).map_err(lock_error)? {
+                if !self.signal.sleep(wait).map_err(ErasureError::from)? {
                     return Ok(false);
                 }
             }
@@ -436,7 +432,7 @@ impl PendingDelete {
                 let wait = std::time::Duration::from_millis(
                     backoff_ms(lease_waits).min(LEASE_POLL_MAX_MS),
                 );
-                if !self.signal.sleep(wait).map_err(lock_error)? {
+                if !self.signal.sleep(wait).map_err(ErasureError::from)? {
                     return Ok(false);
                 }
             }
@@ -451,7 +447,7 @@ impl PendingDelete {
     pub(crate) fn run_worker(&self) -> Result<(), ErasureError> {
         loop {
             self.retry_until_drained()?;
-            if !self.signal.wait_for_work().map_err(lock_error)? {
+            if !self.signal.wait_for_work().map_err(ErasureError::from)? {
                 return Ok(());
             }
         }
@@ -559,7 +555,7 @@ impl PendingDelete {
             let mut io = self.io_lock.lock(root);
             self.drain_locked(candidates, referenced, io.scope_mut())
         })
-        .map_err(lock_error)?
+        .map_err(ErasureError::from)?
     }
 
     fn drain_locked(

@@ -149,16 +149,14 @@ pub(crate) fn decode_layer(r: &mut ByteReader<'_>) -> Result<WitnessLayer, Erasu
         0xFF => {
             let len = r.read_u8()? as usize;
             if len > 64 {
-                return Err(ErasureError::Io(
-                    "custom layer name exceeds 64 bytes".into(),
-                ));
+                return Err(ErasureError::Corrupt("custom layer name exceeds 64 bytes"));
             }
             let bytes = r.read_bytes(len)?;
             let s = std::str::from_utf8(bytes)
-                .map_err(|_| ErasureError::Io("invalid utf-8 in custom layer".into()))?;
+                .map_err(|_| ErasureError::Corrupt("invalid utf-8 in custom layer"))?;
             Ok(WitnessLayer::Custom(s.to_string()))
         }
-        _ => Err(ErasureError::Io("unknown witness layer tag".into())),
+        _ => Err(ErasureError::Corrupt("unknown witness layer tag")),
     }
 }
 
@@ -211,7 +209,7 @@ fn decode_reinsert_policy(tag: u8) -> Result<ReinsertPolicy, ErasureError> {
     match tag {
         0 => Ok(ReinsertPolicy::Deny),
         1 => Ok(ReinsertPolicy::AllowAfterSealed),
-        _ => Err(ErasureError::Io("invalid reinsert policy tag".into())),
+        _ => Err(ErasureError::Corrupt("invalid reinsert policy tag")),
     }
 }
 
@@ -235,7 +233,7 @@ fn decode_target_kind(tag: u8) -> Result<TargetKind, ErasureError> {
         4 => Ok(TargetKind::Subject),
         5 => Ok(TargetKind::DocumentReplace),
         6 => Ok(TargetKind::Superseded),
-        _ => Err(ErasureError::Io("invalid target kind tag".into())),
+        _ => Err(ErasureError::Corrupt("invalid target kind tag")),
     }
 }
 
@@ -256,7 +254,7 @@ pub(crate) fn decode_error_kind(tag: u8) -> Result<LayerErrorKind, ErasureError>
         3 => Ok(LayerErrorKind::Poisoned),
         4 => Ok(LayerErrorKind::ScopeViolation),
         5 => Ok(LayerErrorKind::Cancelled),
-        _ => Err(ErasureError::Io("invalid layer error kind tag".into())),
+        _ => Err(ErasureError::Corrupt("invalid layer error kind tag")),
     }
 }
 
@@ -597,8 +595,8 @@ impl JournalRecord {
             .encrypt_auto_nonce_with_aad(&aad, &body)
             .map_err(|e| ErasureError::Io(format!("journal frame encryption failed: {e}")))?;
         if ct.len() != body.len() {
-            return Err(ErasureError::Io(
-                "unexpected journal ciphertext length".into(),
+            return Err(ErasureError::Corrupt(
+                "unexpected journal ciphertext length",
             ));
         }
         let mut frame = Vec::with_capacity(FRAME_HEADER_LEN_V2 + ct.len());
@@ -616,10 +614,10 @@ impl JournalRecord {
             1..=6 => Self::decode_initiation_record(rec_type, &mut r)?,
             7..=10 => Self::decode_progress_record(rec_type, &mut r)?,
             11..=19 => Self::decode_finalization_record(rec_type, &mut r)?,
-            _ => return Err(ErasureError::Io("unknown journal record type".into())),
+            _ => return Err(ErasureError::Corrupt("unknown journal record type")),
         };
         if !r.is_empty() {
-            return Err(ErasureError::Io("trailing bytes in journal frame".into()));
+            return Err(ErasureError::Corrupt("trailing bytes in journal frame"));
         }
         Ok(rec)
     }
@@ -688,7 +686,7 @@ impl JournalRecord {
                 id: ErasureId(r.read_arr32_or_16()?),
                 ts: r.read_u64()?,
             }),
-            _ => Err(ErasureError::Io("unknown initiation record type".into())),
+            _ => Err(ErasureError::Corrupt("unknown initiation record type")),
         }
     }
 
@@ -700,7 +698,7 @@ impl JournalRecord {
                 let layer = decode_layer(r)?;
                 let clen = r.read_u16()? as usize;
                 if clen > 256 {
-                    return Err(ErasureError::Io("cursor len > 256".into()));
+                    return Err(ErasureError::Corrupt("cursor len > 256"));
                 }
                 let cursor = r.read_bytes(clen)?.to_vec();
                 let units_done = r.read_u64()?;
@@ -720,7 +718,7 @@ impl JournalRecord {
                 let phase = r.read_u8()?;
                 let clen = r.read_u16()? as usize;
                 if clen > 256 {
-                    return Err(ErasureError::Io("cursor len > 256".into()));
+                    return Err(ErasureError::Corrupt("cursor len > 256"));
                 }
                 let cursor = r.read_bytes(clen)?.to_vec();
                 let units_done = r.read_u64()?;
@@ -739,7 +737,7 @@ impl JournalRecord {
                 let id = ErasureId(r.read_arr32_or_16()?);
                 let n = r.read_u16()? as usize;
                 if n > 1024 {
-                    return Err(ErasureError::Io("collapse batch > 1024".into()));
+                    return Err(ErasureError::Corrupt("collapse batch > 1024"));
                 }
                 let mut entries = Vec::with_capacity(n);
                 for _ in 0..n {
@@ -755,11 +753,11 @@ impl JournalRecord {
                 let plen = r.read_u16()? as usize;
                 let pbytes = r.read_bytes(plen)?;
                 let path = std::str::from_utf8(pbytes)
-                    .map_err(|_| ErasureError::Io("invalid utf-8 in TempFile".into()))?
+                    .map_err(|_| ErasureError::Corrupt("invalid utf-8 in TempFile"))?
                     .to_string();
                 Ok(Self::TempFile { id, path })
             }
-            _ => Err(ErasureError::Io("unknown progress record type".into())),
+            _ => Err(ErasureError::Corrupt("unknown progress record type")),
         }
     }
 
@@ -822,15 +820,15 @@ impl JournalRecord {
                 let id = ErasureId(r.read_arr32_or_16()?);
                 let n = usize::from(r.read_u16()?);
                 if n > MAX_KEY_REVOCATION_TARGETS {
-                    return Err(ErasureError::Io(
-                        "key revocation plan exceeds maximum target count".into(),
+                    return Err(ErasureError::Corrupt(
+                        "key revocation plan exceeds maximum target count",
                     ));
                 }
                 let mut targets = Vec::with_capacity(n);
                 for _ in 0..n {
                     let kind = r.read_u8()?;
                     if !is_valid_key_revocation_kind(kind) {
-                        return Err(ErasureError::Io("invalid key revocation kind".into()));
+                        return Err(ErasureError::Corrupt("invalid key revocation kind"));
                     }
                     let id_hash = r.read_arr32_or_16()?;
                     targets.push(KeyRevocationTarget { kind, id_hash });
@@ -842,7 +840,7 @@ impl JournalRecord {
                 ts: r.read_u64()?,
                 purged_seq: r.read_u64()?,
             }),
-            _ => Err(ErasureError::Io("unknown finalization record type".into())),
+            _ => Err(ErasureError::Corrupt("unknown finalization record type")),
         }
     }
 }

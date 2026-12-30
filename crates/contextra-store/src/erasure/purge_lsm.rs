@@ -96,7 +96,7 @@ pub(crate) async fn commit_swap(
     let (added, replacement) = replacement.unzip();
     let mut edit = ManifestEdit::default()
         .remove_file(&old_path)
-        .map_err(|e| ErasureError::Io(e.to_string()))?;
+        .map_err(ErasureError::from)?;
     if let Some(witness) = added {
         let stamp = replacement
             .as_ref()
@@ -106,7 +106,7 @@ pub(crate) async fn commit_swap(
     deps.manifest
         .publish(edit)
         .await
-        .map_err(|e| ErasureError::Io(e.to_string()))?;
+        .map_err(ErasureError::from)?;
     {
         let mut ssts = deps.sstables.write().await;
         match replacement {
@@ -123,7 +123,7 @@ pub(crate) async fn commit_swap(
     }
     deps.block_cache
         .try_evict_file(old.file_id())
-        .map_err(|e| ErasureError::Io(e.to_string()))?;
+        .map_err(ErasureError::from)?;
     pending.remove_after_commit(&[old_path]).await?;
     Ok(true)
 }
@@ -277,18 +277,11 @@ async fn copy_filtered_sstable_entries(
     builder: &mut SstableBuilder,
     filter: &EraseFilter,
 ) -> Result<(u64, u64), ErasureError> {
-    let mut stream = sst
-        .stream()
-        .await
-        .map_err(|e| ErasureError::Io(e.to_string()))?;
+    let mut stream = sst.stream().await.map_err(ErasureError::from)?;
     let mut kept_count = 0u64;
     let mut dropped_count = 0u64;
 
-    while let Some((k, v, seq, tx)) = stream
-        .next_entry()
-        .await
-        .map_err(|e| ErasureError::Io(e.to_string()))?
-    {
+    while let Some((k, v, seq, tx)) = stream.next_entry().await.map_err(ErasureError::from)? {
         let raw_seq = seq & !TOMBSTONE_BIT;
         let tomb = (seq & TOMBSTONE_BIT) != 0;
         if filter.decide(k.as_ref(), raw_seq, tomb) == Decision::Drop {
@@ -297,7 +290,7 @@ async fn copy_filtered_sstable_entries(
             builder
                 .add(k.as_ref(), v.as_ref(), seq, tx)
                 .await
-                .map_err(|e| ErasureError::Io(e.to_string()))?;
+                .map_err(ErasureError::from)?;
             kept_count = kept_count.saturating_add(1);
         }
     }
@@ -329,7 +322,7 @@ async fn compact_one_sstable(
         .manifest
         .allocate_sst()
         .await
-        .map_err(|e| ErasureError::Io(e.to_string()))?;
+        .map_err(ErasureError::from)?;
     let final_name = final_path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -354,7 +347,7 @@ async fn compact_one_sstable(
         Arc::clone(deps.io.vfs()),
     )
     .await
-    .map_err(|e| ErasureError::Io(e.to_string()))?
+    .map_err(ErasureError::from)?
     .with_max_seq_override(sst.metadata().max_seq)
     .with_max_tx_override(sst.metadata().max_tx_id);
 
@@ -392,9 +385,7 @@ async fn compact_one_sstable(
 
     // Regulärer 1:1-Ersatz (§7.3.3.6 - 3.7).
     // `SstableBuilder::finish()` benennt atomar nach `final_path` um (inkl. File-Key-Bindung).
-    let (meta, witness) = builder
-        .finish_durable()
-        .map_err(|e| ErasureError::Io(e.to_string()))?;
+    let (meta, witness) = builder.finish_durable().map_err(ErasureError::from)?;
     let _rm_tmp = deps.io.remove_file(&tmp_path).await;
 
     let new_reader = Arc::new(
@@ -405,7 +396,7 @@ async fn compact_one_sstable(
             Arc::clone(deps.io.vfs()),
         )
         .await
-        .map_err(|e| ErasureError::Io(e.to_string()))?,
+        .map_err(ErasureError::from)?,
     );
     // ST-00b: Der 1:1-Ersatz verwirft keine Versionen, erbt aber den Horizont.
     new_reader.raise_history_floor(sst.history_floor());
@@ -622,7 +613,7 @@ async fn write_filtered_memtables_sst(
         .manifest
         .allocate_sst()
         .await
-        .map_err(|e| ErasureError::Io(e.to_string()))?;
+        .map_err(ErasureError::from)?;
 
     let mut builder = SstableBuilder::create_with_vfs(
         &sst_path,
@@ -630,7 +621,7 @@ async fn write_filtered_memtables_sst(
         Arc::clone(deps.io.vfs()),
     )
     .await
-    .map_err(|e| ErasureError::Io(e.to_string()))?
+    .map_err(ErasureError::from)?
     .with_max_seq_override(cut_seq);
 
     let mut history_floor = 0u64;
@@ -650,13 +641,11 @@ async fn write_filtered_memtables_sst(
             builder
                 .add(&k, &v, s, tx)
                 .await
-                .map_err(|e| ErasureError::Io(e.to_string()))?;
+                .map_err(ErasureError::from)?;
         }
     }
 
-    let (_metadata, witness) = builder
-        .finish_durable()
-        .map_err(|e| ErasureError::Io(e.to_string()))?;
+    let (_metadata, witness) = builder.finish_durable().map_err(ErasureError::from)?;
 
     let reader = SstableReader::open_with_vfs(
         &sst_path,
@@ -665,7 +654,7 @@ async fn write_filtered_memtables_sst(
         Arc::clone(deps.io.vfs()),
     )
     .await
-    .map_err(|e| ErasureError::Io(e.to_string()))?;
+    .map_err(ErasureError::from)?;
     reader.raise_history_floor(history_floor);
     let born = to_flush
         .iter()
@@ -727,7 +716,7 @@ async fn erase_wal_cut_inner(
             Some(erased) => deps.pipeline.flush_barrier_erasing(views, erased).await,
             None => deps.pipeline.flush_barrier(views).await,
         }
-        .map_err(|e| ErasureError::Io(e.to_string()))?;
+        .map_err(ErasureError::from)?;
 
         if let Some(ref sealed) = barrier.sealed_wal_path {
             deps.sealed_wal_paths.lock().await.push(sealed.clone());
@@ -756,13 +745,13 @@ async fn erase_wal_cut_inner(
             &chain_base,
         )
         .await
-        .map_err(|e| ErasureError::Io(e.to_string()))?;
+        .map_err(ErasureError::from)?;
 
         let (added, reader) = written.unzip();
         let mut edit = ManifestEdit::default()
             .checkpoint(barrier.wal_checkpoint)
             .artifacts(barrier.cut_seq, &artifacts)
-            .map_err(|e| ErasureError::Io(e.to_string()))?;
+            .map_err(ErasureError::from)?;
         if let Some(witness) = added {
             let stamp = reader.as_ref().map_or(0, |r| r.oldest_tombstone_ms());
             edit = edit.add_sst(witness, stamp);
@@ -773,7 +762,7 @@ async fn erase_wal_cut_inner(
             deps.manifest
                 .publish(edit)
                 .await
-                .map_err(|e| ErasureError::Io(e.to_string()))?;
+                .map_err(ErasureError::from)?;
 
             let mut st = deps.state.write().await;
             let mut ssts = deps.sstables.write().await;
@@ -809,7 +798,7 @@ async fn erase_wal_cut_inner(
             pending,
         )
         .await
-        .map_err(|e| ErasureError::Io(e.to_string()))?;
+        .map_err(ErasureError::from)?;
 
         Ok((dropped, freed))
     })

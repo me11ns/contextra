@@ -218,10 +218,13 @@ impl<'a> ByteReader<'a> {
         let end = self
             .pos
             .checked_add(len)
-            .ok_or_else(|| contextra_types::ErasureError::Io("offset overflow".into()))?;
-        let slice = self.buf.get(self.pos..end).ok_or_else(|| {
-            contextra_types::ErasureError::Io("unexpected EOF in binary layout".into())
-        })?;
+            .ok_or(contextra_types::ErasureError::Corrupt("offset overflow"))?;
+        let slice = self
+            .buf
+            .get(self.pos..end)
+            .ok_or(contextra_types::ErasureError::Corrupt(
+                "unexpected EOF in binary layout",
+            ))?;
         self.pos = end;
         Ok(slice)
     }
@@ -230,14 +233,14 @@ impl<'a> ByteReader<'a> {
         let b = self.read_bytes(1)?;
         b.first()
             .copied()
-            .ok_or_else(|| contextra_types::ErasureError::Io("unexpected EOF".into()))
+            .ok_or(contextra_types::ErasureError::Corrupt("unexpected EOF"))
     }
 
     pub(crate) fn read_u16(&mut self) -> std::result::Result<u16, contextra_types::ErasureError> {
         let b = self.read_bytes(2)?;
         let arr: [u8; 2] = b
             .try_into()
-            .map_err(|_| contextra_types::ErasureError::Io("unexpected EOF".into()))?;
+            .map_err(|_| contextra_types::ErasureError::Corrupt("unexpected EOF"))?;
         Ok(u16::from_le_bytes(arr))
     }
 
@@ -245,7 +248,7 @@ impl<'a> ByteReader<'a> {
         let b = self.read_bytes(4)?;
         let arr: [u8; 4] = b
             .try_into()
-            .map_err(|_| contextra_types::ErasureError::Io("unexpected EOF".into()))?;
+            .map_err(|_| contextra_types::ErasureError::Corrupt("unexpected EOF"))?;
         Ok(u32::from_le_bytes(arr))
     }
 
@@ -253,7 +256,7 @@ impl<'a> ByteReader<'a> {
         let b = self.read_bytes(8)?;
         let arr: [u8; 8] = b
             .try_into()
-            .map_err(|_| contextra_types::ErasureError::Io("unexpected EOF".into()))?;
+            .map_err(|_| contextra_types::ErasureError::Corrupt("unexpected EOF"))?;
         Ok(u64::from_le_bytes(arr))
     }
 
@@ -261,7 +264,7 @@ impl<'a> ByteReader<'a> {
         let b = self.read_bytes(8)?;
         let arr: [u8; 8] = b
             .try_into()
-            .map_err(|_| contextra_types::ErasureError::Io("unexpected EOF".into()))?;
+            .map_err(|_| contextra_types::ErasureError::Corrupt("unexpected EOF"))?;
         Ok(i64::from_le_bytes(arr))
     }
 
@@ -270,7 +273,7 @@ impl<'a> ByteReader<'a> {
     ) -> std::result::Result<[u8; 16], contextra_types::ErasureError> {
         let b = self.read_bytes(16)?;
         b.try_into()
-            .map_err(|_| contextra_types::ErasureError::Io("unexpected EOF".into()))
+            .map_err(|_| contextra_types::ErasureError::Corrupt("unexpected EOF"))
     }
 
     pub(crate) fn read_arr32(
@@ -278,6 +281,6 @@ impl<'a> ByteReader<'a> {
     ) -> std::result::Result<[u8; 32], contextra_types::ErasureError> {
         let b = self.read_bytes(32)?;
         b.try_into()
-            .map_err(|_| contextra_types::ErasureError::Io("unexpected EOF".into()))
+            .map_err(|_| contextra_types::ErasureError::Corrupt("unexpected EOF"))
     }
 }

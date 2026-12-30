@@ -187,7 +187,7 @@ impl Journal {
         let file_key = match key_manager {
             Some(km) => Some(Arc::new(
                 km.derive_file_key(JOURNAL_FILE_KEY_INFO)
-                    .map_err(|e| ErasureError::Io(format!("journal key derivation failed: {e}")))?,
+                    .map_err(|e| ErasureError::from(contextra_types::ContextraError::from(e)))?,
             )),
             None => None,
         };
@@ -197,13 +197,10 @@ impl Journal {
             JOURNAL_VERSION_PLAIN
         };
 
-        io.create_dir_all_sync(&dir)
-            .map_err(|e| ErasureError::Io(e.to_string()))?;
+        io.create_dir_all_sync(&dir).map_err(ErasureError::from)?;
 
         let path = dir.join(JOURNAL_FILE_NAME);
-        let exists = io
-            .exists_sync(&path)
-            .map_err(|e| ErasureError::Io(e.to_string()))?;
+        let exists = io.exists_sync(&path).map_err(ErasureError::from)?;
         if !exists {
             return Ok(Self::empty_open_result(
                 io,
@@ -217,9 +214,7 @@ impl Journal {
         }
 
         // Bestehende Datei lesen und prüfen.
-        let bytes = io
-            .read_sync(&path)
-            .map_err(|e| ErasureError::Io(e.to_string()))?;
+        let bytes = io.read_sync(&path).map_err(ErasureError::from)?;
         if bytes.is_empty() {
             // Leere Datei (0 Bytes) -> lazy bei Bedarf initialisieren.
             return Ok(Self::empty_open_result(
@@ -825,14 +820,13 @@ fn harden_opened_journal_sync(
     let valid_end_u64 = valid_end as u64;
     let current_len = bytes.len() as u64;
     let tmp = dir.join(JOURNAL_NEW_NAME);
-    let io_error = |e: contextra_types::ContextraError| ErasureError::Io(e.to_string());
     let opts = VfsOpenOptions {
         read: true,
         write: true,
         ..Default::default()
     };
     let final_len = if torn_tail_truncated {
-        let f = io.open(path, &opts).map_err(io_error)?;
+        let f = io.open(path, &opts).map_err(ErasureError::from)?;
         f.set_len(valid_end_u64)
             .map_err(|e| ErasureError::Io(e.to_string()))?;
         f.sync_all().map_err(|e| ErasureError::Io(e.to_string()))?;
@@ -855,7 +849,7 @@ fn harden_opened_journal_sync(
             min_len: final_len,
         },
     )
-    .map_err(io_error)?;
-    let f = io.open(path, &opts).map_err(io_error)?;
+    .map_err(ErasureError::from)?;
+    let f = io.open(path, &opts).map_err(ErasureError::from)?;
     Ok((Arc::new(Mutex::new(f)), final_len))
 }

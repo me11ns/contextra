@@ -67,7 +67,7 @@ pub(crate) fn decode_exceptions(
                 let len = r.read_u8()? as usize;
                 let bytes = r.read_bytes(len)?;
                 let s = std::str::from_utf8(bytes)
-                    .map_err(|_| ErasureError::Io("invalid utf-8 in LegalHold".into()))?;
+                    .map_err(|_| ErasureError::Corrupt("invalid utf-8 in LegalHold"))?;
                 out.push(ErasureException::LegalHold {
                     checkpoint: s.to_string(),
                 });
@@ -76,7 +76,7 @@ pub(crate) fn decode_exceptions(
                 let len = r.read_u8()? as usize;
                 let bytes = r.read_bytes(len)?;
                 let s = std::str::from_utf8(bytes)
-                    .map_err(|_| ErasureError::Io("invalid utf-8 in NotMeasured".into()))?;
+                    .map_err(|_| ErasureError::Corrupt("invalid utf-8 in NotMeasured"))?;
                 out.push(ErasureException::NotMeasured {
                     layer: s.to_string(),
                 });
@@ -85,7 +85,7 @@ pub(crate) fn decode_exceptions(
                 let len = r.read_u8()? as usize;
                 let bytes = r.read_bytes(len)?;
                 let s = std::str::from_utf8(bytes)
-                    .map_err(|_| ErasureError::Io("invalid utf-8 in FeatureDisabled".into()))?;
+                    .map_err(|_| ErasureError::Corrupt("invalid utf-8 in FeatureDisabled"))?;
                 out.push(ErasureException::FeatureDisabled {
                     layer: s.to_string(),
                 });
@@ -102,7 +102,7 @@ pub(crate) fn decode_exceptions(
                 let files = r.read_u32()?;
                 out.push(ErasureException::ExternalHardlink { files });
             }
-            _ => return Err(ErasureError::Io("unknown exception tag".into())),
+            _ => return Err(ErasureError::Corrupt("unknown exception tag")),
         }
     }
     Ok(out)
@@ -186,7 +186,7 @@ pub(super) fn decode_tenant(raw: u64) -> Result<TenantId, ErasureError> {
     if raw == 0 {
         return Ok(TenantId::SYSTEM);
     }
-    TenantId::try_new(raw).map_err(|_| ErasureError::Io("invalid tenant id".into()))
+    TenantId::try_new(raw).map_err(|_| ErasureError::Corrupt("invalid tenant id"))
 }
 
 pub(crate) fn decode_resolved_scope(blob: &[u8]) -> Result<ResolvedScope, ErasureError> {
@@ -197,8 +197,8 @@ pub(crate) fn decode_resolved_scope(blob: &[u8]) -> Result<ResolvedScope, Erasur
 
     let n_rules = r.read_u32()? as usize;
     if n_rules > KeyScope::MAX_RULES {
-        return Err(ErasureError::Io(
-            "rule count exceeds KeyScope::MAX_RULES".into(),
+        return Err(ErasureError::Corrupt(
+            "rule count exceeds KeyScope::MAX_RULES",
         ));
     }
     let mut rules = Vec::with_capacity(n_rules);
@@ -210,12 +210,12 @@ pub(crate) fn decode_resolved_scope(blob: &[u8]) -> Result<ResolvedScope, Erasur
         let verdict = match v_tag {
             0 => Verdict::Out,
             1 => Verdict::In,
-            _ => return Err(ErasureError::Io("invalid verdict tag".into())),
+            _ => return Err(ErasureError::Corrupt("invalid verdict tag")),
         };
         let pat = match k_tag {
             1 => KeyPattern::Prefix(bytes),
             2 => KeyPattern::Exact(bytes),
-            _ => return Err(ErasureError::Io("invalid pattern kind tag".into())),
+            _ => return Err(ErasureError::Corrupt("invalid pattern kind tag")),
         };
         rules.push((pat, verdict));
     }
@@ -232,7 +232,7 @@ pub(crate) fn decode_resolved_scope(blob: &[u8]) -> Result<ResolvedScope, Erasur
                 let clen = r.read_u32()? as usize;
                 let cbytes = r.read_bytes(clen)?;
                 let collection = std::str::from_utf8(cbytes)
-                    .map_err(|_| ErasureError::Io("invalid collection utf-8".into()))?
+                    .map_err(|_| ErasureError::Corrupt("invalid collection utf-8"))?
                     .to_string();
                 let nd = r.read_u32()? as usize;
                 let mut set = BTreeSet::new();
@@ -252,7 +252,7 @@ pub(crate) fn decode_resolved_scope(blob: &[u8]) -> Result<ResolvedScope, Erasur
                 let clen = r.read_u32()? as usize;
                 let cbytes = r.read_bytes(clen)?;
                 let collection = std::str::from_utf8(cbytes)
-                    .map_err(|_| ErasureError::Io("invalid collection utf-8".into()))?
+                    .map_err(|_| ErasureError::Corrupt("invalid collection utf-8"))?
                     .to_string();
                 docs.push(DocScope::Collection { tenant, collection });
             }
@@ -261,13 +261,13 @@ pub(crate) fn decode_resolved_scope(blob: &[u8]) -> Result<ResolvedScope, Erasur
                 let tenant = decode_tenant(tenant_raw)?;
                 docs.push(DocScope::Tenant { tenant });
             }
-            _ => return Err(ErasureError::Io("invalid DocScope tag".into())),
+            _ => return Err(ErasureError::Corrupt("invalid DocScope tag")),
         }
     }
 
     let unprovenanced = r.read_u64()?;
     if !r.is_empty() {
-        return Err(ErasureError::Io("trailing bytes in plan_blob".into()));
+        return Err(ErasureError::Corrupt("trailing bytes in plan_blob"));
     }
 
     Ok(ResolvedScope {

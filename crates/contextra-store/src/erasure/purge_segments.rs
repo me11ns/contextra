@@ -259,15 +259,18 @@ struct Staged {
     freed: u64,
 }
 
-/// Betriebssystemfehler bleiben bei Stufe und `errno`. Alles andere trägt seine Ursache im Text,
-/// sonst bliebe von einem beschädigten Segment nur `io at rewrite` (`B-594`).
+/// Betriebssystemfehler bleiben bei Stufe und `errno`. Alles andere behält Stufe und Ursache,
+/// sonst bliebe von einem beschädigten Segment nur `io at rewrite` (`B-594`, `B-505`).
 fn stage_error(
     stage: contextra_types::ErasureIoStage,
-    e: &contextra_types::ContextraError,
+    e: contextra_types::ContextraError,
 ) -> ErasureError {
     match e {
-        contextra_types::ContextraError::Io(_) => ErasureError::from((stage, e)),
-        _ => ErasureError::Io(format!("{stage:?}: {e}")),
+        contextra_types::ContextraError::Io(_) => ErasureError::from((stage, &e)),
+        other => ErasureError::Store {
+            stage: Some(stage),
+            cause: Box::new(other),
+        },
     }
 }
 
@@ -280,8 +283,8 @@ async fn stage_rewrites(
     reserve_bytes: u64,
     staged: &mut Staged,
 ) -> std::result::Result<(), ErasureError> {
-    let scan_err = |e| stage_error(contextra_types::ErasureIoStage::Scan, &e);
-    let rewrite_err = |e| stage_error(contextra_types::ErasureIoStage::Rewrite, &e);
+    let scan_err = |e| stage_error(contextra_types::ErasureIoStage::Scan, e);
+    let rewrite_err = |e| stage_error(contextra_types::ErasureIoStage::Rewrite, e);
     let km = deps.key_manager.as_deref();
     let mut manifest_names = artifacts.file_names();
     let pending_names = pending.snapshot_entries().await?;
@@ -351,7 +354,7 @@ async fn erase_segments_inner(
     pending: &PendingDelete,
     reserve_bytes: u64,
 ) -> std::result::Result<(u64, u64), ErasureError> {
-    let swap_err = |e| stage_error(contextra_types::ErasureIoStage::Swap, &e);
+    let swap_err = |e| stage_error(contextra_types::ErasureIoStage::Swap, e);
     crate::locking::lock_order::operation(async move {
         // Kein Flush darf die Kette zwischen Planung und Manifest ändern.
         let _flush_lock = deps.flush_mutex.lock().await;

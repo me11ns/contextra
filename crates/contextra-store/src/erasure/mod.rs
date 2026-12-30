@@ -391,7 +391,7 @@ impl StoreErasureKernel {
                 .pipeline
                 .source_info(tenant, col, doc_key)
                 .await
-                .map_err(|e| ErasureError::Io(e.to_string()))?;
+                .map_err(ErasureError::from)?;
             if matches!(
                 info,
                 Some(ref rec) if rec.state == crate::catalog::state::SourceState::Active
@@ -435,10 +435,7 @@ impl StoreErasureKernel {
     async fn collect_unheld_restricted_gates(
         &self,
     ) -> Result<(Vec<[u8; 32]>, Vec<ErasureId>), ErasureError> {
-        let snap = self
-            .gate
-            .snapshot()
-            .map_err(|e| ErasureError::Io(e.to_string()))?;
+        let snap = self.gate.snapshot().map_err(ErasureError::from)?;
         if snap.restricted_doc_hashes.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
@@ -539,7 +536,7 @@ impl StoreErasureKernel {
             .install_snapshot(|s, ep| {
                 s.with_upserted_jobs(ep, upserted_gates.clone(), clear_hashes, drop_hold_gates)
             })
-            .map_err(|e| ErasureError::Io(e.to_string()))?;
+            .map_err(ErasureError::from)?;
         self.refresh_caches(ks);
         Ok(())
     }
@@ -1006,8 +1003,8 @@ impl StoreErasureKernel {
     /// `Storage`, wenn `holds.bin` beim Öffnen unlesbar war.
     pub(crate) fn ensure_holds_readable(&self) -> Result<(), ErasureError> {
         if self.holds_unreadable {
-            return Err(ErasureError::Io(
-                "erasure/holds.bin ist unlesbar: Hold-Stand unbekannt".into(),
+            return Err(ErasureError::Corrupt(
+                "erasure/holds.bin ist unlesbar: Hold-Stand unbekannt",
             ));
         }
         Ok(())
@@ -1129,7 +1126,7 @@ impl StoreErasureKernel {
                     let jg = job.to_job_gate();
                     self.gate
                         .install_snapshot(|s, ep| s.with_upserted_job(ep, jg.clone()))
-                        .map_err(|e| ErasureError::Io(e.to_string()))?;
+                        .map_err(ErasureError::from)?;
                 }
             }
         }
@@ -1318,7 +1315,7 @@ impl StoreErasureKernel {
             let jg = job_mut.to_job_gate();
             self.gate
                 .install_snapshot(|s, ep| s.with_upserted_job(ep, jg.clone()))
-                .map_err(|e| ErasureError::Io(e.to_string()))?;
+                .map_err(ErasureError::from)?;
         }
         Ok(())
     }
@@ -1946,7 +1943,7 @@ impl ErasureKernel for StoreErasureKernel {
                 let ep = self
                     .gate
                     .install_snapshot(|s, new_ep| s.with_upserted_job(new_ep, jg.clone()))
-                    .map_err(|e| ErasureError::Io(e.to_string()))?;
+                    .map_err(ErasureError::from)?;
                 (
                     seq_val,
                     ep,
@@ -2241,7 +2238,7 @@ impl ErasureKernel for StoreErasureKernel {
             // Gate-Eintrag entfernen und Epoche erhöhen (§4.2)
             self.gate
                 .install_snapshot(|s, ep| s.without_job(ep, id))
-                .map_err(|e| ErasureError::Io(e.to_string()))?;
+                .map_err(ErasureError::from)?;
 
             // Keine Verdichtung hier: Der Plan bleibt stehen, bis der Aufrufer die Folgeschritte
             // bestätigt hat ([`Self::forget_completed`], `B-564`).
@@ -2419,10 +2416,7 @@ impl StoreErasureKernel {
     ) -> Result<(u64, u64), ErasureError> {
         let keys = Arc::new(scope.keys.clone());
         // Gate-Stand einmal für Kosten und Neuschreiben (Bündelung `D-99` Nr. 2).
-        let gate = self
-            .gate
-            .snapshot()
-            .map_err(|e| ErasureError::Io(e.to_string()))?;
+        let gate = self.gate.snapshot().map_err(ErasureError::from)?;
         let cost = purge_segments::erase_segments_cost(deps, &keys, &gate).await;
         if cost == 0 {
             return Ok((0, 0));
@@ -2484,7 +2478,7 @@ fn discard_quarantine_in_io(
             {
                 continue
             }
-            Err(e) => return Err(ErasureError::Io(e.to_string())),
+            Err(e) => return Err(ErasureError::from(e)),
         };
         for name in names {
             if sub == "orphan" && name == ".open_gen" {
@@ -2510,7 +2504,7 @@ fn discard_quarantine_in_io(
                 Err(contextra_types::ContextraError::NotFound(_)) => {}
                 Err(contextra_types::ContextraError::Io(e))
                     if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(ErasureError::Io(e.to_string())),
+                Err(e) => return Err(ErasureError::from(e)),
             }
         }
         // F-01: Ohne bestätigtes `sync_dir` kann ein Stromausfall die entfernte
@@ -2561,16 +2555,14 @@ fn scan_and_prune_quarantine(
                 {
                     continue
                 }
-                Err(e) => return Err(ErasureError::Io(e.to_string())),
+                Err(e) => return Err(ErasureError::from(e)),
             };
             for name in names {
                 if sub == "orphan" && name == ".open_gen" {
                     continue;
                 }
                 let path = dir.join(&name);
-                let len = vfs
-                    .len(&path)
-                    .map_err(|e| ErasureError::Io(e.to_string()))?;
+                let len = vfs.len(&path).map_err(ErasureError::from)?;
                 let key = format!("{sub}/{name}");
                 let mono_delta = seen
                     .insert(path.clone(), mono_now)
@@ -2627,7 +2619,7 @@ fn scan_and_prune_quarantine(
             Ok(()) | Err(contextra_types::ContextraError::NotFound(_)) => {}
             Err(contextra_types::ContextraError::Io(e))
                 if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(ErasureError::Io(e.to_string())),
+            Err(e) => return Err(ErasureError::from(e)),
         }
         removed_paths.push(path.clone());
         if let Some(dir) = path.parent() {

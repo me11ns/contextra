@@ -12,7 +12,7 @@
 use core::fmt;
 use serde::{Deserialize, Serialize};
 
-use crate::error::ContextraError;
+use crate::error::{ContextraError, ErrorClass};
 use crate::ids::ErasureId;
 use crate::types::TenantId;
 
@@ -860,6 +860,31 @@ pub enum ErasureError {
         /// Anzahl noch nicht bestätigter Dateilöschungen.
         outstanding_files: usize,
     },
+    /// Fehler eines unteren Layers mit unveränderter Ursache (`B-505`); [`Self::kind`] folgt
+    /// ihrer [`ErrorClass`].
+    #[error("{}{cause}", .stage.map(|s| format!("{s}: ")).unwrap_or_default())]
+    Store {
+        /// Stufe der Löschkette, falls bekannt.
+        stage: Option<ErasureIoStage>,
+        /// Ursache.
+        cause: Box<ContextraError>,
+    },
+    /// Beschädigte Datei der Löschkette (Journal, `holds.bin`); Wiederholen heilt nicht.
+    #[error("erasure data corrupt: {0}")]
+    Corrupt(&'static str),
+}
+
+/// I/O-Fehler bleiben wiederholbare [`ErasureError::Io`], alles andere behält seine Variante.
+impl From<ContextraError> for ErasureError {
+    fn from(err: ContextraError) -> Self {
+        match err {
+            ContextraError::Io(io) => Self::Io(io.to_string()),
+            other => Self::Store {
+                stage: None,
+                cause: Box::new(other),
+            },
+        }
+    }
 }
 
 impl ErasureError {
@@ -880,7 +905,15 @@ impl ErasureError {
             | Self::ScopeAmbiguous
             | Self::NotFound
             | Self::InvalidTransition
-            | Self::PendingListCorrupt(_) => LayerErrorKind::Permanent,
+            | Self::PendingListCorrupt(_)
+            | Self::Corrupt(_) => LayerErrorKind::Permanent,
+            Self::Store { cause, .. } => match cause.as_ref() {
+                ContextraError::Poisoned { .. } | ContextraError::ColdReloadRequiresDirectIo => {
+                    LayerErrorKind::Poisoned
+                }
+                other if other.class() == ErrorClass::Integrity => LayerErrorKind::Permanent,
+                _ => LayerErrorKind::Retryable,
+            },
             Self::Layer { kind, .. } => *kind,
         }
     }
@@ -954,6 +987,31 @@ impl From<ErasureError> for ContextraError {
                 }
             }
             ErasureError::Cancelled => ContextraError::Conflict("erasure cancelled".into()),
+            ErasureError::Store { cause, .. } => *cause,
+            ErasureError::Corrupt(reason) => {
+                ContextraError::Storage(format!("erasure data corrupt: {reason}").into())
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod b505_tests {
+    use super::*;
+
+    #[test]
+    fn ursache_bestimmt_die_klasse_und_bleibt_erhalten() {
+        let corrupt = ErasureError::from(ContextraError::checksum_mismatch("sst", 0));
+        assert_eq!(corrupt.kind(), LayerErrorKind::Permanent);
+        assert!(matches!(
+            ContextraError::from(corrupt),
+            ContextraError::ChecksumMismatch(_)
+        ));
+        assert_eq!(
+            ErasureError::Corrupt("holds.bin").kind(),
+            LayerErrorKind::Permanent
+        );
+        let io = ContextraError::Io(std::io::Error::other("x"));
+        assert_eq!(ErasureError::from(io).kind(), LayerErrorKind::Retryable);
     }
 }
