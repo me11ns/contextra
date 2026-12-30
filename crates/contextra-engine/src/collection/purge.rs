@@ -1370,6 +1370,7 @@ impl CollectionHandle {
                     ));
                 };
                 doc_ops = ops;
+                doc_ops.push(self.history_barrier(doc_key, manifest.version).await?);
             }
             if let Some(value) = intent {
                 let source = self.source_slots(doc_key).await?;

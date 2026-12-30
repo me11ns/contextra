@@ -163,3 +163,7 @@ path = "tests/reopen_cutover.rs"
 [[test]]
 name = "legal_hold"
 path = "tests/legal_hold.rs"
+
+[[test]]
+name = "zeitreise"
+path = "tests/zeitreise.rs"

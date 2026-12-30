@@ -5,6 +5,7 @@
 //! Lesepfad (`search/`) und den Kontext-Packer (`packer/`).
 
 mod doc_locks;
+mod history;
 mod hold;
 mod open_purge;
 mod purge;
@@ -870,13 +871,17 @@ impl CollectionHandle {
         // Für die Marken eines späteren `Purged` (`B-742`); ein abgewiesener Commit schadet nicht.
         self.remember_uri(doc_key, &manifest.source.uri);
 
-        let request = prepare_delete(
+        let mut request = prepare_delete(
             self.tenant,
             self.col,
             manifest.gen,
             doc_key.clone(),
             &manifest,
         );
+        let barrier = self.history_barrier(doc_key, manifest.version).await?;
+        if let CommitRequest::SubmitBatch { ops } = &mut request {
+            ops.push(barrier);
+        }
         let outcome = self.storage.submit_commit(request).await;
         let write_outcome = map_commit_outcome(outcome, manifest.version.saturating_add(1))?;
         let seq = match write_outcome {
@@ -1274,20 +1279,7 @@ impl CollectionHandle {
         if text_out.degraded {
             degraded_signals.insert(DegradedSignal::Text);
         }
-        match query.degrade_policy {
-            DegradePolicy::BestEffortDegrade => {}
-            DegradePolicy::FailFast if !degraded_signals.is_empty() => {
-                return Err(ContextraError::Internal(
-                    "search degraded under FailFast policy".into(),
-                ));
-            }
-            DegradePolicy::RequirePrimarySignal if vec_out.degraded => {
-                return Err(ContextraError::Internal(
-                    "primary vector signal degraded under RequirePrimarySignal policy".into(),
-                ));
-            }
-            _ => {}
-        }
+        Self::check_degrade_policy(query.degrade_policy, &degraded_signals)?;
 
         let fused = fuse(
             query.fusion,
@@ -1309,6 +1301,23 @@ impl CollectionHandle {
             degraded_signals,
             vec_out.stopped || text_out.stopped,
         )))
+    }
+
+    fn check_degrade_policy(
+        policy: DegradePolicy,
+        degraded: &BTreeSet<DegradedSignal>,
+    ) -> Result<()> {
+        match policy {
+            DegradePolicy::FailFast if !degraded.is_empty() => Err(ContextraError::Internal(
+                "search degraded under FailFast policy".into(),
+            )),
+            DegradePolicy::RequirePrimarySignal if degraded.contains(&DegradedSignal::Vector) => {
+                Err(ContextraError::Internal(
+                    "primary vector signal degraded under RequirePrimarySignal policy".into(),
+                ))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Kontext-Packer `recall`: ruft `candidate_k` Treffer über `search` ab und packt sie
@@ -1509,6 +1518,7 @@ impl CollectionHandle {
         let seal_all = self.storage.seals_documents();
         let mut to_seal = Vec::new();
         let mut plain = Vec::new();
+        let mut barriers = Vec::new();
         for doc_key in owners {
             let Some((manifest, was_sealed)) = self
                 .read_existing_manifest_at_seq_with_flag(&doc_key, pin_seq)
@@ -1517,6 +1527,7 @@ impl CollectionHandle {
                 continue;
             };
             let live = self.without_retired(manifest);
+            barriers.push(self.history_barrier(&doc_key, live.version).await?);
             if seal_all || was_sealed {
                 to_seal.push((doc_key, live));
             } else {
@@ -1562,6 +1573,7 @@ impl CollectionHandle {
             ops.extend(sealed_ops);
             pending.extend(sealed_pending);
         }
+        ops.extend(barriers);
         Ok((ops, pending))
     }
 

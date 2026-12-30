@@ -234,7 +234,7 @@ Löschsperre live, Sammelfenster höchstens 250 µs ab zwei Schreibern, Schwelle
 
 ## 6. Suche und Ingest (`D-186`, `D-202`)
 
-Jedes Signal ist einzeln abschaltbar; **reine Textsuche** ist ein vollwertiger Betriebsmodus. **Ist:** Gesucht wird nur am aktuellen Stand; Suchen je Sequenz und `as_of` regelt §11 (**Soll**).
+Jedes Signal ist einzeln abschaltbar; **reine Textsuche** ist ein vollwertiger Betriebsmodus. **Ist:** Der Ablauf unten gilt am aktuellen Stand; Suchen je Sequenz regelt §11.2, `as_of` §11.3.
 
 ### 6.1 Suchablauf (`INV-SEARCH-1..3`)
 
@@ -359,12 +359,20 @@ Ein Store gehört genau einem Prozess. Weitere Verteilung ist nicht geplant.
 - **Zeit:** `LsmStorage::resolve_time_at` bildet Wanduhrzeit auf `CommitSeq` ab (`TimeIndex`, im Katalog gespeichert). Aufgerufen wird es nur in einem Test.
 - **Pins:** `pin_checkpoint` schreibt die Sequenz dauerhaft in die Datei `PINS`, die beim Öffnen geladen wird; die Verdichtung richtet sich nach dem ältesten aktiven Pin. Es gibt keine benannten Checkpoints, kein Zeitfenster und keinen Produktionsaufrufer.
 - **Zurücksetzen:** `rollback_to_tx` unter den aktuellen Stand wird abgelehnt.
-- **Engine und Fassade:** Suchen pinnen nur den aktuellen Stand. Es gibt **kein** öffentliches Lesen oder Suchen an früherer Sequenz, kein `as_of` und keine Verzweigung. Relationen tragen `valid_from_ms`/`valid_to_ms`.
+- **Engine:** `CollectionHandle::{snapshot_seq, get_at, search_at}` lesen und suchen an früherer Sequenz (§11.2, `tests/zeitreise.rs`). Es gibt kein `as_of` und keine Verzweigung. Relationen tragen `valid_from_ms`/`valid_to_ms`.
+- **Fassade:** kein Lesen oder Suchen an früherer Sequenz (`B-794`).
 - **Versuch am Stand 31.10.** (`evidence/2026-12-30-zeitreise-31-10/`, gilt nicht für `main`): Lesen und Suchen je Sequenz trugen, `as_of` lieferte die neue Fassung, ohne Pin oder nach Neustart ging die Historie verloren.
 
-### 11.2 Lesen und Suchen je Sequenz (Soll)
+### 11.2 Lesen und Suchen je Sequenz (Engine umgesetzt, Fassade Soll)
 
 Die Fassade liest und sucht an einer genannten `CommitSeq`. Alle Signale, Filter und die Hydration verwenden dieselbe (`INV-SEARCH-1`). Löschsperren werden live geprüft (`INV-DELETE-2`). Ist der Stand nicht mehr vorhanden, endet die Anfrage mit Fehler; nie tritt eine andere Fassung an seine Stelle.
+
+**Ist der Engine (`B-749f`):**
+
+- Die Indizes im RAM halten nach einem Neustart nur lebende Stände. `search_at` sucht deshalb exakt über Manifeste, Datensätze und Vektoren des Stores an der Sequenz: Kosten linear in den heute sichtbaren Dokumenten und ihren damaligen Chunks, keine Frist, kein Relationsfilter (`CapabilityUnsupported`). `df` und `avgdl` gelten über die damals erlaubte Menge.
+- Sichtbar ist in der Historie nur, was heute für den Aufrufer sichtbar ist (Rechte, Löschsperren, live).
+- Jeder Löschweg schreibt im selben Commit eine Verlaufssperre je Dokument (Schlüssel mit MAC, Wert: gelöschte Manifest-Version). Sie verbirgt ältere Fassungen auch nach neuem Schreiben unter demselben Schlüssel; die Sperre bleibt nach `drop_collection` als inhaltsfreier Eintrag liegen.
+- Eine künftige Sequenz ist `InvalidSequenceNumber`, ein fehlender Datensatz `SnapshotExpired`. Ob eine verworfene Manifest-Fassung als `SnapshotExpired` statt als „damals nicht vorhanden“ erscheint, entscheidet der Verwerf-Horizont des Stores.
 
 ### 11.3 `as_of(Zeit)` (Soll)
 
@@ -381,7 +389,7 @@ Die Fassade liest und sucht an einer genannten `CommitSeq`. Alle Signale, Filter
 
 ### 11.5 Löschen geht vor Historie (Soll)
 
-Ausdrückliches Löschen (`erase`) entfernt **alle Fassungen**, auch in Checkpoints und Zweigen; Zurückziehen (`delete`) wirkt ebenso im Hauptstand und in allen Zweigen, auch wenn es in einem Zweig ausgeführt wird, und behält seine Löschfrist. Eine historische Abfrage meldet das Gelöschte als gelöscht und liefert nie still eine alte Fassung. `L-1` bis `L-9` (§9.2.1) und die Garantiegrenze (§9.2 Nr. 7) gelten unverändert für jede aufbewahrte Fassung. Historische Abfragen zeigen auch Zurückgezogenes nie.
+Ausdrückliches Löschen (`erase`) entfernt **alle Fassungen**, auch in Checkpoints und Zweigen; Zurückziehen (`delete`) wirkt ebenso im Hauptstand und in allen Zweigen, auch wenn es in einem Zweig ausgeführt wird, und behält seine Löschfrist. Eine historische Abfrage meldet das Gelöschte als gelöscht und liefert nie still eine alte Fassung. `L-1` bis `L-9` (§9.2.1) und die Garantiegrenze (§9.2 Nr. 7) gelten unverändert für jede aufbewahrte Fassung. Historische Abfragen zeigen auch Zurückgezogenes nie. **Ist:** Gelöschtes erscheint als `NotFound` beziehungsweise fehlt in den Treffern; die Meldung „gelöscht“ ist Soll (`B-749j`).
 
 **Vorrang vor Pins:** Löschen und Löschfrist gehen einem Checkpoint-Pin vor.
 

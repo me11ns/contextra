@@ -337,7 +337,7 @@ impl ErasureDriver {
 
 /// Schlüssel einer Marke je Dokument: ein MAC mit dem Installationsschlüssel, je Zweck in
 /// eigener Domäne, damit er kein Dokument im Klartext nennt.
-fn marker_key(
+pub(crate) fn marker_key(
     install_key: &InstallKey,
     prefix: &str,
     domain: &str,
