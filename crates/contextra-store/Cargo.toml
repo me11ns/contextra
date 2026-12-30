@@ -127,6 +127,10 @@ name = "block_cache_bench"
 harness = false
 
 [[bench]]
+name = "history_floor_bench"
+harness = false
+
+[[bench]]
 name = "redb_comparative_bench"
 harness = false
 
