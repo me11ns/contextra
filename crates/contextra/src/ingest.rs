@@ -14,6 +14,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use contextra_engine::{
@@ -119,14 +120,23 @@ struct Extracted {
     warnings: Vec<String>,
 }
 
-/// Legt die Collection bei Bedarf an und liest `root` ein; `labels` siehe [`run`].
+/// Legt die Collection bei Bedarf an und liest `root` ein; `labels` siehe [`Run::labels`].
 pub(crate) async fn into_collection(
     db: &Contextra,
     collection: &CollectionName,
     root: &Path,
     labels: Option<&BTreeSet<Box<str>>>,
 ) -> Result<IngestReport, ContextraError> {
-    let handle = match db.collection(collection).await {
+    let handle = collection_for_ingest(db, collection).await?;
+    run(&handle, &db.provider, &db.data_dir, root, labels, None).await
+}
+
+/// Die Collection, bei Bedarf neu angelegt und an den Provider gebunden.
+pub(crate) async fn collection_for_ingest(
+    db: &Contextra,
+    collection: &CollectionName,
+) -> Result<CollectionHandle, ContextraError> {
+    match db.collection(collection).await {
         Err(ContextraError::NotFound(_)) => {
             let (dim, fingerprint) = match &db.provider {
                 ProviderStatus::Ready {
@@ -146,16 +156,57 @@ pub(crate) async fn into_collection(
                 .create_collection(collection.clone(), dim, fingerprint)
                 .await
             {
-                Ok(handle) => handle,
                 Err(ContextraError::Conflict(_) | ContextraError::AlreadyLocked { .. }) => {
-                    db.collection(collection).await?
+                    db.collection(collection).await
                 }
-                Err(err) => return Err(err),
+                done => done,
             }
         }
-        found => found?,
-    };
-    run(&handle, &db.provider, &db.data_dir, root, labels).await
+        found => found,
+    }
+}
+
+/// Zusatz für den Quellabgleich (`sync`, `B-1204`): Rechte je Pfad. Entfernen wird nur
+/// vorgemerkt, weil erst der Aufrufer weiß, ob die Quelle dafür taugt.
+pub(crate) struct Deferred<'a> {
+    pub labels_for: &'a LabelRule<'a>,
+    pub stop: &'a AtomicBool,
+    /// Lebende Quellen unter der Wurzel vor dem Lauf.
+    pub known: usize,
+    /// Quellen ohne Datei in der Auflistung.
+    pub missing: Vec<(String, Vec<DocKey>)>,
+    /// Dokumente, deren Datei geändert und nicht mehr aufnehmbar ist.
+    pub stale: Vec<DocKey>,
+    /// Inhalts-Hashes der neu aufgenommenen Dokumente (erkennt Umbenennungen).
+    pub added: Vec<String>,
+    /// Dateien ohne Rechtezuordnung, abgewiesen (`D-243` Nr. 3).
+    pub unmapped: u32,
+    /// Dateien, deren Verarbeitung scheiterte; der Lauf ging weiter.
+    pub failed: u32,
+    /// Verzeichnisse, die nicht lesbar waren.
+    pub unreadable: usize,
+    /// Vorzeitig beendet: `missing` ist dann unvollständig.
+    pub aborted: bool,
+}
+
+/// Labels einer Datei nach ihrem Pfad relativ zur Wurzel; `None`: nicht zugeordnet.
+pub(crate) type LabelRule<'a> = dyn Fn(&Path) -> Option<BTreeSet<String>> + Send + Sync + 'a;
+
+/// Ein Lauf über eine Wurzel.
+struct Run<'a, 's> {
+    col: &'a CollectionHandle,
+    provider: &'a ProviderStatus,
+    root: PathBuf,
+    /// `None`: Vorhandene Labels bleiben, neue Dokumente sind unbeschränkt (`D-232`).
+    labels: Option<BTreeSet<String>>,
+    sync: Option<&'a mut Deferred<'s>>,
+    /// Mehrere Dokumente können dieselbe URI tragen (`B-778`).
+    known: BTreeMap<String, Vec<DocKey>>,
+    restricted: Vec<(DocKey, BTreeSet<String>)>,
+    /// Erst beim ersten neuen Dokument ohne Angabe gelesen.
+    restricted_content: Option<BTreeMap<String, BTreeSet<String>>>,
+    registry: Arc<ExtractorRegistry>,
+    report: IngestReport,
 }
 
 pub(crate) async fn run(
@@ -164,42 +215,109 @@ pub(crate) async fn run(
     data_dir: &Path,
     root: &Path,
     labels: Option<&BTreeSet<Box<str>>>,
+    sync: Option<&mut Deferred<'_>>,
 ) -> Result<IngestReport, ContextraError> {
-    // `None`: Vorhandene Labels bleiben, neue Dokumente sind unbeschränkt (`D-232`).
-    let labels: Option<BTreeSet<String>> =
-        labels.map(|set| set.iter().map(ToString::to_string).collect());
     let (root, data_dir) = (root.to_path_buf(), data_dir.to_path_buf());
     let listing = blocking(move || list(&root, &data_dir)).await??;
 
-    // Mehrere Dokumente können dieselbe URI tragen (`B-778`).
-    let mut known: BTreeMap<String, Vec<DocKey>> = BTreeMap::new();
-    let mut restricted = Vec::new();
+    let mut run = Run {
+        col,
+        provider,
+        root: listing.root.clone(),
+        labels: labels.map(|set| set.iter().map(ToString::to_string).collect()),
+        sync,
+        known: BTreeMap::new(),
+        restricted: Vec::new(),
+        restricted_content: None,
+        registry: Arc::new(ExtractorRegistry::with_defaults()),
+        report: IngestReport {
+            skipped: listing.unreadable.clone(),
+            ..IngestReport::default()
+        },
+    };
     for (key, source, doc_labels) in col.source_keys()? {
         if !doc_labels.is_empty() {
-            restricted.push((key.clone(), doc_labels));
+            run.restricted.push((key.clone(), doc_labels));
         }
-        known.entry(source.uri).or_default().push(key);
+        run.known.entry(source.uri).or_default().push(key);
     }
-    // Erst beim ersten neuen Dokument ohne Angabe gelesen.
-    let mut restricted_content = None;
-
-    let mut report = IngestReport {
-        skipped: listing.unreadable.clone(),
-        ..IngestReport::default()
-    };
-    let registry = Arc::new(ExtractorRegistry::with_defaults());
+    if let Some(sync) = run.sync.as_deref_mut() {
+        sync.unreadable = listing.unreadable.len();
+        sync.known = run
+            .known
+            .keys()
+            .filter(|uri| Path::new(uri).starts_with(&listing.root))
+            .count();
+    }
     let mut seen = BTreeSet::new();
 
     for path in listing.files {
+        if let Some(sync) = run.sync.as_deref_mut() {
+            if sync.stop.load(Ordering::Acquire) {
+                sync.aborted = true;
+                return Ok(run.report);
+            }
+        }
         let Some(uri) = path.to_str().map(str::to_string) else {
-            report
+            run.report
                 .skipped
                 .push(skipped(&path, "Pfad ist kein gültiges UTF-8"));
             continue;
         };
         seen.insert(uri.clone());
+        if let Err(e) = run.file(&path, uri).await {
+            // Beim Abgleich hält eine einzelne Datei (etwa unter Legal Hold) nicht alle
+            // übrigen Änderungen und Löschungen auf; sie zählt als Fehlschlag.
+            let Some(sync) = run.sync.as_deref_mut() else {
+                return Err(e);
+            };
+            sync.failed = sync.failed.saturating_add(1);
+            run.report.skipped.push(skipped(&path, &e.to_string()));
+        }
+    }
+
+    // Eine einzelne Datei sagt nichts über ihre Nachbarn: `starts_with` trifft nur sie selbst.
+    run.known.retain(|uri, _| {
+        let path = Path::new(uri);
+        !seen.contains(uri)
+            && path.starts_with(&listing.root)
+            && !listing
+                .unreadable
+                .iter()
+                .any(|dir| path.starts_with(&dir.path))
+    });
+    if let Some(sync) = run.sync.as_deref_mut() {
+        sync.missing = std::mem::take(&mut run.known).into_iter().collect();
+    }
+    for keys in std::mem::take(&mut run.known).into_values() {
+        for key in keys {
+            col.delete(&key, ExpectedVersion::Any).await?;
+        }
+        run.report.removed += 1;
+    }
+    Ok(run.report)
+}
+
+impl Run<'_, '_> {
+    async fn file(&mut self, path: &Path, uri: String) -> Result<(), ContextraError> {
+        let col = self.col;
+        let mapped = match self.sync.as_deref_mut() {
+            Some(sync) => {
+                let relative = path.strip_prefix(&self.root).unwrap_or(path);
+                match (sync.labels_for)(relative) {
+                    Some(labels) => Some(labels),
+                    None => {
+                        sync.unmapped = sync.unmapped.saturating_add(1);
+                        let reason = "keine Rechte zugeordnet";
+                        self.report.skipped.push(skipped(path, reason));
+                        return Ok(());
+                    }
+                }
+            }
+            None => self.labels.clone(),
+        };
         // Ersetzt wird der selbst angelegte Schlüssel, sonst das erste Dokument der Quelle.
-        let previous = match known.get(&uri) {
+        let previous = match self.known.get(&uri) {
             Some(keys) => {
                 let own = doc_key_for(col, &uri)?;
                 keys.iter()
@@ -214,11 +332,10 @@ pub(crate) async fn run(
             None => doc_key_for(col, &uri)?,
         };
         let existing = col.stored_acl_labels(&key).await?;
-        let mut wanted = labels
-            .clone()
-            .unwrap_or_else(|| existing.clone().unwrap_or_default());
+        let labelled = mapped.is_some();
+        let mut wanted = mapped.unwrap_or_else(|| existing.clone().unwrap_or_default());
         let read = {
-            let path = path.clone();
+            let path = path.to_path_buf();
             blocking(move || read_limited(&path)).await?
         };
         let bytes = match read {
@@ -226,12 +343,14 @@ pub(crate) async fn run(
             // Über der Grenze war die Datei noch nie aufnehmbar: Der Bestand ist veraltet.
             Err(ReadError::TooLarge(limit)) => {
                 let reason = format!("größer als {limit} Bytes");
-                reject(col, &mut report, &path, reason, previous.as_ref()).await?;
-                continue;
+                return self.reject(path, reason, previous.as_ref()).await;
             }
             Err(ReadError::Io(e)) => {
-                report.skipped.push(skipped(&path, &e.to_string()));
-                continue;
+                if let Some(sync) = self.sync.as_deref_mut() {
+                    sync.failed = sync.failed.saturating_add(1);
+                }
+                self.report.skipped.push(skipped(path, &e.to_string()));
+                return Ok(());
             }
         };
         let hash = format!("{CHUNKER_VERSION}:{}", blake3::hash(&bytes).to_hex());
@@ -239,17 +358,22 @@ pub(crate) async fn run(
         let mut stale = None;
         if let Some(key) = &previous {
             let stored = stored_hash(col, key, existing.as_ref()).await?;
-            if stored.as_deref() == Some(hash.as_str()) && existing.as_ref() == Some(&wanted) {
-                report.unchanged += 1;
-                continue;
+            if stored.as_deref() == Some(hash.as_str()) {
+                // Nur die Rechte: ohne neue Zerlegung und ohne Embedding-Provider.
+                if col.set_acl_labels(key, wanted).await? {
+                    self.report.updated += 1;
+                } else {
+                    self.report.unchanged += 1;
+                }
+                return Ok(());
             }
-            // Nur Labels geändert: Der Inhalt ist nicht veraltet.
+            // Ein Stand früherer Zerlegung mit gleichem Inhalt ist nicht veraltet.
             if stored.as_deref().map(content_hash) != Some(content_hash(&hash)) {
                 stale = Some(key);
             }
         }
         let extracted = {
-            let (registry, path) = (Arc::clone(&registry), path.clone());
+            let (registry, path) = (Arc::clone(&self.registry), path.to_path_buf());
             blocking(move || extract(&registry, &path, &bytes)).await?
         };
         let extracted = match extracted {
@@ -262,80 +386,99 @@ pub(crate) async fn run(
                 // Zerlegung jetzt auslässt (`B-775`). Ein Build ohne Parser entfernt nichts.
                 let outdated = stale.or(previous.as_ref().filter(|_| !parser_missing));
                 note_kept(&mut reason, previous.as_ref(), outdated);
-                reject(col, &mut report, &path, reason, outdated).await?;
-                continue;
+                return self.reject(path, reason, outdated).await;
             }
         };
         // Vor allen weiteren Ausstiegen: Auch eine leere oder abgewiesene Datei behält
         // ihre Warnungen.
-        report
+        self.report
             .warnings
             .extend(extracted.warnings.iter().map(|detail| FileWarning {
                 path: uri.clone(),
                 detail: detail.clone(),
             }));
         if extracted.sections.is_empty() {
-            report.skipped.push(skipped(&path, "kein Text gefunden"));
+            self.report
+                .skipped
+                .push(skipped(path, "kein Text gefunden"));
             if let Some(key) = &previous {
-                col.delete(key, ExpectedVersion::Any).await?;
-                report.removed += 1;
+                self.hide(key).await?;
             }
-            continue;
+            return Ok(());
         }
         // Ein neu angelegtes Dokument mit dem Inhalt eines beschränkten (umbenannt, kopiert)
         // erbt dessen Labels, statt ihn stillschweigend freizugeben (`B-784`).
-        if labels.is_none() && existing.is_none() && !restricted.is_empty() {
-            if restricted_content.is_none() {
-                restricted_content = Some(labels_by_content(col, &restricted).await?);
+        if !labelled && existing.is_none() && !self.restricted.is_empty() {
+            if self.restricted_content.is_none() {
+                self.restricted_content = Some(labels_by_content(col, &self.restricted).await?);
             }
-            if let Some(inherited) = restricted_content
+            if let Some(inherited) = self
+                .restricted_content
                 .as_ref()
                 .and_then(|map| map.get(content_hash(&hash)))
             {
                 wanted.clone_from(inherited);
             }
         }
-        let write = match document(col, provider, key, uri, extracted, &hash).await {
+        let write = match document(col, self.provider, key, uri, extracted, &hash).await {
             Ok(mut write) => {
                 write.acl_labels = wanted.into_iter().map(String::into_boxed_str).collect();
                 write
             }
             Err(mut reason) => {
                 note_kept(&mut reason, previous.as_ref(), stale);
-                report.skipped.push(skipped(&path, &reason));
-                continue;
+                if let Some(sync) = self.sync.as_deref_mut() {
+                    sync.failed = sync.failed.saturating_add(1);
+                }
+                self.report.skipped.push(skipped(path, &reason));
+                return Ok(());
             }
         };
         match col.upsert(write).await {
-            Ok(WriteOutcome::Unchanged { .. }) => report.unchanged += 1,
-            Ok(WriteOutcome::Committed { .. }) if previous.is_some() => report.updated += 1,
-            Ok(WriteOutcome::Committed { .. }) => report.added += 1,
+            Ok(WriteOutcome::Unchanged { .. }) => self.report.unchanged += 1,
+            Ok(WriteOutcome::Committed { .. }) if previous.is_some() => self.report.updated += 1,
+            Ok(WriteOutcome::Committed { .. }) => {
+                self.report.added += 1;
+                if let Some(sync) = self.sync.as_deref_mut() {
+                    sync.added.push(content_hash(&hash).to_string());
+                }
+            }
             // Zu groß für einen Commit oder sonst ungültig: betrifft nur diese Datei.
             Err(e) if e.class() == ErrorClass::Input => {
                 // Wie bei der Extraktion: Die heutige Zerlegung nimmt die Datei nicht auf.
-                reject(col, &mut report, &path, e.to_string(), previous.as_ref()).await?;
+                self.reject(path, e.to_string(), previous.as_ref()).await?;
             }
             Err(e) => return Err(e),
         }
+        Ok(())
     }
 
-    // Eine einzelne Datei sagt nichts über ihre Nachbarn: `starts_with` trifft nur sie selbst.
-    known.retain(|uri, _| {
-        let path = Path::new(uri);
-        !seen.contains(uri)
-            && path.starts_with(&listing.root)
-            && !listing
-                .unreadable
-                .iter()
-                .any(|dir| path.starts_with(&dir.path))
-    });
-    for keys in known.into_values() {
-        for key in keys {
-            col.delete(&key, ExpectedVersion::Any).await?;
+    /// Blendet einen veralteten Stand aus; beim Abgleich nur als Vormerkung.
+    async fn hide(&mut self, key: &DocKey) -> Result<(), ContextraError> {
+        match self.sync.as_deref_mut() {
+            Some(sync) => sync.stale.push(key.clone()),
+            None => {
+                self.col.delete(key, ExpectedVersion::Any).await?;
+                self.report.removed += 1;
+            }
         }
-        report.removed += 1;
+        Ok(())
     }
-    Ok(report)
+
+    /// Meldet eine nicht aufnehmbare Datei und blendet ihren veralteten Stand aus (`B-757`).
+    async fn reject(
+        &mut self,
+        path: &Path,
+        mut reason: String,
+        stale: Option<&DocKey>,
+    ) -> Result<(), ContextraError> {
+        if let Some(key) = stale {
+            self.hide(key).await?;
+            reason.push_str("; alter Stand wird ausgeblendet");
+        }
+        self.report.skipped.push(skipped(path, &reason));
+        Ok(())
+    }
 }
 
 pub(crate) async fn blocking<T: Send + 'static>(
@@ -354,7 +497,7 @@ fn skipped(path: &Path, reason: &str) -> SkippedFile {
 }
 
 /// Inhaltsanteil des gespeicherten Hashs (ohne die Version der Zerlegung).
-fn content_hash(stored: &str) -> &str {
+pub(crate) fn content_hash(stored: &str) -> &str {
     stored.split_once(':').map_or(stored, |(_, hash)| hash)
 }
 
@@ -364,23 +507,6 @@ fn note_kept(reason: &mut String, previous: Option<&DocKey>, stale: Option<&DocK
     if previous.is_some() && stale.is_none() {
         reason.push_str("; Stand einer früheren Zerlegung bleibt suchbar");
     }
-}
-
-/// Meldet eine nicht aufnehmbare Datei und blendet ihren veralteten Stand aus (`B-757`).
-async fn reject(
-    col: &CollectionHandle,
-    report: &mut IngestReport,
-    path: &Path,
-    mut reason: String,
-    stale: Option<&DocKey>,
-) -> Result<(), ContextraError> {
-    if let Some(key) = stale {
-        col.delete(key, ExpectedVersion::Any).await?;
-        report.removed += 1;
-        reason.push_str("; alter Stand ausgeblendet");
-    }
-    report.skipped.push(skipped(path, &reason));
-    Ok(())
 }
 
 /// Listet die Dateien unter `root` in stabiler Reihenfolge auf.
@@ -526,7 +652,7 @@ pub(crate) fn doc_key(uri: &str) -> Result<DocKey, ContextraError> {
     }
 }
 
-async fn stored_hash(
+pub(crate) async fn stored_hash(
     col: &CollectionHandle,
     key: &DocKey,
     labels: Option<&BTreeSet<String>>,

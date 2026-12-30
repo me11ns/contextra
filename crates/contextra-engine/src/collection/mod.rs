@@ -11,6 +11,7 @@ mod purge;
 mod purge_scan;
 #[cfg(all(test, feature = "test-utils"))]
 mod purge_tests;
+mod relabel;
 mod relations;
 mod resume;
 #[cfg(test)]

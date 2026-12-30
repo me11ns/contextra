@@ -896,7 +896,7 @@
       "type": "array",
       "items": {
        "type": "object",
-       "description": "Nur für die Rolle Verwaltung: Zustand je Store",
+       "description": "Nur für die Rolle Verwaltung: Zustand je Store; `source` nennt den Stand des Abgleichs samt wartenden Löschungen (`pending`)",
        "required": [
         "name"
        ],

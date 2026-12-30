@@ -600,6 +600,43 @@ pub(crate) fn prepare_sealed_manifest_without(
     )
 }
 
+/// Nur die Labels eines Dokuments ändern: dasselbe Manifest, dieselben Slots, kein neuer
+/// Inhalt (`B-1204`). `crypto` ist in versiegelten Beständen gesetzt.
+pub(crate) fn prepare_relabel(
+    crypto: Option<&DocumentCrypto<'_>>,
+    tenant: TenantId,
+    col: CatalogColId,
+    doc_key: DocKey,
+    existing: &DocumentManifest,
+    acl_labels: BTreeSet<String>,
+) -> Result<(StagedOp, PendingSealed)> {
+    let sealing = crypto.map_or(Sealing::Plain, Sealing::Sealed);
+    let staged = StagedDocumentManifest {
+        content_hash: existing.content_hash,
+        chunk_slots: existing
+            .chunk_slots
+            .iter()
+            .copied()
+            .map(ChunkSlotRef::Existing)
+            .collect(),
+        source: existing.source.clone(),
+        acl_labels,
+        embedding_fingerprint: existing.embedding_fingerprint.clone(),
+        ingested_at_ms: existing.ingested_at_ms,
+        version: existing.version.saturating_add(1),
+    };
+    let mut pending = PendingSealed::default();
+    let manifest_bytes = sealing.manifest_bytes(tenant, col, &doc_key, staged, &mut pending)?;
+    let op = StagedOp::PutManifest {
+        tenant,
+        col,
+        expected_version: Some(existing.version),
+        doc_key,
+        manifest_bytes,
+    };
+    Ok((op, pending))
+}
+
 fn manifest_without(
     sealing: Sealing<'_>,
     tenant: TenantId,

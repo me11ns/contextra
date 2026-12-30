@@ -31,11 +31,11 @@ Die Kundengespräche (`B-1220`) beginnen **jetzt**, nicht erst nach Stufe 1.
 
 | Fähigkeit | Stand am Code | Weg | Auftrag | Stufe |
 | --- | --- | --- | --- | --- |
-| Mehrbenutzer-Server | Prozess mit TLS, Anmeldung, Rechten und lesenden Schnittstellen | Aufnahme und Löschung ergänzen | `B-1204`, `B-766` | 1 |
+| Mehrbenutzer-Server | Prozess mit TLS, Anmeldung, Rechten, lesenden Schnittstellen und Quellabgleich | Löschung je Person ergänzen | `B-766` | 1 |
 | Anmeldung, Gruppen | OIDC, Zugriffsschlüssel, vier Rollen; nicht gegen Keycloak oder Entra erprobt | erproben | `B-1259` | 1 |
-| Rechte je Dokument | Labels in Kern, Fassade, MCP, CLI und Server (`D-232`) | aus Quellen übernehmen | `B-1204` | 1 |
+| Rechte je Dokument | Labels in Kern, Fassade, MCP, CLI und Server (`D-232`); aus Zuordnungsdatei je Freigabe | aus den ACLs der Freigabe | `B-1267` | 1 |
 | REST, MCP über HTTP | lesend vorhanden; gegen die Client-Bibliothek von Open WebUI geprüft, nicht gegen Open WebUI selbst | im Schnellstart anschließen | `B-1205` | 1 |
-| Dateifreigabe mit Lösch- und Rechteabgleich | nur einmaliges Einlesen | bauen | `B-1204` | 1 |
+| Dateifreigabe mit Lösch- und Rechteabgleich | eingehängtes Verzeichnis im Server; nicht an SMB/NFS erprobt | erproben | `B-1265` | 1 |
 | Rücksicherung ohne Wiederkehr gelöschter Daten | Löschliste mit Nachlauf (`D-193`) | vorhanden; Rest `B-787` | `L-10` | 0 |
 | Auskunft und Löschung zu einer Person | Bibliothek und CLI da, Server fehlt | anbinden | `B-766` | 1 |
 | Chat-Oberfläche, Modelle | fehlt, Nicht-Ziel | an Open WebUI und andere anschließen | `B-1205` | 1 |
@@ -58,7 +58,6 @@ Die Kundengespräche (`B-1220`) beginnen **jetzt**, nicht erst nach Stufe 1.
 | `B-1211` | P2 | Profile `Micro` und `Edge` entfernen (types, engine, store, cli). Eine alte Angabe endet mit klarer Meldung, nicht mit stillem Ersatz. | — | `D-192` | Soll |
 | `B-1212` | P1 | Die Ausnahmen in `tests/arch` (`ALLOWLIST`: Test-Harness und `tokio` als Dev-Dependency) laufen am 2027-04-30 ab, dann ist die CI rot: dauerhaft zulassen oder auflösen. `E29` in `deny.toml` ist erledigt. | — | `D-241` Nr. 2 | Statisch geprüft |
 | `B-1200` | P1 | **`CSG2` entfernen** (store, engine, text, vector): `B-536`, `B-537`, `B-557`. Fertig, wenn kein Produktionscode es mehr liest oder schreibt und alle Löschtests grün sind. Danach `docs/SPEC-IMPL-8R.md` löschen. | `B-537`, `B-557` | `D-241` Nr. 3 | Soll |
-| `B-1204` | P1 | **Abgleich einer Dateifreigabe:** neu, geändert, umbenannt, gelöscht, Rechte geändert; dauerhafter Fortschritt; Ausfall oder leer eingehängtes Verzeichnis löscht nichts (`INV-SYNC-1`), ungewöhnlich viele Löschungen warten auf Bestätigung. Rechte zuerst aus einer Zuordnungsdatei. | `B-1202` | `D-243` Nr. 4, `SPEC §10.2` P-3 | Soll |
 | `B-1205` | P1 | **Schnellstart:** Container, Beispielbestand, Anleitung deutsch und englisch, Anschluss an Open WebUI. Fertig, wenn eine fremde Person in 30 Minuten vom leeren Linux-Rechner zur ersten Fundstelle kommt; Zeit und Stolperstellen protokollieren. | `B-1201`, `B-1204` | `SPEC §10.2` P-4 | Soll |
 | `B-1206` | P2 | Schmale Verwaltungsseite: Quellen, Zustand, Personensuche, Löschaufträge, Holds, Protokoll. Kein Chat. | `B-1201`, `B-766` | `D-243` Nr. 5 | Soll |
 | `B-1207` | P2 | Scans, Tabellen, Excel und PowerPoint über einen getrennten Prozess mit Zeit- und Speichergrenze. Zwischendateien gehören zur Löschung. | `B-1204` | `D-243` Nr. 4 | Soll |

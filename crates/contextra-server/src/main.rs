@@ -1,6 +1,7 @@
 //! Binary `contextra-server <konfiguration.toml>`. Ende mit SIGTERM oder SIGINT.
 //! `contextra-server schluessel` erzeugt einen Zugriffsschlüssel und den Hash für die
-//! Konfiguration.
+//! Konfiguration. `contextra-server bestaetigen <konfiguration.toml> <store> <kennung>` gibt
+//! wartende Löschungen eines Abgleichs frei (`B-1204`).
 //!
 //! Exit-Codes: 0 sauber beendet, 1 Start oder Abschluss gescheitert, 2 Aufruf oder
 //! Konfiguration falsch.
@@ -11,13 +12,17 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use contextra_server::{generate_access_key, Config, Server, ServerError};
+use contextra_server::{confirm_removals, generate_access_key, Config, Server, ServerError};
 
-const USAGE: &str = "Aufruf: contextra-server <konfiguration.toml> | schluessel";
+const USAGE: &str = "Aufruf: contextra-server <konfiguration.toml> | schluessel | \
+                     bestaetigen <konfiguration.toml> <store> <kennung>";
 
 fn main() -> ExitCode {
-    let mut args = std::env::args_os().skip(1);
-    let (Some(path), None) = (args.next().map(PathBuf::from), args.next()) else {
+    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a| a == "bestaetigen") {
+        return confirm(&args.split_off(1));
+    }
+    let (Some(path), true) = (args.pop().map(PathBuf::from), args.is_empty()) else {
         return fail(2, USAGE);
     };
     if path.as_os_str() == "schluessel" {
@@ -43,6 +48,23 @@ fn main() -> ExitCode {
     match runtime.block_on(run(config)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e @ ServerError::Config(_)) => fail(2, &e.to_string()),
+        Err(e) => fail(1, &e.to_string()),
+    }
+}
+
+fn confirm(args: &[std::ffi::OsString]) -> ExitCode {
+    let [config, store, token] = args else {
+        return fail(2, USAGE);
+    };
+    let (Some(store), Some(token)) = (store.to_str(), token.to_str()) else {
+        return fail(2, USAGE);
+    };
+    let config = match Config::load(&PathBuf::from(config)) {
+        Ok(config) => config,
+        Err(e) => return fail(2, &e.to_string()),
+    };
+    match confirm_removals(&config, store, token) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => fail(1, &e.to_string()),
     }
 }

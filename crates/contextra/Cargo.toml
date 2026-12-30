@@ -94,3 +94,7 @@ path = "tests/loeschliste.rs"
 [[test]]
 name = "personensuche"
 path = "tests/personensuche.rs"
+
+[[test]]
+name = "abgleich"
+path = "tests/abgleich.rs"

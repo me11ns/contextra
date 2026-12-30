@@ -22,7 +22,8 @@ mod oidc;
 mod ops;
 mod schedule;
 mod server;
+mod source;
 
 pub use auth::generate_access_key;
 pub use config::{Config, ConfigError};
-pub use server::{Server, ServerError};
+pub use server::{confirm_removals, Server, ServerError};

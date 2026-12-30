@@ -42,6 +42,7 @@ mod person_match;
 pub mod provider;
 mod purge_schedule;
 mod source_keys;
+mod sync;
 mod wal;
 
 use std::collections::BTreeSet;
@@ -96,6 +97,10 @@ pub use person_match::MatchKind;
 pub use provider::ProviderStatus;
 pub use purge_schedule::{PurgeDeadline, PurgeSchedule};
 pub use source_keys::mcp_source_uri;
+pub use sync::{
+    replace_file_durably, sync_share, PendingRemovals, ShareSync, SyncReport, BLOCKED_LABEL,
+    SHARE_MARKER,
+};
 pub use wal::{wal_inspect, wal_repair, WalSegment};
 
 /// Ergebnis von [`Contextra::doctor`].

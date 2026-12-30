@@ -47,6 +47,16 @@ Neues Crate `contextra-server` in Ring 4 auf der Fassade. Er ist der einzige Bes
 
 Reihenfolge: Dateifreigabe (SMB/NFS als eingehängtes Verzeichnis mit Rechten aus einer Zuordnungsdatei, danach aus den ACLs), Microsoft 365, danach nach Nachfrage. Jeder Konnektor liefert vier Dinge oder wird nicht ausgeliefert: Inhalt, Rechte, Änderungen, **Löschungen**. Abgleich mit dauerhaftem Fortschrittsstand; ein nicht erreichbares Quellsystem ist nie ein Löschsignal. OCR und schwierige PDF laufen über einen getrennten Prozess (Docling oder Tesseract), nicht im Kern.
 
+**Umsetzung (`B-1204`, 2026-12-30, eingehängtes Verzeichnis mit Zuordnungsdatei):**
+
+- **Ausgangsbefund:** `ingest_path` zieht bei einem leeren Verzeichnis alle Dokumente unter der Wurzel zurück. Ein nicht eingehängter Einhängepunkt ist genau das. Der Abgleich ist deshalb ein eigener Weg der Fassade (`sync_share`), der dieselbe Zerlegung nutzt, aber nie selbst beim Auflisten löscht.
+- **Markierung:** Die Wurzel trägt `.contextra-quelle`. Ohne sie, vor und nach dem Auflisten geprüft, wird nichts aufgenommen und nichts gelöscht. Ein leerer Einhängepunkt trägt sie nicht.
+- **Löschen nur mit Beleg:** Die Datei muss mit „nicht vorhanden“ antworten; jeder andere Fehler und jedes nicht lesbare Verzeichnis behält. Mehr als `max_removals`, ab sechs ein größerer Anteil als `max_removal_percent`, oder der ganze Bestand warten auf Bestätigung der genauen Menge (BLAKE3 über die Schlüssel). Dazu zählen Dateien, die nach einer Änderung keinen Text mehr ergeben. Umbenennungen (gleicher Inhalt kam im selben Lauf neu hinzu) zählen nicht. Gelöscht wird über `erase_batch` (`Purged`, Ableitungen mit, Löschliste, Holds). Nach einer Umbenennung bleibt die alte Stelle unbelegt (`unproven`), weil derselbe Text weiter gespeichert ist.
+- **Rechte zuerst:** Entzogene Labels wirken vor dem Zugriff auf die Freigabe, auch bei Ausfall, durch ein Manifest ohne neuen Inhalt (`set_acl_labels`, ohne Embedding-Provider). Neue kommen erst hinzu, wenn die Datei gelesen wurde. Was die Datei nicht mehr nennt, bekommt `contextra:gesperrt`; ein leeres Label-Set wäre unbeschriftet. Unzugeordnete neue Dateien werden abgewiesen. Ist die Zuordnungsdatei fehlerhaft, ändert der Lauf nichts.
+- **Fortschritt:** Jede Datei ist ein Commit mit ihrem Inhalts-Hash; ein abgebrochener Lauf wird fortgesetzt. `state_file` hält Zustand, Zeiten und wartende Menge.
+- **Bestätigungsweg:** `contextra-server bestaetigen <konfiguration> <store> <kennung>` legt eine Datei neben `state_file`; der nächste vollständige Lauf verbraucht sie. Grund gegen einen REST-Endpunkt: kein schreibender Netzweg, kein Recht, das sich aus der Freigabe oder einem KI-Werkzeug erreichen ließe, und keine Löschung hinter einer abbrechbaren Anfrage (`B-1260`). Wer bestätigt, braucht Dateirechte auf dem Server. `rights_file` und `state_file` müssen außerhalb der Freigabe liegen.
+- **Restgrenzen:** Unter Legal Hold wirkt kein Rechteentzug (`B-791`); eine in Contextra gelöschte, in der Freigabe verbliebene Datei wird neu aufgenommen (`B-792`); außerdem `B-1265` bis `B-1267` und `B-790`.
+
 ### 5. Betrieb und Kompatibilität
 
 - Lieferung: Linux `x86_64` und `aarch64` als Programm und Container, signiert, mit Stückliste. Windows und macOS nur für Bibliothek und CLI, ohne Zusage.

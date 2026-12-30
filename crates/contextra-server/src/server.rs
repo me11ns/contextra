@@ -3,7 +3,9 @@
 //! **Zweck:** Start und geordnetes Ende: erst prüfen und binden, dann Stores öffnen, beim Ende
 //! erst die Anfragen, dann den Fristtakt, zuletzt die Stores schließen.
 
+use std::io::ErrorKind;
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,10 +24,11 @@ use tokio_rustls::TlsAcceptor;
 use crate::api::{router, App};
 use crate::auth::Auth;
 use crate::config::{
-    Config, ConfigError, EmbeddingKind, OidcConfig, Profile, StoreConfig, TlsConfig,
+    Config, ConfigError, EmbeddingKind, OidcConfig, Profile, SourceConfig, StoreConfig, TlsConfig,
 };
 use crate::oidc::Oidc;
 use crate::schedule::{self, Store, StoreState};
+use crate::source::{self, Source};
 
 /// Gründe, aus denen der Server nicht startet oder nicht sauber endet.
 #[derive(Debug, thiserror::Error)]
@@ -75,6 +78,9 @@ pub struct Server {
     stop: watch::Sender<bool>,
     net: JoinHandle<()>,
     schedule: JoinHandle<()>,
+    sources: Vec<JoinHandle<()>>,
+    /// Hält laufende Abgleiche zwischen zwei Dateien an.
+    cancel: Arc<AtomicBool>,
     stores: Arc<Vec<Store>>,
 }
 
@@ -149,6 +155,22 @@ impl Server {
             Duration::from_millis(config.purge_check_ms),
             stopped.clone(),
         );
+        let cancel = Arc::new(AtomicBool::new(false));
+        let sources = stores
+            .iter()
+            .enumerate()
+            .filter(|(_, store)| store.source.is_some())
+            .map(|(index, _)| {
+                let task = source::run(
+                    Arc::clone(&stores),
+                    index,
+                    Arc::clone(&clock),
+                    Arc::clone(&cancel),
+                    stopped.clone(),
+                );
+                tokio::spawn(task)
+            })
+            .collect();
         let guard = Alive(Arc::clone(&alive));
         let schedule = tokio::spawn(async move {
             let _guard = guard;
@@ -177,6 +199,8 @@ impl Server {
             stop,
             net,
             schedule,
+            sources,
+            cancel,
             stores,
         })
     }
@@ -188,11 +212,13 @@ impl Server {
     }
 
     /// Geordnetes Ende: nichts mehr annehmen, laufende Anfragen beantworten, begonnenen
-    /// Fristlauf beenden, Stores schließen. Erst nach `Ok` ist alles dauerhaft.
+    /// Fristlauf beenden, Abgleiche anhalten, Stores schließen. Erst nach `Ok` ist alles
+    /// dauerhaft.
     ///
     /// # Errors
     /// [`ServerError::Close`] oder [`ServerError::Task`].
     pub async fn shutdown(self) -> Result<(), ServerError> {
+        self.cancel.store(true, Ordering::Release);
         self.stop.send_replace(true);
         self.net
             .await
@@ -200,10 +226,37 @@ impl Server {
         self.schedule
             .await
             .map_err(|e| ServerError::Task(e.to_string()))?;
+        for source in self.sources {
+            source.await.map_err(|e| ServerError::Task(e.to_string()))?;
+        }
         let stores = Arc::try_unwrap(self.stores)
             .map_err(|_| ServerError::Task("Stores sind noch in Benutzung".into()))?;
         close(stores).await
     }
+}
+
+/// Hinterlegt die Bestätigung des Betreibers für die wartenden Löschungen eines Stores; der
+/// nächste Abgleich wertet sie aus. Blockiert.
+///
+/// # Errors
+/// [`ConfigError`] bei unbekanntem Store, Store ohne Quelle, ungültiger Kennung oder wenn die
+/// Datei nicht zu schreiben ist.
+pub fn confirm_removals(config: &Config, store: &str, token: &str) -> Result<(), ConfigError> {
+    let invalid = |why: &str| ConfigError::Invalid(why.into());
+    let source = config
+        .stores
+        .iter()
+        .find(|s| s.name == store)
+        .and_then(|s| s.source.as_ref())
+        .ok_or_else(|| invalid("Store unbekannt oder ohne source"))?;
+    if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid(
+            "die Kennung hat 64 Hex-Zeichen (Zustand: pending.token)",
+        ));
+    }
+    let path = source::confirmation_file(&source.state_file);
+    contextra::replace_file_durably(&path, token.as_bytes())
+        .map_err(|source| ConfigError::Read { path, source })
 }
 
 /// Schließt alle Stores, auch wenn einer scheitert; meldet den ersten Fehler.
@@ -269,6 +322,10 @@ async fn open(config: &StoreConfig, clock: Arc<dyn Clock>) -> Result<Store, Serv
         provider.model.clone_from(&embedding.model);
         builder = builder.with_provider(provider);
     }
+    let source = match &config.source {
+        Some(source) => Some(prepare_source(source.clone(), &config.data_dir).await?),
+        None => None,
+    };
     let db = builder.build().await.map_err(|source| ServerError::Open {
         store: config.name.clone(),
         source,
@@ -278,7 +335,48 @@ async fn open(config: &StoreConfig, clock: Arc<dyn Clock>) -> Result<Store, Serv
         db: Arc::new(db),
         profile,
         state: RwLock::new(StoreState::default()),
+        source,
     })
+}
+
+/// Prüft die Orte der Quelle mit aufgelösten Verweisen und lädt ihren Stand. Die Freigabe
+/// selbst darf fehlen: Der Server startet auch, wenn sie gerade ausgefallen ist.
+async fn prepare_source(config: SourceConfig, data_dir: &Path) -> Result<Source, ServerError> {
+    let invalid = |why: &str| ServerError::Config(ConfigError::Invalid(format!("source: {why}")));
+    let resolved = |path: PathBuf| async move {
+        match tokio::fs::canonicalize(&path).await {
+            Ok(found) => Ok(found),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(path),
+            Err(source) => Err(ServerError::Config(ConfigError::Read { path, source })),
+        }
+    };
+    let parent = |file: &Path| match file.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    // Eine ausgefallene Einhängung darf den Start nicht verhindern.
+    let root = match tokio::fs::canonicalize(&config.root).await {
+        Ok(found) => found,
+        Err(_) => config.root.clone(),
+    };
+    let data_dir = resolved(data_dir.to_path_buf()).await?;
+    let state_dir = tokio::fs::canonicalize(parent(&config.state_file))
+        .await
+        .map_err(|_| invalid("Verzeichnis von state_file fehlt"))?;
+    let rights = resolved(config.rights_file.clone()).await?;
+    if root.starts_with(&data_dir)
+        || data_dir.starts_with(&root)
+        || [&state_dir, &rights]
+            .iter()
+            .any(|p| p.starts_with(&root) || p.starts_with(&data_dir))
+    {
+        return Err(invalid(
+            "Freigabe, data_dir, rights_file und state_file überschneiden sich",
+        ));
+    }
+    tokio::task::spawn_blocking(move || Source::open(config))
+        .await
+        .map_err(|e| ServerError::Task(e.to_string()))
 }
 
 async fn issuer(config: &OidcConfig, clock: Arc<dyn Clock>) -> Result<Oidc, ServerError> {
@@ -295,7 +393,7 @@ async fn issuer(config: &OidcConfig, clock: Arc<dyn Clock>) -> Result<Oidc, Serv
 }
 
 async fn acceptor(config: &TlsConfig) -> Result<TlsAcceptor, ServerError> {
-    let read = |path: std::path::PathBuf| async move {
+    let read = |path: PathBuf| async move {
         tokio::fs::read(&path)
             .await
             .map_err(|source| ServerError::Config(ConfigError::Read { path, source }))

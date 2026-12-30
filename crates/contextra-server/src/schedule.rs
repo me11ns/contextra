@@ -18,6 +18,7 @@ pub(crate) struct Store {
     pub(crate) db: Arc<Contextra>,
     pub(crate) profile: DeploymentProfile,
     pub(crate) state: RwLock<StoreState>,
+    pub(crate) source: Option<crate::source::Source>,
 }
 
 /// Ergebnis der letzten Prüfungen. Ein Fehlschlag bleibt stehen, bis ein Lauf `Purged`

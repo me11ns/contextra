@@ -269,6 +269,44 @@ pub struct StoreConfig {
     pub passphrase_file: Option<PathBuf>,
     /// Embedding-Provider auf Loopback; ohne Abschnitt nur Volltextsuche.
     pub embedding: Option<EmbeddingConfig>,
+    /// Dateifreigabe, die der Server regelmäßig abgleicht (`B-1204`).
+    pub source: Option<SourceConfig>,
+}
+
+/// Eingehängte Dateifreigabe eines Stores. Alle Dateien außer `root` liegen außerhalb der
+/// Freigabe: Wer dort schreiben darf, gäbe sich sonst selbst Rechte.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceConfig {
+    /// Wurzel der Freigabe; trägt die Datei `.contextra-quelle`.
+    pub root: PathBuf,
+    /// Zuordnung Pfad → Labels (`[[regel]]` mit `pfad` und `labels`).
+    pub rights_file: PathBuf,
+    /// Dauerhafter Stand des Abgleichs.
+    pub state_file: PathBuf,
+    /// Collection, in die eingelesen wird.
+    pub collection: String,
+    /// Pause zwischen zwei Läufen.
+    #[serde(default = "default_interval_ms")]
+    pub interval_ms: u64,
+    /// Mehr Löschungen je Lauf verlangen eine Bestätigung.
+    #[serde(default = "default_max_removals")]
+    pub max_removals: usize,
+    /// Ab sechs Löschungen verlangt auch ein größerer Anteil des Bestands eine Bestätigung.
+    #[serde(default = "default_max_removal_percent")]
+    pub max_removal_percent: u8,
+}
+
+fn default_interval_ms() -> u64 {
+    900_000
+}
+
+fn default_max_removals() -> usize {
+    20
+}
+
+fn default_max_removal_percent() -> u8 {
+    20
 }
 
 /// Betriebsprofil (`SPEC §5.6`).
@@ -386,6 +424,11 @@ impl Config {
             if let Some(file) = &mut store.passphrase_file {
                 resolve(file);
             }
+            if let Some(source) = &mut store.source {
+                resolve(&mut source.root);
+                resolve(&mut source.rights_file);
+                resolve(&mut source.state_file);
+            }
         }
     }
 
@@ -436,9 +479,9 @@ impl Config {
             .access
             .public_labels
             .iter()
-            .any(|label| label.trim().is_empty())
+            .any(|label| label.trim().is_empty() || label == contextra::BLOCKED_LABEL)
         {
-            return invalid("public_labels enthält ein leeres Label".into());
+            return invalid("public_labels enthält ein leeres oder reserviertes Label".into());
         }
         if self.stores.is_empty() {
             return invalid("mindestens ein [[store]] ist nötig".into());
@@ -455,6 +498,9 @@ impl Config {
             }
             if !names.insert(store.name.as_str()) {
                 return invalid(format!("Store-Name \"{}\" doppelt", store.name));
+            }
+            if let Some(source) = &store.source {
+                source.validate(&store.name, &store.data_dir)?;
             }
         }
         self.validate_auth(&names)
@@ -511,6 +557,9 @@ impl Config {
             if g.labels.iter().any(|l| l.trim().is_empty()) {
                 return invalid(format!("{what}: leeres Label"));
             }
+            if g.labels.contains(contextra::BLOCKED_LABEL) {
+                return invalid(format!("{what}: reserviertes Label"));
+            }
             Ok(())
         };
         let mut groups = BTreeSet::new();
@@ -535,6 +584,34 @@ impl Config {
                 return invalid(format!("Schlüssel \"{}\": sha256 doppelt", key.name));
             }
             grant(&format!("Schlüssel \"{}\"", key.name), &key.grant)?;
+        }
+        Ok(())
+    }
+}
+
+impl SourceConfig {
+    /// Lexikalisch; der Start prüft zusätzlich die aufgelösten Pfade.
+    fn validate(&self, store: &str, data_dir: &Path) -> Result<(), ConfigError> {
+        let invalid = |why: &str| {
+            Err(ConfigError::Invalid(format!(
+                "Store \"{store}\", source: {why}"
+            )))
+        };
+        if self.interval_ms == 0 || self.max_removal_percent > 100 {
+            return invalid("interval_ms größer als 0, max_removal_percent höchstens 100");
+        }
+        if self.collection.trim().is_empty() {
+            return invalid("collection angeben");
+        }
+        if self.root.starts_with(data_dir) || data_dir.starts_with(&self.root) {
+            return invalid("root und data_dir dürfen einander nicht enthalten");
+        }
+        for file in [&self.rights_file, &self.state_file] {
+            if file.starts_with(&self.root) || file.starts_with(data_dir) {
+                return invalid(
+                    "rights_file und state_file liegen außerhalb von root und data_dir",
+                );
+            }
         }
         Ok(())
     }

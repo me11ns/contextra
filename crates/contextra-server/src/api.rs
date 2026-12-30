@@ -27,6 +27,7 @@ use crate::auth::{Auth, AuthError, Identity};
 use crate::config::{Access, Limits};
 use crate::ops::{self, Fail};
 use crate::schedule::{Store, StoreState};
+use crate::source::{SourceState, Status};
 
 /// Die Beschreibung der REST-Schnittstelle; Tests prüfen sie gegen [`REST`] und die Antworten.
 const OPENAPI: &str = include_str!("openapi.json");
@@ -293,6 +294,8 @@ struct StoreHealth {
     text_index_incomplete: bool,
     #[serde(flatten)]
     state: StoreState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<SourceState>,
 }
 
 /// Ohne Anmeldung nur der Gesamtzustand, für die Überwachung.
@@ -322,6 +325,14 @@ async fn health(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
             degraded |= !state.healthy;
         }
         degraded |= state.purge_failure.is_some() || text_index_incomplete;
+        let source = match &store.source {
+            Some(source) => Some(source.state.read().await.clone()),
+            None => None,
+        };
+        if let Some(source) = &source {
+            degraded |= source.degraded();
+            starting |= source.status == Status::Never;
+        }
         if !identity.administers(&store.name) {
             continue;
         }
@@ -330,6 +341,7 @@ async fn health(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
             embedding,
             text_index_incomplete,
             state,
+            source,
         });
     }
     let status = if degraded {
