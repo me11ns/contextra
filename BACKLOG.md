@@ -18,7 +18,7 @@ Was jetzt begonnen werden kann: `python3 tools/backlog.py` (ein Crate: `python3 
 
 | Stufe | Aufträge | Fertig, wenn | Abbruch |
 | --- | --- | --- | --- |
-| **0 Fundament** | alle P0, `B-1215`, `B-1213`, `B-1210`, `B-1200` | Rechte wirken an CLI und MCP, kein Store sieht nach einem Fehler leer aus, Löschungen überstehen eine Rücksicherung, CI grün | — |
+| **0 Fundament** | alle P0, `B-1213`, `B-1210`, `B-1200` | Rechte wirken an CLI und MCP, kein Store sieht nach einem Fehler leer aus, Löschungen überstehen eine Rücksicherung, CI grün | — |
 | **1 Pilotfassung** | `B-1202`, `B-1201`, `B-1204`, `B-766`, `B-1069`, `B-1205` | Pilot-Gate `SPEC §10.2` grün | kein weiterer Konnektor vor dem ersten Pilotvertrag |
 | **2 Bezahlte Piloten** | `B-1206`, `B-1207`, `B-1208`, `B-1209`, `B-1216`, `B-1217`, `B-1218` | drei Piloten laufen, zwei verlängern | bis 2027-03-31 weniger als 10 Gespräche und 3 schriftliche Zusagen: Funktionsarbeit hält an |
 | **3 Version 1.0** | `B-539`, `B-1003`, `B-1219` | Gate A `SPEC §10.2` grün | Kernabnahme verfehlt oder nach 2027-03-31 offen: `B-1214` |
@@ -53,7 +53,6 @@ Die Kundengespräche (`B-1220`) beginnen **jetzt**, nicht erst nach Stufe 1.
 
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
-| `B-1215` | P0 | **Nach einem Fehler gesperrter Store sieht leer aus:** Suche und Auflistung müssen einen Fehler liefern, nie eine leere Trefferliste. In Arbeit bei einem anderen Agenten; hier nur als Bedingung der Stufe 0. | — | `D-240` Nr. 7 | Ungeprüft |
 | `B-1213` | P1 | **CI auf `main` grün** (Linux; `P-5`): Dateigrößen-Gate, Windows-Sperrfehler 33, Clippy unter Windows und macOS. Grenzen nicht anheben. Windows und macOS dürfen danach nur mit benanntem Grund `continue-on-error` behalten. | — | `SPEC §10.2` P-5 | Statisch geprüft |
 | `B-1210` | P1 | **Gestrichenes entfernen**, je Crate ein Commit ohne Verhaltensänderung: Robotik- und Kognitionstypen, RaBitQ, `adaptive-ef`, `CommitSink`/`KvRead`, 9S-Konstanten, `MergeOperator`, `find_paths`/Hyperkanten, Rest der LLM-Generierung. Vor jedem Löschen Aufrufer zählen; `derived_from`, `supersedes` und deren Löschkaskade bleiben. Zuletzt `docs/SPEC-IMPL-DR1.md` und `docs/SPEC-IMPL-DR2.md` samt Verweisen im Code. | — | `D-240` Nr. 5, `D-241` | Soll |
 | `B-1211` | P2 | Profile `Micro` und `Edge` entfernen (types, engine, store, cli). Eine alte Angabe endet mit klarer Meldung, nicht mit stillem Ersatz. | — | `D-192` | Soll |

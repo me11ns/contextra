@@ -245,3 +245,57 @@ async fn f08_treffer_und_recall_tragen_quelle_und_seite() {
     assert_eq!((ev.source.as_str(), ev.page), ("mem://a", Some(7)));
     db.close().await.unwrap();
 }
+
+// `B-1215`, `SPEC §9.2.1` `L-5`: Ein gesperrter Store darf nie leer aussehen. Ist das
+// Löschjournal oder das Sperrregister unlesbar, liefert die Fassade Fehler statt leerer
+// Trefferlisten; CLI, MCP und Server erreichen die Daten nur über sie.
+
+/// `Ok` wäre hier gleichbedeutend mit „nichts vorhanden“.
+async fn lesen_scheitert(dir: &std::path::Path, col: &CollectionName) {
+    let Ok(db) = contextra::open(dir).await else {
+        return;
+    };
+    let collections = db.collections().await;
+    assert!(collections.is_err(), "collections: {collections:?}");
+    assert!(
+        db.collection(col).await.is_err(),
+        "collection (sources, get)"
+    );
+    assert!(db.search_text(col, "Zander", 5).await.is_err(), "search");
+    assert!(
+        db.recall(col, "Zander", contextra::RecallOptions::default())
+            .await
+            .is_err(),
+        "recall"
+    );
+}
+
+async fn gesperrter_store(datei: &str, mit_bestand: bool) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let quelle = tempfile::tempdir().expect("tempdir");
+    let col = name("akten");
+    let db = contextra::open(dir.path()).await.expect("open");
+    if mit_bestand {
+        std::fs::write(quelle.path().join("a.txt"), "Der Zander schwimmt.").expect("Quelle");
+        db.ingest_path(&col, quelle.path()).await.expect("ingest");
+        let treffer = db.search_text(&col, "Zander", 5).await.expect("search");
+        assert!(!treffer.hits.is_empty(), "Vorbedingung: Treffer");
+    }
+    db.close().await.expect("close");
+
+    std::fs::create_dir_all(dir.path().join("erasure")).expect("erasure/");
+    std::fs::write(dir.path().join("erasure").join(datei), [0xA5_u8; 4096]).expect("Schaden");
+    lesen_scheitert(dir.path(), &col).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn beschaedigtes_loeschjournal_sieht_nie_leer_aus() {
+    gesperrter_store("journal.log", true).await;
+    gesperrter_store("journal.log", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn beschaedigtes_sperrregister_sieht_nie_leer_aus() {
+    gesperrter_store("holds.bin", true).await;
+    gesperrter_store("holds.bin", false).await;
+}
