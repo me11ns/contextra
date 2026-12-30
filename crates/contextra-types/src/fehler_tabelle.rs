@@ -137,6 +137,7 @@ fehler_tabelle! {
     // Der Store bleibt vergiftet; der Aufrufer darf dem Handle nicht trauen, wie bei `Poisoned`.
     ColdReloadRequiresDirectIo => ContextraError::ColdReloadRequiresDirectIo,
         Integrity;
+    NoStateAtTime => ContextraError::NoStateAtTime { unix_ms: 1 }, NotFound;
 }
 
 /// Schützt vor einer Zeile, deren Beispiel eine andere Variante baut als die eingetragene.

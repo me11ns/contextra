@@ -167,3 +167,7 @@ path = "tests/legal_hold.rs"
 [[test]]
 name = "zeitreise"
 path = "tests/zeitreise.rs"
+
+[[test]]
+name = "as_of"
+path = "tests/as_of.rs"

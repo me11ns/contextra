@@ -67,6 +67,43 @@ impl CollectionHandle {
         Ok(self.storage.pin_current().commit_seq())
     }
 
+    /// Sequenz des letzten Commits bis `unix_ms` (Unix-Millisekunden, `SPEC §11.3`).
+    ///
+    /// Die Zuordnung gilt für den ganzen Store und übersteht Neustarts.
+    ///
+    /// # Errors
+    /// `NoStateAtTime`, wenn `unix_ms` vor dem ersten bekannten Commit liegt.
+    pub fn seq_as_of(&self, unix_ms: u64) -> Result<CommitSeq> {
+        self.ensure_open()?;
+        self.storage
+            .resolve_time_at(unix_ms)
+            .ok_or(ContextraError::NoStateAtTime { unix_ms })
+    }
+
+    /// [`Self::get_at`] an [`Self::seq_as_of`].
+    ///
+    /// # Errors
+    /// Wie beide.
+    pub async fn get_as_of(
+        &self,
+        doc_key: &DocKey,
+        principal: &Principal,
+        opts: ScopeOpts,
+        unix_ms: u64,
+    ) -> Result<LoadedDocument> {
+        let seq = self.seq_as_of(unix_ms)?;
+        self.get_at(doc_key, principal, opts, seq).await
+    }
+
+    /// [`Self::search_at`] an [`Self::seq_as_of`]; `seq` der Antwort nennt den gelesenen Stand.
+    ///
+    /// # Errors
+    /// Wie beide.
+    pub async fn search_as_of(&self, query: SearchQuery, unix_ms: u64) -> Result<SearchResponse> {
+        let seq = self.seq_as_of(unix_ms)?;
+        self.search_at(query, seq).await
+    }
+
     /// Liest die Fassung eines Dokuments an der Sequenz `seq`.
     ///
     /// Rechte und Löschsperren gelten nach heutigem Stand; Taint nach der gelesenen Fassung.

@@ -356,11 +356,11 @@ Ein Store gehört genau einem Prozess. Weitere Verteilung ist nicht geplant.
 ### 11.1 Ist auf `main` (Statisch geprüft, `feba21a1d`; nicht laufzeitgetestet)
 
 - **Store:** Jeder Commit hat eine `CommitSeq`. `StorageEngine::get_at_seq` liest einen Schlüssel an einer Sequenz, solange die Verdichtung die Fassung nicht entfernt hat.
-- **Zeit:** `LsmStorage::resolve_time_at` bildet Wanduhrzeit auf `CommitSeq` ab (`TimeIndex`, im Katalog gespeichert). Aufgerufen wird es nur in einem Test.
+- **Zeit:** `LsmStorage::resolve_time_at` bildet Wanduhrzeit auf `CommitSeq` ab (`TimeIndex`, im Katalog gespeichert). Die Engine nutzt es für `as_of` (§11.3).
 - **Pins:** `pin_checkpoint` schreibt die Sequenz dauerhaft in die Datei `PINS`, die beim Öffnen geladen wird; die Verdichtung richtet sich nach dem ältesten aktiven Pin. Es gibt keine benannten Checkpoints, kein Zeitfenster und keinen Produktionsaufrufer.
 - **Zurücksetzen:** `rollback_to_tx` unter den aktuellen Stand wird abgelehnt.
-- **Engine:** `CollectionHandle::{snapshot_seq, get_at, search_at}` lesen und suchen an früherer Sequenz (§11.2, `tests/zeitreise.rs`). Es gibt kein `as_of` und keine Verzweigung. Relationen tragen `valid_from_ms`/`valid_to_ms`.
-- **Fassade:** kein Lesen oder Suchen an früherer Sequenz (`B-794`).
+- **Engine:** `CollectionHandle::{snapshot_seq, get_at, search_at}` lesen und suchen an früherer Sequenz (§11.2, `tests/zeitreise.rs`), `{seq_as_of, get_as_of, search_as_of}` an einer Zeit (§11.3, `tests/as_of.rs`). Es gibt keine Verzweigung. Relationen tragen `valid_from_ms`/`valid_to_ms`.
+- **Fassade:** kein Lesen oder Suchen an früherer Sequenz oder Zeit (`B-794`).
 - **Versuch am Stand 31.10.** (`evidence/2026-12-30-zeitreise-31-10/`, gilt nicht für `main`): Lesen und Suchen je Sequenz trugen, `as_of` lieferte die neue Fassung, ohne Pin oder nach Neustart ging die Historie verloren.
 
 ### 11.2 Lesen und Suchen je Sequenz (Engine umgesetzt, Fassade Soll)
@@ -374,9 +374,11 @@ Die Fassade liest und sucht an einer genannten `CommitSeq`. Alle Signale, Filter
 - Jeder Löschweg schreibt im selben Commit eine Verlaufssperre je Dokument (Schlüssel mit MAC, Wert: gelöschte Manifest-Version). Sie verbirgt ältere Fassungen auch nach neuem Schreiben unter demselben Schlüssel; die Sperre bleibt nach `drop_collection` als inhaltsfreier Eintrag liegen.
 - Eine künftige Sequenz ist `InvalidSequenceNumber`, ein fehlender Datensatz `SnapshotExpired`. Ob eine verworfene Manifest-Fassung als `SnapshotExpired` statt als „damals nicht vorhanden“ erscheint, entscheidet der Verwerf-Horizont des Stores.
 
-### 11.3 `as_of(Zeit)` (Soll)
+### 11.3 `as_of(Zeit)` (Engine umgesetzt, Fassade Soll)
 
 `as_of` löst die Zeit über Zeit→Sequenz auf den letzten Commit mit Zeitstempel ≤ Zeit auf und liest wie in §11.2. Die Abbildung übersteht Neustarts. Liegt die Zeit vor dem ersten bekannten Commit, ist das ein Fehler. Eine später geschriebene Fassung erscheint nie.
+
+**Ist der Engine (`B-749g`):** Die Zeit ist die Commit-Zeit der Store-Uhr in Unix-Millisekunden, monoton geklemmt; die Zuordnung gilt je Store. Vor dem ersten Commit: `NoStateAtTime` (Klasse `NotFound`). Zwischen erstem Commit und Anlage eines Dokuments ist es `NotFound`, die Suche ist leer. Eine Zeit nach dem letzten Commit liest den jüngsten Stand.
 
 ### 11.4 Historie je Sammlung und Aufbewahrung (Soll)
 

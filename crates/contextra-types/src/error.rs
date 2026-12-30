@@ -594,6 +594,12 @@ pub enum ContextraError {
     /// stays poisoned.
     #[error("Cold reload requires verified direct I/O; the store stays poisoned (INV-RECOVER-3)")]
     ColdReloadRequiresDirectIo,
+    /// `as_of` before the first commit of the store: there is no state to read (`B-749g`).
+    #[error("No state at Unix time {unix_ms} ms: it precedes the first known commit")]
+    NoStateAtTime {
+        /// Requested point in time (Unix milliseconds).
+        unix_ms: u64,
+    },
 }
 
 const _: () = assert!(std::mem::size_of::<ContextraError>() <= 24);
@@ -670,7 +676,10 @@ impl ContextraError {
             | Self::ModelMismatch(_)
             | Self::UnsupportedFilesystem { .. }
             | Self::Closed => ErrorClass::Input,
-            Self::NotFound(_) | Self::CheckpointNotFound | Self::Erased => ErrorClass::NotFound,
+            Self::NotFound(_)
+            | Self::CheckpointNotFound
+            | Self::Erased
+            | Self::NoStateAtTime { .. } => ErrorClass::NotFound,
             Self::Conflict(_) | Self::StaleRead(_) | Self::AlreadyLocked { .. } => {
                 ErrorClass::Conflict
             }
