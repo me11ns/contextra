@@ -28,11 +28,14 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 | `B-34` | P1 | Lauf auf dem Referenzgerät R1 (der Entwicklungsrechner hat dessen Eckdaten: 4C/8T, 9 GB, ext4; andere Programme vorher schließen): `cargo build --release --locked -p contextra-bench --bin r1-measure && target/release/r1-measure --data-dir <ext4-Pfad> --r1-bestaetigt`. Zielwerte: SPEC §7. Bis dahin **Ungeprüft auf R1**. | — | `D-153` | Ungeprüft |
 | `B-1071` | P1 | **Rest:** `cargo deny check` (Werkzeug/Netz), ARM64-CI, Apache-Otava-Regressionscheck. Die Harness-Hygiene (Rust, Python, `storebench`) steht und blockiert keine Messung mehr. | — | `D-208` | Ungeprüft |
 | `B-1060` | P2 | Messläufe für die Abnahme `B-539` mit den Grenzwerten aus `D-241` Nr. 4: Start, RSS und Einzellöschung bei 100.000 Dokumenten, klar und verschlüsselt. Schreibverstärkung nur noch als Zusatzwert; eMMC, `redb` und `O_DIRECT`-Vergleiche sind gestrichen. | `B-1200` | `D-207`, `D-241` | Soll |
-| `B-1069` | P1 | **Suchgüte auf Deutsch messen:** GermanQuAD und ein eigener Satz von mindestens 200 Fragen auf typischen Unternehmensdokumenten; Text, Vektor, Hybrid, mit und ohne Reranker; nur Modelle mit kommerziell nutzbarer Lizenz. Ergebnis entscheidet Fusionsgewichte (`B-102`) und Reranker (`B-1208`). | — | `D-202`, `SPEC §10.2` A-4 | Soll |
 | `B-1062` | P1 | **M4** RAM-Bilanz je Pool bei 10.000, 50.000 und 100.000 Dokumenten (`smaps_rollup`, DHAT) und Anteil, der ohne Formatbruch behebbar ist. Stand: `r1-measure` liefert `smaps_rollup`/PSS und RSS je Phase, `scale-100k` RSS-Spitze; DHAT-Pool-Bilanz fehlt. | — | `D-207` | Ungeprüft |
 | `B-1063` | P1 | **M7** Wo bleibt die Öffnungszeit? Spans bei 10.000, 30.000 und 100.000 Dokumenten, mit und ohne Log-Rest, getrennt nach Speicherkern, Laden der Indizes und Datensatz-Scan. (`engine_open/reopen_2k_chunks` in `engine_core_bench` misst die Gesamtzeit bei 2.000 Chunks; `r1-measure` und `scale-100k` trennen jetzt `Engine::open` (WAL-Replay, Schlüssel, Manifeste, Indexladen) von `collection()` und melden Frames und Segmente aus dem `OpenReport`; mit/ohne Log-Rest über `--mit-wal-rest`. Offen: Aufteilung von `Engine::open` in Kern/Indexladen/Datensatz-Scan braucht Zeitwerte aus dem Produktionscode über `Clock`; Messwerte bei 10k–100k stehen im Nachtlauf aus.) Baseline 17.12.: `301,2 ms` Clean / `2.758,1 ms` WAL-Rest bei 10.000 (`15,0 ms` `lsm_open_close`). | — | `D-184`, `D-207`, `D-208` | Ungeprüft |
 | `B-1065` | P4 | **M6** Allokator: `glibc`, `glibc` mit zwei Arenen, `mimalloc`, je 3 × 30 min. Stand: nicht begonnen; braucht Allokator-Umschaltung im Messprozess und 3 × 30 min je Variante. | `B-537` | `D-207` | Ungeprüft |
 | `B-1051` | P4 | `benchmarks/results_old/` (3 Dateien) und `tools/baseline/` (2 Dateien) haben laut Suche keinen Nutzer: vor dem Löschen mit dem Nutzer klären. `tools/bench/bench_all.py` bleibt. (Die ungenutzten Abhängigkeiten `tracing`, `tracing-subscriber`, `libc` sind aus `Cargo.toml` und `Cargo.lock` entfernt.) | Entscheidung des Nutzers | — | Statisch geprüft |
+
+## Ruht (`D-245`)
+
+- `B-1069` Suchgüte auf deutschen Unternehmensdokumenten messen (Pilotfassung).
 
 ## Messplan
 

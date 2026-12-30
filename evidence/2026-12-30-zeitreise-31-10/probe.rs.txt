@@ -1,0 +1,93 @@
+use contextra_checkpoint::PersistentCheckpointStore;
+use contextra_engine::{Contextra, ContextraConfig};
+use contextra_ports::StorageEngine;
+use contextra_store::lsm::{LsmConfig, LsmStorage};
+use contextra_types::TxId;
+use serde_json::json;
+use std::sync::Arc;
+
+// A: gleiche ID mehrfach überschreiben, alte Fassung per Sequenz lesen und suchen
+#[tokio::test]
+async fn a_versionen_ohne_pin() {
+    let t = tempfile::TempDir::new().unwrap();
+    let cfg = ContextraConfig { dimension: 4, consolidation_enabled: false, ..Default::default() };
+    let db = Contextra::open_with_config(t.path(), cfg).await.unwrap();
+    let col = db.collection("welt").await.unwrap();
+    let (a, b) = ([1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]);
+    col.insert("tasse", &a, Some(json!({"ort":"tisch"}))).await.unwrap();
+    let s1 = col.snapshot_seq().await.unwrap();
+    col.update("tasse", &b, Some(json!({"ort":"spuele"}))).await.unwrap();
+    println!("A get@s1 = {:?}", col.get_at_snapshot("tasse", s1).await.map(|d| d.and_then(|d| d.metadata)));
+    println!("A get now = {:?}", col.get("tasse").await.map(|d| d.and_then(|d| d.metadata)));
+    println!("A search@s1 = {:?}", col.query().vector(&a).seq(s1).k(3).execute().await.map(|r| r.into_iter().map(|x| (x.id, x.score, x.metadata)).collect::<Vec<_>>()));
+    println!("A search now = {:?}", col.query().vector(&a).k(3).execute().await.map(|r| r.into_iter().map(|x| (x.id, x.score, x.metadata)).collect::<Vec<_>>()));
+    println!("A as_of(s1) = {:?}", col.query().vector(&a).as_of(s1).k(3).execute().await.map(|r| r.into_iter().map(|x| (x.id, x.metadata)).collect::<Vec<_>>()));
+    db.close().await.unwrap();
+}
+
+async fn put(s: &LsmStorage, tx: u64, k: &[u8], v: &[u8]) {
+    s.put(TxId::new(tx), k, v).await.unwrap();
+    s.commit(TxId::new(tx)).await.unwrap();
+}
+
+// B: alte Fassung nach Flush + Compaction, mit und ohne Pin
+#[tokio::test]
+async fn b_compaction() {
+    for pin in [false, true] {
+        let t = tempfile::TempDir::new().unwrap();
+        let s = LsmStorage::new(LsmConfig { path: t.path().into(), ..Default::default() }).await.unwrap();
+        put(&s, 10, b"k", b"v1").await;
+        let s1 = s.last_seq_no().await.unwrap();
+        if pin { s.pin_checkpoint(s1).await.unwrap(); }
+        s.force_flush().await.unwrap();
+        for i in 2..8u64 {
+            put(&s, 10 * i, b"k", format!("v{i}").as_bytes()).await;
+            s.force_flush().await.unwrap();
+        }
+        println!("B pin={pin} vor compaction get@s1 = {:?}", s.get_at_seq(b"k", s1).await);
+        println!("B pin={pin} compact = {:?}", s.maybe_compact().await);
+        println!("B pin={pin} nach compaction get@s1 = {:?}", s.get_at_seq(b"k", s1).await);
+    }
+}
+
+// C: Checkpoint-Restore auf dem echten Store
+#[tokio::test]
+async fn c_restore() {
+    for spaeter in [false, true] {
+        let t = tempfile::TempDir::new().unwrap();
+        let s = Arc::new(LsmStorage::new(LsmConfig { path: t.path().into(), ..Default::default() }).await.unwrap());
+        put(&s, 10, b"k", b"A").await;
+        let seq = s.last_seq_no().await.unwrap();
+        let c = PersistentCheckpointStore::new(s.clone(), "ns").unwrap();
+        c.create_checkpoint("cp", "col", seq, TxId::new(10), json!({})).await.unwrap();
+        if spaeter { put(&s, 20, b"k", b"B").await; }
+        println!("C spaeter={spaeter} last_tx={:?} restore = {:?}", s.last_tx_id().await, c.restore_checkpoint("cp").await.map(|m| m.name));
+        println!("C spaeter={spaeter} k = {:?}", s.get(b"k").await);
+    }
+}
+
+// D: Checkpoint, Neustart, dann überschreiben und verdichten: bleibt die Fassung lesbar?
+#[tokio::test]
+async fn d_neustart() {
+    let t = tempfile::TempDir::new().unwrap();
+    let cfg = || LsmConfig { path: t.path().into(), ..Default::default() };
+    let s1;
+    {
+        let s = Arc::new(LsmStorage::new(cfg()).await.unwrap());
+        put(&s, 10, b"k", b"v1").await;
+        s1 = s.last_seq_no().await.unwrap();
+        let c = PersistentCheckpointStore::new(s.clone(), "ns").unwrap();
+        c.create_checkpoint("cp", "col", s1, TxId::new(10), json!({})).await.unwrap();
+        s.force_flush().await.unwrap();
+        println!("D vor Neustart get@s1 = {:?}", s.get_at_seq(b"k", s1).await);
+    }
+    let s = Arc::new(LsmStorage::new(cfg()).await.unwrap());
+    let (_c, rep) = PersistentCheckpointStore::open_and_recover(s.clone(), "ns").await.unwrap();
+    println!("D recovery = {rep:?}");
+    for i in 2..8u64 {
+        put(&s, 10 * i, b"k", format!("v{i}").as_bytes()).await;
+        s.force_flush().await.unwrap();
+    }
+    println!("D compact = {:?}", s.maybe_compact().await);
+    println!("D nach Neustart+compaction get@s1 = {:?}", s.get_at_seq(b"k", s1).await);
+}

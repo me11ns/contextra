@@ -1,6 +1,6 @@
-# Contextra – Entscheidungsregister Rev. 29 (synchronisiert mit SPEC v11.0)
+# Contextra – Entscheidungsregister Rev. 30 (synchronisiert mit SPEC v12.0)
 
-Eine Datei je Entscheidung unter `docs/entscheidungen/`. Kennung suchen: `tools/cc/lookup.sh D-240`. **Führend ist [`D-240`](entscheidungen/D-240-produkt-contextra-server.md)** (Produkt), mit [`D-241`](entscheidungen/D-241-speicherkern-einfrieren.md) (Speicherkern), [`D-242`](entscheidungen/D-242-loeschniveau.md) (Löschniveau) und [`D-243`](entscheidungen/D-243-server-schnittstellen-verteilung.md) (Server und Verteilung). Alle älteren Entscheidungen wurden am 2026-12-29 dagegen geprüft; die Spalte „Stand“ nennt das Ergebnis.
+Eine Datei je Entscheidung unter `docs/entscheidungen/`. Kennung suchen: `tools/cc/lookup.sh D-245`. **Führend ist [`D-245`](entscheidungen/D-245-versioniertes-gedaechtnis.md)** (Produkt, Nicht-Ziele, Reihenfolge). Die Spalte „Stand“ der älteren Zeilen nennt das Ergebnis der Prüfung vom 2026-12-29, nachgeführt für `D-245`.
 
 | Kennung | Entscheidung | Stand |
 | --- | --- | --- |
@@ -53,16 +53,17 @@ Eine Datei je Entscheidung unter `docs/entscheidungen/`. Kennung suchen: `tools/
 | [`D-230`](entscheidungen/D-230-exit-codes.md) | Exit-Codes folgen der Fehlerklasse; `erase`/`delete` melden Erfolg nur bei erreichter Zielstufe | gilt |
 | [`D-231`](entscheidungen/D-231-legal-hold.md) | Legal Hold je Dokument: gesperrt statt gelöscht, danach nachgeholt | gilt, präzisiert |
 | [`D-232`](entscheidungen/D-232-acl-labels-an-den-oberflaechen.md) | ACL-Labels an Fassade und MCP: Host vergibt die Leserechte, neue Fassungen behalten Labels, Löschen und Nachweis sehen alles; keine Authentifizierung | gilt |
-| [`D-240`](entscheidungen/D-240-produkt-contextra-server.md) | **Produkt: Contextra Server** — Zielkunde, Erlös, Nicht-Ziele, Stufen mit Abbruchregeln | führend |
-| [`D-241`](entscheidungen/D-241-speicherkern-einfrieren.md) | Speicherkern einfrieren, einmal abnehmen, sonst SQLite | gilt |
-| [`D-242`](entscheidungen/D-242-loeschniveau.md) | Löschniveau: Pflicht, hilfreich, Überbau | gilt |
-| [`D-243`](entscheidungen/D-243-server-schnittstellen-verteilung.md) | Server, Schnittstellen, Rechte, Quellen, Kompatibilität, Verteilung | gilt |
-| [`D-244`](entscheidungen/D-244-ergaenzungen-zweitpruefung.md) | `D-240` bis `D-243` endgültig; Kontrollpunkte, SQLite-Versuch, Betriebsrat-Modus | gilt |
+| [`D-240`](entscheidungen/D-240-produkt-contextra-server.md) | **Produkt: Contextra Server** — Zielkunde, Erlös, Nicht-Ziele, Stufen mit Abbruchregeln | ersetzt durch `D-245` |
+| [`D-241`](entscheidungen/D-241-speicherkern-einfrieren.md) | Speicherkern einfrieren, einmal abnehmen, sonst SQLite | geändert durch `D-245` |
+| [`D-242`](entscheidungen/D-242-loeschniveau.md) | Löschniveau: Pflicht, hilfreich, Überbau | geändert durch `D-245` |
+| [`D-243`](entscheidungen/D-243-server-schnittstellen-verteilung.md) | Server, Schnittstellen, Rechte, Quellen, Kompatibilität, Verteilung | geändert durch `D-245`, Server ruht |
+| [`D-244`](entscheidungen/D-244-ergaenzungen-zweitpruefung.md) | `D-240` bis `D-243` endgültig; Kontrollpunkte, SQLite-Versuch, Betriebsrat-Modus | ersetzt durch `D-245` |
+| [`D-245`](entscheidungen/D-245-versioniertes-gedaechtnis.md) | **Produkt: versioniertes Gedächtnis für Agenten und Roboter** — Stufen, Löschen vor Historie, Speicherkern für Stufe 1 offen | führend |
 
 Ältere Kennungen (`D-01`…`D-179`, `E-xx`, `W-xx`, `PA-xx`): [`00-historische-kennungen.md`](entscheidungen/00-historische-kennungen.md). Ihre Herleitungstexte sind entfernt, der verbindliche Wortlaut steht in der SPEC.
 
 **Regeln (`D-181`):**
-- Kennungen werden nie wiederverwendet. D-232 ist für die ACL-Labels vergeben. D-218 und D-233 bis D-239 bleiben unbenutzt. Die nächste freie ist D-245.
+- Kennungen werden nie wiederverwendet. D-232 ist für die ACL-Labels vergeben. D-218 und D-233 bis D-239 bleiben unbenutzt. Die nächste freie ist D-246.
 - Ersetzte Entscheidungen behalten eine Kurzfassung. Jede andere Datei beschreibt den geltenden Stand und wird bei Änderungen umgeschrieben. Eine neue Kennung gibt es nur für ein neues Thema.
 - Wer an Contextra arbeitet, entscheidet selbst, wenn es dem Produkt hilft. SPEC, Entscheidung, Code und Backlog ändern sich im selben Commit.
 - Bei Widerspruch gilt die SPEC, danach die neuere Entscheidung.

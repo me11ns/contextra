@@ -1,75 +1,38 @@
 # Contextra – Backlog
 
-Offene Arbeit steht genau einmal (`D-194`): in der `BACKLOG.md` des Crates, das geändert wird. Diese Datei enthält Regeln, Roadmap, Aufträge über mehrere Crates und Verträge. Produkt und Reihenfolge legt [`D-240`](docs/entscheidungen/D-240-produkt-contextra-server.md) fest.
+Offene Arbeit steht genau einmal (`D-194`): in der `BACKLOG.md` des Crates, das geändert wird. Diese Datei enthält Regeln, Roadmap, Aufträge über mehrere Crates und Verträge. Produkt und Reihenfolge legt [`D-245`](docs/entscheidungen/D-245-versioniertes-gedaechtnis.md) fest: ein eingebettetes, versioniertes Gedächtnis für Agenten und Roboter.
 
 Was jetzt begonnen werden kann: `python3 tools/backlog.py` (ein Crate: `python3 tools/backlog.py contextra-store`).
 
 ## Regeln
 
 1. **Auswahl:** höchste Priorität zuerst, nur Einträge ohne offene Einträge unter „Wartet auf“. Eine Kennung, die in keinem Backlog mehr steht, ist erledigt oder gestrichen.
-2. **Prioritäten:** P0 Datenverlust, falscher Löscherfolg, Sicht ohne Recht. P1 Stufe 0 und 1. P2 Stufe 2 und 3. P3 erst mit zahlendem Kunden. P4 Pflege oder nur unter einer Bedingung.
+2. **Prioritäten:** P0 Datenverlust, falscher Löscherfolg, Sicht ohne Recht. P1 Stufe 1 und was sie blockiert. P2 Stufe 2 und Pflege mit Nutzen. P3 Stufe 3 und 4 oder Restgrenzen. P4 Pflege oder nur unter einer Bedingung.
 3. **Vor der Arbeit** den Befund am Code prüfen. Ist er schon behoben, Zeile entfernen und enden.
 4. **Erledigt:** Zeile im selben Commit entfernen, Commit-Nachricht nennt die Kennung. Teilweise erledigt: Zeile auf den Rest kürzen.
 5. **Neuer Befund:** in die Datei des Crates, in dem die Ursache liegt, mit Datei, rotem Test und Evidenzklasse. Kennung: nächste freie aus dessen Bereich.
 6. **Evidenz:** **Verifiziert**, **Statisch geprüft**, **Soll** oder **Ungeprüft**.
-7. **Speicherkern eingefroren (`D-241`):** nur Datenverlust, Löschfehler, Sicherung und Entfernen von Code.
+7. **Speicherkern (`D-241`, geändert durch `D-245` Nr. 4):** aufgetaut nur für das, was Stufe 1 braucht; sonst nur Datenverlust, Löschfehler, Sicherung und Entfernen von Code.
 
-## Roadmap (`D-240` Nr. 7)
+## Roadmap (`D-245` Nr. 2)
 
-| Stufe | Aufträge | Fertig, wenn | Abbruch |
-| --- | --- | --- | --- |
-| **0 Fundament** | alle P0, `B-1213`, `B-1210`, `B-1200` | Rechte wirken an CLI und MCP, kein Store sieht nach einem Fehler leer aus, Löschungen überstehen eine Rücksicherung, CI grün | — |
-| **1 Pilotfassung** | `B-1202`, `B-1201`, `B-1204`, `B-766`, `B-1069`, `B-1205` | Pilot-Gate `SPEC §10.2` grün | kein weiterer Konnektor vor dem ersten Pilotvertrag |
-| **2 Bezahlte Piloten** | `B-1206`, `B-1207`, `B-1208`, `B-1209`, `B-1216`, `B-1217`, `B-1218` | drei Piloten laufen, zwei verlängern | bis 2027-03-31 weniger als 10 Gespräche und 3 schriftliche Zusagen: Funktionsarbeit hält an |
-| **3 Version 1.0** | `B-539`, `B-1003`, `B-1219` | Gate A `SPEC §10.2` grün | Kernabnahme verfehlt oder nach 2027-03-31 offen: `B-1214` |
+| Stufe | Aufträge | Fertig, wenn |
+| --- | --- | --- |
+| **1 Zeitreise** | `B-599a`, `B-599b`, `B-599c`, `B-749f`, `B-749g`, `B-749h`, `B-749i`, `B-749j`, `B-794`; Vergleich `B-1229` | die Fälle A bis D aus `evidence/2026-12-30-zeitreise-31-10/` sind auf `main` prüfende, grüne Tests; Termin 2027-02-28 |
+| **2 Gedächtnis** | noch keine: Herkunft (`Observation`, `Origin`), zeitlich gültige Graphkanten, Nachspielen von Entscheidungen, Python-Anbindung; vorher vergleichbare Arbeiten prüfen | ein Beispiel spielt eine Entscheidung mit dem damaligen Wissen nach |
+| **3 Sandbox** | noch keine: begrenzte Ausführung auf einem Zweig | Beginn erst, wenn Stufe 2 fertig ist, `B-1231` erledigt ist und ein Anwendungsfall benannt ist |
+| **4 KV-Cache** | noch keine: Präfix-Wiederverwendung an einer Inferenz-Engine | Beginn erst, wenn Stufe 2 fertig ist und eine Messung Gewinn gegenüber dem Cache der Engine zeigt |
 
-Kontrollpunkte (`D-244` Nr. 2): 2027-03-29 Gespräche und Zusagen; 2027-06-27 mindestens drei zahlende Kunden mit 10.000 €, sonst endet die Produktarbeit.
-
-Die Kundengespräche (`B-1220`) beginnen **jetzt**, nicht erst nach Stufe 1.
-
-## Was zur vollwertigen Unternehmensintelligenz fehlt
-
-| Fähigkeit | Stand am Code | Weg | Auftrag | Stufe |
-| --- | --- | --- | --- | --- |
-| Mehrbenutzer-Server | Prozess mit TLS, Anmeldung, Rechten, lesenden Schnittstellen und Quellabgleich | Löschung je Person ergänzen | `B-766` | 1 |
-| Anmeldung, Gruppen | OIDC, Zugriffsschlüssel, vier Rollen; nicht gegen Keycloak oder Entra erprobt | erproben | `B-1259` | 1 |
-| Rechte je Dokument | Labels in Kern, Fassade, MCP, CLI und Server (`D-232`); aus Zuordnungsdatei je Freigabe | aus den ACLs der Freigabe | `B-1267` | 1 |
-| REST, MCP über HTTP | lesend vorhanden; gegen die Client-Bibliothek von Open WebUI geprüft, nicht gegen Open WebUI selbst | im Schnellstart anschließen | `B-1205` | 1 |
-| Dateifreigabe mit Lösch- und Rechteabgleich | eingehängtes Verzeichnis im Server; nicht an SMB/NFS erprobt | erproben | `B-1265` | 1 |
-| Rücksicherung ohne Wiederkehr gelöschter Daten | Löschliste mit Nachlauf (`D-193`) | vorhanden; Rest `B-787` | `L-10` | 0 |
-| Auskunft und Löschung zu einer Person | Bibliothek und CLI da, Server fehlt | anbinden | `B-766` | 1 |
-| Chat-Oberfläche, Modelle | fehlt, Nicht-Ziel | an Open WebUI und andere anschließen | `B-1205` | 1 |
-| Gemessene Suchgüte auf Deutsch | fehlt | messen | `B-1069` | 1 |
-| Verwaltung ohne Kommandozeile | fehlt | schmale Seite bauen | `B-1206` | 2 |
-| Scans, Tabellen, Excel, PowerPoint | fehlt | Docling oder Tesseract als eigener Prozess | `B-1207` | 2 |
-| Reranker | fehlt | fremdes Modell über HTTP | `B-1208` | 2 |
-| Microsoft 365 | fehlt | bauen (geschlossener Zusatz) | `B-1209` | 2 |
-| Python-Anbindung | fehlt | aus OpenAPI erzeugen | `B-1216` | 2 |
-| Kennzahlen, Protokollweitergabe | teils | Prometheus, JSON-Protokoll | `B-1217` | 2 |
-| Ausfallsicherheit | fehlt | Warmstandby, kein Cluster | `B-1218` | 2, mit Vertrag |
-| Signierte Auslieferung, Stückliste, Sicherheitsmeldungen | teils | vorhandene Werkzeuge | `B-1219` | 3 |
+Offene P0 gehen jeder Stufe vor, auch im ruhenden Server-Code.
 
 ## Aufträge
 
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
 | `B-1213` | P1 | **CI auf `main` grün** (Linux; `P-5`): Dateigrößen-Gate, Windows-Sperrfehler 33, Clippy unter Windows und macOS. Grenzen nicht anheben. Windows und macOS dürfen danach nur mit benanntem Grund `continue-on-error` behalten. | — | `SPEC §10.2` P-5 | Statisch geprüft |
-| `B-1210` | P1 | **Gestrichenes entfernen**, je Crate ein Commit ohne Verhaltensänderung: Robotik- und Kognitionstypen, RaBitQ, `adaptive-ef`, `CommitSink`/`KvRead`, 9S-Konstanten, `MergeOperator`, `find_paths`/Hyperkanten, Rest der LLM-Generierung. Vor jedem Löschen Aufrufer zählen; `derived_from`, `supersedes` und deren Löschkaskade bleiben. Zuletzt `docs/SPEC-IMPL-DR1.md` und `docs/SPEC-IMPL-DR2.md` samt Verweisen im Code. | — | `D-240` Nr. 5, `D-241` | Soll |
-| `B-1211` | P2 | Profile `Micro` und `Edge` entfernen (types, engine, store, cli). Eine alte Angabe endet mit klarer Meldung, nicht mit stillem Ersatz. | — | `D-192` | Soll |
 | `B-1212` | P1 | Die Ausnahmen in `tests/arch` (`ALLOWLIST`: Test-Harness und `tokio` als Dev-Dependency) laufen am 2027-04-30 ab, dann ist die CI rot: dauerhaft zulassen oder auflösen. `E29` in `deny.toml` ist erledigt. | — | `D-241` Nr. 2 | Statisch geprüft |
 | `B-1200` | P1 | **`CSG2` entfernen** (store, engine, text, vector): `B-536`, `B-537`, `B-557`. Fertig, wenn kein Produktionscode es mehr liest oder schreibt und alle Löschtests grün sind. Danach `docs/SPEC-IMPL-8R.md` löschen. | `B-537`, `B-557` | `D-241` Nr. 3 | Soll |
-| `B-1205` | P1 | **Schnellstart:** Container, Beispielbestand, Anleitung deutsch und englisch, Anschluss an Open WebUI. Fertig, wenn eine fremde Person in 30 Minuten vom leeren Linux-Rechner zur ersten Fundstelle kommt; Zeit und Stolperstellen protokollieren. | `B-1201`, `B-1204` | `SPEC §10.2` P-4 | Soll |
-| `B-1206` | P2 | Schmale Verwaltungsseite: Quellen, Zustand, Personensuche, Löschaufträge, Holds, Protokoll. Kein Chat. | `B-1201`, `B-766` | `D-243` Nr. 5 | Soll |
-| `B-1207` | P2 | Scans, Tabellen, Excel und PowerPoint über einen getrennten Prozess mit Zeit- und Speichergrenze. Zwischendateien gehören zur Löschung. | `B-1204` | `D-243` Nr. 4 | Soll |
-| `B-1208` | P2 | Reranker über HTTP wie der Embedder; nur einschalten, wenn `B-1069` einen Gewinn zeigt. Fällt er aus, bleibt die Suche mit Hinweis nutzbar. | `B-1069` | `D-202` | Soll |
-| `B-1209` | P2 | Konnektor für Microsoft 365 (SharePoint, OneDrive) mit Gruppen, Änderungen und Löschungen, geschlossen in getrenntem Repository. Beginn erst mit unterschriebenem Pilotvertrag, der ihn verlangt. | `B-1204`, `B-1220` | `D-240` Nr. 3 | Soll |
-| `B-1216` | P2 | Python-Client aus der OpenAPI-Beschreibung und ein Retriever-Beispiel für LangChain oder LlamaIndex. | — | `D-243` Nr. 2 | Soll |
-| `B-1217` | P2 | Kennzahlen im Prometheus-Format und inhaltsfreies Protokoll als JSON Lines für das zentrale Log des Kunden. | `B-1202` | `D-242` Nr. 7 | Soll |
-| `B-1218` | P3 | Warmstandby: Sicherung, Löschliste und Quellabgleich auf einem zweiten Rechner, Umschaltung von Hand; eine Löschung gilt erst nach Quittung beider Knoten als überall erledigt. Kein Cluster, kein eigenes Konsensprotokoll. | `B-1204`, `B-1220` | `D-243` Nr. 6 | Soll |
-| `B-1219` | P2 | Auslieferung: signierte Programme und Container, CycloneDX-Stückliste, Weg für Sicherheitsmeldungen und Korrekturen, Prüfung der Aktualisierung von der vorigen Fassung. | `B-1205` | `D-243` Nr. 5, `R-7` | Soll |
-| `B-1229` | P2 | **SQLite-Versuch** (eigenes Testcrate, Produktionscode unverändert): Schlüssel-Wert-Speicher hinter dem Commit-Vertrag, Löschweg mit `secure_delete` und WAL-Rücksetzung, gemessen nach `D-241` Nr. 4. Vorhanden: `tools/storebench` (SQLite-Backend, Löschkanarie; `cargo check` grün 2026-12-30). Vor dem Messen im Löschweg des Backends beheben: `VACUUM` je Löschung, FTS5 ohne `secure-delete`, Ergebnis von `wal_checkpoint` wird nicht geprüft. Frist 2027-02-28. | — | `D-244` Nr. 3 | Soll |
-| `B-1230` | P2 | **Betriebsrat-Modus:** Der Server speichert standardmäßig keine Suchanfragen mit Personenbezug, auch nicht in Protokollen und Kennzahlen. | `B-1202` | `D-244` Nr. 4 | Soll |
-| `B-1214` | P4 | **Nur bei verfehlter Abnahme:** Speicherkern durch SQLite als Schlüssel-Wert-Speicher hinter dem heutigen Commit-Vertrag ersetzen. | `B-539` | `D-241` Nr. 5 | Soll |
+| `B-1229` | P2 | **Vergleichsmessung gegen SQLite** (`D-245` Nr. 4) über dieselben Aufgaben: Schreiben, `as_of`, Zweig, Neustart; dazu Löschen aller Fassungen. Kein automatischer Ausstieg, die Wahl trifft der Besitzer. Dateien: `tools/storebench/src/**`; Produktionscode unverändert. Vorhanden: SQLite-Backend und Löschkanarie. Vor dem Messen im Löschweg beheben: `VACUUM` je Löschung, FTS5 ohne `secure-delete`, ungeprüftes `wal_checkpoint`. Rot: ein Test `zeitreise_beide_backends_gleich` verlangt für beide Backends dieselben Antworten zu Fall A bis D. Test: `tools/cc/iso.sh cargo test -p storebench --locked zeitreise`. Die Aufgabe Zweig folgt dem Entwurf `B-749i`. | `B-749g`, `B-749h`, `B-749i` | `D-245` Nr. 4 | Soll |
 | `B-1221` | P4 | Doku aufräumen: `docs/OFFENE_BEFUNDE_UND_BENCHMARKS.md`, `docs/agents/` und Glossareinträge zu gestrichenen Zielen prüfen, offene Befunde ins Crate-Backlog, Rest löschen. | — | `D-194` | Soll |
 | `B-33` | P4 | Windows und macOS für Bibliothek und CLI in der CI, ohne Zusage; Fuzzing und Sanitizer wöchentlich. | `B-1213` | `R-11` | Ungeprüft |
 | `B-38` | P4 | `tools/cc/gate.sh` über `tools/cc/iso.sh` leiten, sobald der Speicherbedarf der Workspace-Läufe gemessen ist. | — | `D-194` | Soll |
@@ -95,10 +58,29 @@ Niveau und Reihenfolge: `D-242`. Kriterien `L-1` bis `L-10`: `SPEC §9.2.1`. Neu
 
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
-| `B-1220` | P1 | **10 Gespräche** mit Systemhäusern und IT-Leitungen, **3 schriftliche Zusagen** über einen bezahlten Piloten bis 2027-03-31. Fragen: Wer bezahlt, welche Quelle zuerst, Reaktion auf 7.500 € Pilot und 18.000 € im Jahr, wie werden heute Löschanträge in KI-Werkzeugen erledigt? | — | `D-240` Nr. 8 | Soll |
-| `B-1225` | P1 | **Fachanwalt** vor dem ersten bezahlten Vertrag: Schutzfähigkeit des KI-erzeugten Codes und Tragfähigkeit der Doppellizenz, Herstellerpflichten nach dem Cyber Resilience Act, Haftung, Auftragsverarbeitung bei Fernwartung, zulässige Löschaussagen; Kapitalgesellschaft und IT-Haftpflicht (`D-244` Nr. 5). | — | `D-240` Nr. 8 | Soll |
-| `B-1226` | P2 | Externe Prüfung von Rechten und Löschweg vor Version 1.0. | `B-1201` | `SPEC §10.2` A-10 | Soll |
+| `B-1231` | P3 | **Gespräche mit mindestens fünf Entwicklern** von Agenten oder Robotern, nach Stufe 1 und vor Beginn von Stufe 3. Nachfrage und Zahlungsbereitschaft sind unbelegt. | `B-794` | `D-245` Risiken | Soll |
 | `B-1228` | P2 | Zweig `wt/m4f-actor` (21 Commits, gestrichener Umbau): als Tag sichern, dann löschen? Vorher einzelne Fehlerkorrekturen auf `main` übernehmen. Ebenso entscheiden: `tools/extract/export_notebooklm.py` und `tools/baseline/` löschen; Wortlaut des Prüfberichts vom 2026-12-24 (im Repository nicht vorhanden) veröffentlichen? | — | `D-241` Nr. 2 | Statisch geprüft |
+
+## Ruht (`D-245`)
+
+Nicht beginnen. Der vorhandene Code bleibt und muss grün bleiben; entfernt wird er nur auf ausdrückliche Weisung. Ruhende Aufträge der Crates stehen dort unter derselben Überschrift.
+
+- `B-1205` Schnellstart des Servers mit Anschluss an Open WebUI.
+- `B-1206` Verwaltungsseite.
+- `B-1207` Scans, Tabellen und Office über getrennten Prozess.
+- `B-1208` Reranker über HTTP.
+- `B-1209` Konnektor für Microsoft 365.
+- `B-1216` Python-Client aus der OpenAPI-Beschreibung des Servers (die Python-Anbindung der Stufe 2 ist etwas anderes).
+- `B-1217` Kennzahlen und Protokollweitergabe.
+- `B-1218` Warmstandby.
+- `B-1219` Auslieferung für Kunden (signierte Container, Stückliste).
+- `B-1230` Betriebsrat-Modus.
+- `B-1214` Ausstieg auf SQLite: ausgesetzt, `B-1229` misst nur.
+- `B-1220` Kundengespräche und Zusagen, Preise (ersetzt durch `B-1231`).
+- `B-1225` Fachanwalt vor bezahltem Vertrag.
+- `B-1226` Externe Prüfung von Rechten und Löschweg.
+
+Aufgehoben, nicht ruhend: `B-1210` (Streichung der Robotik- und Kognitionstypen) und `B-1211` (Profile `Micro` und `Edge` entfernen).
 
 ## Parallel arbeiten
 

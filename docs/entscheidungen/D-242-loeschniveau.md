@@ -1,6 +1,6 @@
 # D-242 — Löschniveau: was Pflicht ist, was hilft und was Überbau war
 
-**Status:** Angenommen 2026-12-29 · **Ersetzt:** `D-216` · **Ändert:** `D-193`, `D-203`, `D-224`, `D-229` · **SPEC:** §9.1, §9.2, §9.2.1
+**Status:** Angenommen 2026-12-29 · **Ersetzt:** `D-216` · **Ändert:** `D-193`, `D-203`, `D-224`, `D-229` · **SPEC:** §9.1, §9.2, §9.2.1 · **Geändert durch:** `D-245` (Löschen geht vor Historie, Löschung ist Eigenschaft statt Verkaufsziel)
 
 Technische Einordnung, keine Rechtsberatung. Die anwaltliche Prüfung steht aus (`D-240` Nr. 8).
 

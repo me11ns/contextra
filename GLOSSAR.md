@@ -2,7 +2,7 @@
 
 Dieses Glossar erklärt die Fachbegriffe der Contextra-Codebasis: Datenhaltung, Nebenläufigkeit, Löschung, Suche, Ingest, Sicherheit und Prüfwerkzeuge. Es richtet sich an Entwickler, die den Code lesen oder ändern. Jeder Eintrag nennt, wo der Begriff im Code oder in der Spezifikation vorkommt.
 
-**Stand:** Begriffe zuletzt gegen SPEC v10.2 geprüft (2026-12-21). Die Abschnittsnummern (`§`) in den Tabellen meinen v10.2 und stimmen für v11.0 teils nicht. Bei Abweichungen gelten SPEC v11.0 und Register, danach der Code am HEAD. Einträge zu Robotik, Kognition, Format 9S und signierten Nachweisen beschreiben gestrichene Ziele (`D-240` bis `D-242`).
+**Stand:** Ausrichtung nach `D-245` und SPEC v12.0. Die übrigen Einträge wurden zuletzt gegen SPEC v10.2 geprüft (2026-12-21); ihre Abschnittsnummern (`§`) stimmen teils nicht. Bei Abweichungen gelten SPEC und Register, danach der Code am HEAD.
 
 ## Lesehilfe
 
@@ -24,7 +24,7 @@ Dieses Glossar erklärt die Fachbegriffe der Contextra-Codebasis: Datenhaltung, 
 
 | Begriff | Bedeutung | Fundort | Status |
 |---|---|---|---|
-| **Contextra** | Selbst betriebener Wissensdienst für Unternehmen (`D-240`). Er speichert Texte aus Unternehmensquellen, findet passende Stellen und reicht sie mit Fundstelle an Menschen und KI-Werkzeuge weiter. **Ist:** Bibliothek, CLI und MCP; der Server ist Soll. | `README.md`, `CLAUDE.md` | Ist |
+| **Contextra** | Eingebettetes, versioniertes Gedächtnis für Agenten und Roboter, offline auf dem Gerät (`D-245`). **Ist:** Bibliothek, CLI, MCP und ein ruhender Server; Zeitreise ist nicht öffentlich nutzbar. | `README.md`, SPEC §2, §11 | Teilweise |
 | **Mandant** (`TenantId`) | Ein strikt getrennter Datenbereich, etwa ein Projekt oder Kunde. `TenantId::DEFAULT` hat den Wert 1, `TenantId(0)` ist `SYSTEM`. Alle Schlüssel beginnen mit `t:{tenant}:`. | `crates/contextra-types`, SPEC §8.1 | Ist |
 | **Collection** | Benannte Sammlung von Dokumenten innerhalb eines Mandanten. Der Name (`CollectionName`) hat 1 bis 64 ASCII-Zeichen aus `[a-zA-Z0-9_-]`. Intern wird er auf eine dichte `CollectionId(u32)` abgebildet. | SPEC §5.1 | Ist |
 | **Dokument** (`DocKey`) | Vom Aufrufer vergebene Kennung eines Dokuments, höchstens 256 Byte UTF-8. Ein Dokument besteht aus einem oder mehreren Chunks. | SPEC §5.1 | Ist |
@@ -36,7 +36,7 @@ Dieses Glossar erklärt die Fachbegriffe der Contextra-Codebasis: Datenhaltung, 
 | **Store-Manifest** (`MANIFEST`) | Datei, in der der Store seinen Zustand festhält: aktive SSTables mit `BLAKE3`-Digests, `visible_seq`, `erased_through_seq`, Format-Marker (`STORE_FORMAT = 8`, `MANIFEST` v3 in `Single-Truth-8R`) und WAL-Checkpoints. Wird atomar ersetzt (`DurableFileWitness`). | SPEC §5.1, `D-211` | Ist / Teilweise |
 | **Single-Truth-8R (`O7`)** | Verbindliche 1.0-Speicherkern-Architektur (`D-211`): `MFW5`-WAL + `SSTable V5` + `MANIFEST` v3 als alleinige Wahrheit (ohne `CSG2`/`ACT7`), Lethe/FADE-Compaction, ersetzbare `IndexCache`-Dateien (`Kind 4`, `Z-9`), synchroner `0-tokio`-Kern. | `D-211`, `docs/SPEC-IMPL-8R.md` | Soll |
 | **`IndexCache` (`Kind 4`)** | Ersetzbare, aus `SSTable V5` neu bildbare Index-Cache-Dateien (`idx-{id:016x}.cseg`) mit `Z-9`-Sichtklassentrennung (`MandatorySync`: Vis/Meta/Relation vs. `RankingAsync`: Text/Vektor). | SPEC §5.2, `D-211` | Soll |
-| **Lethe / FADE** | Tombstone-Compaction mit geometrischen Level-TTLs und 10-Bit-Blocked-`subject_bloom` je SSTable, die Art.-17-Löschfristen (24 h `Regulated`, 7 d sonst) ohne Vollkompaktierung einhält. | `D-211`, `docs/SPEC-IMPL-8R.md §7.3` | Soll |
+| **Lethe / FADE** | Tombstone-Compaction mit geometrischen Level-TTLs und 10-Bit-Blocked-`subject_bloom` je SSTable, die Löschfristen (24 h `Regulated`, 7 d sonst) ohne Vollkompaktierung einhält. | `D-211`, `docs/SPEC-IMPL-8R.md §7.3` | Soll |
 | **Content-Hash** (`content_hash`) | BLAKE3-Hash über den normalisierten Volltext eines Dokuments. Dient der Erkennung unveränderter Dokumente. | SPEC §5.1, R-8 | Ist |
 | **Fingerprint** (`embedding_fingerprint`) | Beschreibung des verwendeten Embedding-Modells (Anbieter, Modell, Dimension, Normalisierung). Wird beim ersten Einfügen festgeschrieben. Eine Abweichung führt zu `ModelMismatch`. | SPEC §7.1 (`D-48`) | Ist |
 | **Embedding** | Numerischer Vektor, der die Bedeutung eines Textes repräsentiert. Ermöglicht die Suche nach Sinn statt nach Wortlaut. | `contextra-infer-http`, `contextra-vector` | Ist |
@@ -128,9 +128,10 @@ Contextra ist als Workspace aus vielen Crates aufgebaut. Die Crates sind in Ring
 | **S3-FIFO** | Scan-resistentes Cache-Verdrängungsverfahren (SOSP 2023), das One-Hit-Wonders und Compaction-Scans über eine kleine Eingangs-Queue abfiltert (`D-196`). | `block_cache.rs`, SPEC §5.7 | Ist |
 | **`O_DIRECT`** | Direkter 4-KiB-ausgerichteter Dateizugriff ohne Linux Page Cache (verhindert Doppelpufferung und Jetson-UMA-GPU-Verdrängung); `mmap` ist dauerhaft ausgeschlossen (`D-196`). | `contextra-sys`, `D-196`, `D-211` | Teilweise |
 | **Sequenzierung** (`CommitSeq`) | Jeder Commit-Batch bekommt eine streng wachsende Nummer. Sie ist die einzige Zeitachse der Datenbank. | `contextra-types/src/ids.rs` | Ist |
-| **`TimeIndex`** | Zuordnung von Commit-Zeitpunkten zu `CommitSeq`. Wird für Abfragen nach Zeitpunkt (`as_of`) benutzt. | SPEC §6.9 (`T-15`) | Teilweise |
-| **Checkpoint** | Konsistente Kopie des Datenbestands (Sicherung). Das frühere Crate `contextra-checkpoint` ist unter Tag `archive/graph-adapt-checkpoint-20261221` archiviert. Kopien außerhalb des Datenverzeichnisses erfasst `erase` nicht (SPEC §5.5). | `D-137`, `D-207` | Archiviert |
-| **Restore** | Wiederherstellung aus einem Checkpoint. Der Start erfolgt wie ein normaler Start, ohne Neuaufbau des Index. | SPEC §6.7 | Ist |
+| **`TimeIndex`** | Zuordnung von Commit-Zeitpunkten zu `CommitSeq` (`resolve_time_at`). Grundlage für `as_of`, das öffentlich noch fehlt. | `contextra-store/src/time_index.rs`, SPEC §11 | Teilweise |
+| **Checkpoint** | Benannter, dauerhaft aufbewahrter Stand. Im Code gibt es nur unbenannte Pins (`pin_checkpoint`, Datei `PINS`). | SPEC §11 | Teilweise |
+| **Verzweigung** | Neue Linie ab einer Sequenz oder einem Checkpoint, ohne die Hauptlinie zu ändern. | SPEC §11.4 | Soll |
+| **Restore** | Zerstörendes Zurücksetzen auf einen älteren Stand gibt es nicht; an seine Stelle tritt die Verzweigung. | SPEC §11 | Entfernt |
 
 ---
 
@@ -232,7 +233,7 @@ Contextra unterscheidet strikt zwischen „nicht mehr sichtbar machen“ und „
 | **Deutscher Analyzer** | Textverarbeitung mit Umlaut- und Schreibvarianten (etwa „Straße“ und „Strasse“) sowie Zerlegung langer Komposita. | `crates/contextra-text` | Ist |
 | **Graph-Suche** (CSR, PPR) | Suche über Beziehungen zwischen Entitäten. CSR (Compressed Sparse Row) ist das Speicherformat, PPR (Personalized PageRank) das Verfahren. Früheres Crate `contextra-graph` ist archiviert (`archive/graph-adapt-checkpoint-20261221`). | SPEC §8.7 | Archiviert |
 | **`SUPERSEDES`** | Verknüpfung, mit der eine neuere Fassung eine ältere ersetzt. Ersetzte Fassungen fallen aus der Suche heraus, bleiben aber abrufbar. | SPEC §8.7 (`E-53`) | Teilweise |
-| **Stichtag** (`as_of`) | Abfrage des Wissensstands zu einem früheren Zeitpunkt. | SPEC §6.9, §8 | Teilweise |
+| **Stichtag** (`as_of`) | Abfrage des Wissensstands zu einem früheren Zeitpunkt. | SPEC §11.3 | Soll |
 | **Kontext-Packer** (`recall`) | Baut aus Treffern einen Textblock für das Sprachmodell. Er wählt nach Relevanz und Vielfalt (MMR), begrenzt die Anzahl je Dokument, fasst Nachbarn zusammen und hält das Token-Budget ein. | `crates/contextra-engine`, `crates/contextra/src/lib.rs`, SPEC §8.6 | Teilweise |
 | **MMR** (Maximal Marginal Relevance) | Auswahlverfahren, das relevante Treffer wählt, die sich untereinander möglichst wenig wiederholen. Der Parameter `mmr_lambda` steuert die Abwägung. | SPEC §8.6 | Soll |
 | **Token-Budget** | Obergrenze für die Länge des Kontexts in Tokens, die das Sprachmodell verarbeiten kann. Der Port `TokenCounter` ist im Code noch nicht vorhanden. | SPEC §8.6 | Soll |
@@ -405,30 +406,11 @@ Contextra unterscheidet strikt zwischen „nicht mehr sichtbar machen“ und „
 
 ---
 
-## 16. Begriffe aus Register Rev. 13
-
-| Begriff | Bedeutung | Fundort | Status |
-|---|---|---|---|
-| **Disposition** | Entscheidung, was mit einem Crate geschieht: behalten, umbauen, verschmelzen, zurückstellen, ausbauen. | SPEC §3.1, `D-126`…`D-148` | Ist |
-| **Statusmarker E/C/T/M** | Vier getrennte Häkchen je Fähigkeit: **E** entschieden, **C** im Code, **T** durch Test belegt, **M** durch Messung auf dem Referenzgerät belegt. | `D-107` | Ist |
-| **Ziel / Messwert** | Eine Zahl ohne Messung auf R1 heißt „Ziel“. „Messwert“ nur mit Messprotokoll in `evidence/`. | `D-107`, SPEC §10.6 | Ist |
-| **Brückenregel** | Bis die Engine über `submit_commit` schreibt, dürfen keine neuen Aufrufer des alten Transaktionspfads entstehen. | `D-118` | Ist |
-| **`QueryScope`** | Eine Sicht je Suchanfrage: `CommitSeq`, Mandant, erlaubte Slots, Ausschluss belasteter Einträge. Alle Signale und die Hydration bekommen dieselbe Instanz. | `D-140`, SPEC §8.1 | Soll |
-| **`ErrorClass`** | Grobe Fehlerklasse (`Input`, `NotFound`, `Conflict`, `Overloaded`, `Degraded`, `Expired`, `Integrity`, `OutcomeUnknown`, `Internal`) über `ContextraError::class()`. Bestimmt Exit-Code und MCP-Antwort. | `D-110` | Soll |
-| **Provider-Fabrik** | Funktion in `contextra-infer-http`, die aus einer Konfiguration den Embedding-Provider baut; Ersatz für den Aufbau im `cli`. | `D-138` | Soll |
-| **Worker-Prozess** | `contextra ingest-worker`: eigener Prozess, der fremde Dateiformate liest, damit ein Parserabsturz nur ein Dokument trifft. | `D-139` | Soll |
-| **Datei-Lease** | Markierung, dass eine Sicherung Dateien gerade liest; `erase` bleibt so lange `Pending`. | `D-137`, `W-90` | Soll |
-| **Evidenzgrad A–D** | Bewertung einer Forschungsquelle: A repliziert, B plausibel/peer-reviewed, C Einzelquelle, D Herstellerangabe. | `docs/research/INDEX.md` | Ist |
-| **Rückholkatalog** | Liste früher verworfener Verfahren mit Entscheidung, ob sie zurückkommen, als Experiment laufen oder verworfen bleiben. | `D-124` | Ist |
-| **Experiment `E-*`** | Messauftrag mit Datensatz, Gerät und Schwelle (z. B. `E-F1` Fusion), ausgeführt in `contextra-bench`. Nicht zu verwechseln mit Errata `E-xx` im Register. | SPEC §10.6, `D-148` | Soll |
-
----
-
 ## Verwandte Dokumente
 
 - `README.md`: Produktbeschreibung in verständlicher Sprache
 - `CLAUDE.md`: Regeln für die Arbeit am Projekt
-- `docs/SPEC.md`: Spezifikation (v7.2)
+- `docs/SPEC.md`: Spezifikation (v12.0)
 - `BACKLOG.md`: offene Arbeit
 - `docs/research/INDEX.md`: Übersicht der Forschungsberichte (informativ)
 - `docs/ENTSCHEIDUNGEN.md`: Index des Entscheidungsregisters

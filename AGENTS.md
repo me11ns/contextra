@@ -2,12 +2,12 @@
 
 Gemeinsame Quelle für Antigravity-CLI (liest diese Datei) und Claude Code (importiert sie in `CLAUDE.md`).
 
-**Contextra Server** (`D-240` bis `D-244`): selbst betriebene, DSGVO-fähige Wissenssuche für europäische Unternehmen, aufbauend auf der Rust-Bibliothek `contextra` und dem Binary mit CLI und MCP. Code-Kommentare, Doku und Commits sind deutsch.
+**Contextra** (`D-245`): eingebettetes, versioniertes Gedächtnis für Agenten und Roboter, offline auf dem Gerät, als Rust-Bibliothek `contextra` und Binary mit CLI und MCP. Code-Kommentare, Doku und Commits sind deutsch.
 
 ## Prioritäten
 
-1. Stufe 0 und 1 der Roadmap in [`BACKLOG.md`](BACKLOG.md): Rechte an jeder Oberfläche, Löschliste mit Nachlauf, Server, Quellabgleich (`D-242`, `D-243`).
-2. Der Speicherkern ist eingefroren (`D-241`): nur Datenverlust, Löschfehler, Sicherung und Entfernen von Code.
+1. Stufe 1 Zeitreise (`SPEC §11`, Roadmap in [`BACKLOG.md`](BACKLOG.md)): Lesen und Suchen je Sequenz, `as_of`, dauerhafte Aufbewahrung, Verzweigung.
+2. Der Speicherkern ist für das offen, was Stufe 1 braucht (`D-245` Nr. 4), sonst nur Datenverlust, Löschfehler, Sicherung und Entfernen von Code. Server und Konnektoren ruhen, bleiben aber grün.
 3. **Nie Löscherfolg ohne Nachweis.** Ist und Soll trennen, Garantiegrenze `SPEC §9.2` Nr. 7 nicht überschreiten. Tests zu `L-1` bis `L-9` (`SPEC §9.2.1`) nie schwächen. `delete` blendet nur logisch aus (`Retired`); physisch löscht erst `erase(…, Purged)`.
 
 ## Einstieg und Quellen

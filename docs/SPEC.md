@@ -1,8 +1,8 @@
-# Contextra – Master-Spezifikation (v11.0)
+# Contextra – Master-Spezifikation (v12.0)
 
-*Stand: 2026-12-29 · Code-Basis: `504b624ce` · Entscheidungsregister: [`docs/ENTSCHEIDUNGEN.md`](ENTSCHEIDUNGEN.md) (Rev. 29) · Technik des Speicherkerns: [`docs/SPEC-IMPL-8R.md`](SPEC-IMPL-8R.md)*
+*Stand: 2026-12-30 · Code-Basis: `feba21a1d` · Entscheidungsregister: [`docs/ENTSCHEIDUNGEN.md`](ENTSCHEIDUNGEN.md) (Rev. 30) · Technik des Speicherkerns: [`docs/SPEC-IMPL-8R.md`](SPEC-IMPL-8R.md)*
 
-*v11.0 richtet den Vertrag auf Contextra Server aus (`D-240` bis `D-243`). Entfallen sind Physical AI, Kognition, Adaptivität, C-Schnittstelle, Format 9S und der signierte Löschnachweis. Die Abschnitte 7 und 8 haben einen neuen Inhalt; ältere Verweise auf sie meinen entfallene Funktionen.*
+*v12.0 richtet den Vertrag auf das versionierte Gedächtnis aus (`D-245`). Server, Konnektoren und Verteilung ruhen (§7, §8); Versionen und Zeit stehen in §11.*
 
 > **Evidenz-Legende (verbindlich in allen Dokumenten):**
 > - **Verifiziert:** Kompiliert und durch echten Test-/Werkzeuglauf belegt.
@@ -19,7 +19,7 @@
 Bei Widerspruch gewinnt die niedrigere Rangzahl:
 
 1. **`docs/SPEC.md`** — Architektur-, Produkt- und Engineering-Vertrag.
-2. **`docs/ENTSCHEIDUNGEN.md`** mit den Dateien unter `docs/entscheidungen/`; führend ist `D-240`. [`docs/SPEC-IMPL-8R.md`](SPEC-IMPL-8R.md) gilt nur für den Rückbau von `CSG2`. Ältere Kennungen: [`docs/entscheidungen/00-historische-kennungen.md`](entscheidungen/00-historische-kennungen.md).
+2. **`docs/ENTSCHEIDUNGEN.md`** mit den Dateien unter `docs/entscheidungen/`; führend ist `D-245`. [`docs/SPEC-IMPL-8R.md`](SPEC-IMPL-8R.md) gilt nur für den Rückbau von `CSG2`. Ältere Kennungen: [`docs/entscheidungen/00-historische-kennungen.md`](entscheidungen/00-historische-kennungen.md).
 3. **`capabilities.toml`** — Ringe, Reifegrade, Unsafe-Inseln und erlaubte Kanten, erzwungen durch `tests/arch`.
 4. **`BACKLOG.md`** in der Wurzel und je Crate (`D-194`): die einzige Stelle für offene Arbeit.
 5. **Code am HEAD mit grünen Tests** sowie die erzeugte **`docs/WORKSPACE_MAP.md`**.
@@ -30,20 +30,22 @@ Erzeugte Berichte werden nicht eingecheckt, sondern nach `target/reports/` oder 
 
 ---
 
-## 2. Produktauftrag, Architektur und Profile (`D-240`, `D-192`)
+## 2. Produktauftrag, Architektur und Profile (`D-245`, `D-192`)
 
 ### 2.1 Mission und Produktversprechen
 
-**Contextra Server** ist ein selbst betriebener Wissensdienst für europäische Unternehmen: Er liest Unternehmensquellen, übernimmt deren Rechte, beantwortet Suchanfragen von Menschen und KI-Werkzeugen mit Fundstelle und zieht Löschungen nach. Kern ist eine Rust-Bibliothek, die Softwarehersteller auch einbetten können.
+**Contextra** ist ein eingebettetes, versioniertes Gedächtnis für Agenten und Roboter, offline auf dem Gerät. Es beantwortet: *Was wusste der Agent oder Roboter, als er entschied? Woher stammt das Wissen? Was wäre mit anderem Wissen passiert?* Kern ist eine Rust-Bibliothek. Die Robotik ist ein Profil desselben Kerns. Dass dafür Nachfrage und Zahlungsbereitschaft bestehen, ist **unbelegt**.
 
-**Ist:** Bibliothek, CLI und MCP über stdio. Server, Anmeldung, Konnektoren und Löschliste sind **Soll**.
+**Ist:** Bibliothek, CLI, MCP über stdio und ein ruhender Server (§7). Zeitreise ist öffentlich **nicht** nutzbar (§11.1).
 
-1. **Sieht nur, wer darf:** Rechte wirken vor der Suche, an jeder Oberfläche.
+1. **Weiß, was wann galt:** Lesen und Suchen an einem früheren Stand (§11, **Soll**).
 2. **Belegt jede Antwort:** Treffer tragen Quelle, Stelle und Signale; gleiche Eingabe und gleicher Stand liefern gleiche Rangfolge (`R-3`).
-3. **Löscht nachvollziehbar:** sofort unsichtbar, fristgerecht aus aktiven Dateien und Ableitungen entfernt, auch nach einer Rücksicherung, mit ehrlicher Meldung innerhalb der Garantiegrenze (§9.2).
-4. **Bleibt im Haus:** kein Cloud-Zwang. Der Kern hat keinen Netzwerkport und keinen Abfluss (`INV-EGRESS-1`); der Server verbindet sich nur mit eingerichteten Quellen und Diensten.
+3. **Löscht nachvollziehbar:** Löschen ist stärker als Historie, mit ehrlicher Meldung innerhalb der Garantiegrenze (§9.2).
+4. **Bleibt auf dem Gerät:** kein Cloud-Zwang. Der Kern hat keinen Netzwerkport und keinen Abfluss (`INV-EGRESS-1`).
 5. **Verliert nichts Bestätigtes:** Ein Commit ist ein atomarer Log-Frame (`INV-COMMIT-1`, `INV-RECOVER-1`).
 6. **Läuft neben dem Sprachmodell:** Arbeitsspeicher und Suchzeit sind begrenzt (`D-201`, `D-186`).
+
+Keine Sensorrohdaten (verwiesen wird auf Aufzeichnungen, etwa MCAP) und keine Echtzeitzusagen.
 
 ### 2.2 Vier Erweiterungsnähte (geprüft durch `tests/arch`)
 
@@ -56,22 +58,29 @@ Erzeugte Berichte werden nicht eingecheckt, sondern nach `target/reports/` oder 
 
 | Zielkonflikt | Lösung |
 | --- | --- |
+| **Historie gegen Löschung** | Löschen gewinnt: Es entfernt alle Fassungen, auch in Checkpoints und Zweigen (§11.5). |
 | **Sicherung gegen Löschung** | Löschliste außerhalb des Datenverzeichnisses, Nachlauf vor dem ersten Lesen (`D-193`). |
 | **Zusammenfassungen gegen Löschung** | `derived_from` ist Pflicht; das Löschen der Quelle löscht Ableitungen mit (`D-205`). |
 | **Aufbewahrungspflicht gegen Löschung** | Hold: gesperrt statt gelöscht, danach nachgeholt (`D-231`). |
-| **Offenheit gegen Rechte** | Bibliothek: Dokument ohne Label ist im Mandanten sichtbar. Server: ohne Recht unsichtbar (`D-243`). |
+| **Offenheit gegen Rechte** | Bibliothek: Dokument ohne Label ist im Mandanten sichtbar. Server (ruhend): ohne Recht unsichtbar (`D-243`). |
 | **Schlanker Kern gegen Funktionsumfang** | HTTP, Anmeldung und Konnektoren liegen in Ring 4 oder in getrennten Prozessen, nie im Kern. |
 
-### 2.4 Freigabestufen, Lieferform und Lizenz (`D-240`, `D-243`)
+### 2.4 Freigabestufen, Lieferform und Lizenz (`D-245` Nr. 2)
 
-- **Stufe 0 Fundament → 1 Pilotfassung → 2 bezahlte Piloten → 3 Version 1.0**, mit den Fertig- und Abbruchregeln aus `D-240` Nr. 7. Gate A (§10.2) gilt für 1.0, das Pilot-Gate für Stufe 1.
-- **Lieferung:** Linux `x86_64` und `aarch64` als signiertes Programm und Container mit Stückliste.
+| Stufe | Inhalt | Fertig, wenn |
+| --- | --- | --- |
+| **1 Zeitreise** | §11 | Fälle A bis D (§11.6) sind grüne, prüfende Tests auf `main` |
+| **2 Gedächtnis** | Herkunft (`Observation`, `Origin`), zeitlich gültige Graphkanten, Nachspielen von Entscheidungen, Python-Anbindung | ein Beispiel spielt eine Entscheidung mit dem damaligen Wissen nach |
+| **3 Sandbox** | begrenzte Ausführung auf einem Zweig | Stufe 2 fertig und ein benannter Anwendungsfall |
+| **4 KV-Cache** | Präfix-Wiederverwendung an einer Inferenz-Engine | Stufe 2 fertig und eine Messung zeigt Gewinn gegenüber dem Cache der Engine |
+
+Stufe 1 bis 2027-02-28; danach Gespräche mit mindestens fünf Entwicklern von Agenten oder Robotern, bevor Stufe 3 beginnt. Vergleichbare Arbeiten (etwa eMEM auf SQLite) sind vor Stufe 2 zu prüfen.
+
 - **Lizenz (`D-172`):** **Ist:** `AGPL-3.0-only OR LicenseRef-Contextra-Commercial` ([`LICENSE`](../LICENSE), [`COMMERCIAL.md`](../COMMERCIAL.md)). Fassungen vor dem 2026-12-22 bleiben unter `MIT OR Apache-2.0` nutzbar.
-- **Nicht-Ziele:** `D-240` Nr. 4. Eine schmale Verwaltungsseite ist kein Nicht-Ziel mehr, ein Chat schon.
 
 ### 2.5 Einsatzprofile (`DeploymentProfile`, `D-192`)
 
-Es gibt zwei unterstützte Profile, `Standard` und `Regulated`; Werte und Prüfregeln stehen in `D-192`. Ungültige Kombinationen scheitern in `ContextraBuilder::build()` (`INV-CFG-1`). `Micro` und `Edge` sind im Code noch wählbar, aber nicht mehr unterstützt; sie werden entfernt (`B-1211`).
+Werte und Prüfregeln für `Standard` und `Regulated` stehen in `D-192`. Ungültige Kombinationen scheitern in `ContextraBuilder::build()` (`INV-CFG-1`). `Micro` und `Edge` bleiben im Code wählbar; ihre Streichung ist aufgehoben (`D-245` Nr. 5), geprüfte Werte gibt es für sie nicht.
 
 ---
 
@@ -97,7 +106,7 @@ Abhängigkeiten zeigen in denselben oder einen niedrigeren Ring (`INV-LAYER-1`).
 | 2 | `contextra-infer-http` | Embeddings über `localhost` oder Unix-Socket |
 | 3 | `contextra-engine` | Collections, Vorfilter, Hybridsuche, Fusion, Packer, Löschkette, `_ctx.relations` |
 | 4 | `contextra`, `contextra-cli`, `contextra-mcp` | Fassade, CLI, MCP über stdio |
-| 4 | `contextra-server` | Ist: HTTP/TLS mit lesendem REST unter `/v1` und MCP unter `/mcp`, Fristtakt, Anmeldung (OIDC, Zugriffsschlüssel), Rechteabbildung. Soll: Quellenabgleich, Verwaltungsseite |
+| 4 | `contextra-server` | Ruhend (`D-245`). Ist: HTTP/TLS mit lesendem REST unter `/v1` und MCP unter `/mcp`, Fristtakt, Anmeldung, Rechteabbildung, Abgleich einer Dateifreigabe |
 | Tooling | `contextra-testkit`, `tests/arch`, `tests/e2e`, `contextra-bench`, `storebench` | Fehlerinjektion, Gates, Abnahme, Messung |
 
 ---
@@ -171,9 +180,9 @@ Abhängigkeiten zeigen in denselben oder einen niedrigeren Ring (`INV-LAYER-1`).
 
 ---
 
-## 5. Speicherkern (`contextra-store`, `D-211`, `D-241`)
+## 5. Speicherkern (`contextra-store`, `D-211`, `D-241`, `D-245`)
 
-Der Kern ist eingefroren: Es wird nur an Datenverlust, Löschfehlern, Sicherung mit Löschnachlauf und am Entfernen von Code gearbeitet. Abnahme, Frist und Ausstieg stehen in `D-241`.
+Das Einfrieren aus `D-241` endet für das, was Stufe 1 braucht (§11); sonst wird nur an Datenverlust, Löschfehlern, Sicherung mit Löschnachlauf und am Entfernen von Code gearbeitet. Der automatische Ausstieg auf SQLite ist **ausgesetzt**: Ein Vergleich über dieselben Aufgaben (Schreiben, `as_of`, Zweig, Neustart) wird gemessen, die Wahl trifft der Besitzer. Die Dauerhaftigkeitsprüfungen aus `B-539` bleiben Bedingung für Version 1.0.
 
 ### 5.1 Ist-Stand am HEAD (`STORE_FORMAT = 8`, Statisch geprüft)
 
@@ -193,7 +202,7 @@ Reihenfolge beim Öffnen: `.dirlock` → Dateisystemprüfung → Schlüssel → 
 
 ### 5.4 Löschfrist im Kern (`D-227`)
 
-Die Frist zählt ab der Wanduhrzeit des Retire-Commits, auch über Neustarts; die Fristuhr läuft nie zurück. Grabsteine und überschriebene Fassungen verschwinden durch Verdichtung nach 7 Tagen, in `Regulated` nach 24 Stunden. Ohne laufenden Prozess gibt es keine Zusage. Die alte Generation nach `CompactCutover` erfasst die Frist nicht (`B-599`).
+Die Frist zählt ab der Wanduhrzeit des Retire-Commits, auch über Neustarts; die Fristuhr läuft nie zurück. Grabsteine und überschriebene Fassungen verschwinden durch Verdichtung nach 7 Tagen, in `Regulated` nach 24 Stunden. Ohne laufenden Prozess gibt es keine Zusage. Das Verhältnis dieser Frist zur Aufbewahrung von Historie regelt §11.4. Die alte Generation nach `CompactCutover` erfasst die Frist nicht (`B-599`).
 
 ### 5.5 Migration
 
@@ -211,7 +220,7 @@ Löschsperre live, Sammelfenster höchstens 250 µs ab zwei Schreibern, Schwelle
 
 ## 6. Suche und Ingest (`D-186`, `D-202`)
 
-Jedes Signal ist einzeln abschaltbar; **reine Textsuche** ist ein vollwertiger Betriebsmodus.
+Jedes Signal ist einzeln abschaltbar; **reine Textsuche** ist ein vollwertiger Betriebsmodus. **Ist:** Gesucht wird nur am aktuellen Stand; Suchen je Sequenz und `as_of` regelt §11 (**Soll**).
 
 ### 6.1 Suchablauf (`INV-SEARCH-1..3`)
 
@@ -222,34 +231,28 @@ Jedes Signal ist einzeln abschaltbar; **reine Textsuche** ist ein vollwertiger B
    - **Vektor:** bis 5.000 erlaubte Einträge exakter SQ8-Scan mit genauer Nachbewertung, darüber segmentiertes HNSW mit ACORN-1; Löschen repariert Nachbarschaften (`INV-VEC-DEL-1`). Nullvektoren und nicht endliche Werte werden abgelehnt.
    - **Text:** BM25 (`k1 = 1,2`, `b = 0,75` [F]) erschöpfend über die erlaubte Menge; `df` und `avgdl` gelten nur dort (`I-ENG-8`), damit Rangwerte nichts Fremdes verraten. Deutscher Analyzer mit Umlautfaltung, Zerlegung zusammengesetzter Wörter und Kennungs-Tokenizer. Fachwortschätze liegen hinter `domain-vocabs`; die Engine schaltet noch keine Domäne ein (`B-421`).
 5. **Fusion** auf `3·k` Kandidaten: gewichtete Rangfusion (`RRF_K = 60` [F]). **Ist:** Vektor `1,0`, Text `0,65`. Umstellung nur nach Messung auf deutschen Fragen (`D-206`, `B-102`).
-6. **Reranker (Soll, wählbar, `B-1208`)** über einen lokalen Dienst.
+6. **Reranker (Soll, wählbar, ruht)** über einen lokalen Dienst.
 7. **Packer (`recall`, `D-177`):** `chars_per_token = 2,5` [F], stabile Anordnung, inhaltsgebundene Marke je Block. Treffer sind immer nicht vertrauenswürdige Daten.
 
 ### 6.2 Ingest und lokale Modelle
 
 - **Chunker:** einzige Zerlegungslogik (Ziel 150–250 Wörter [P]; Codeblöcke und Tabellen bis 2.000 Zeichen ungeteilt). Extraktoren für DOCX, PDF, RTF, LaTeX und E-Mail liegen hinter `ingest-office`.
-- **Lücken:** gescannte PDF, Tabellenstruktur, Excel und PowerPoint. Sie laufen über einen getrennten Prozess (`D-243` Nr. 4, `B-1207`).
+- **Lücken:** gescannte PDF, Tabellenstruktur, Excel und PowerPoint. Ein getrennter Prozess dafür ruht (`D-245`).
 - **Embeddings:** nur `localhost` oder Unix-Socket (`INV-EGRESS-1`), 5 s Verbindungs-, 30 s Anfragefrist, höchstens 3 Wiederholungen [F]. Der Modellfingerabdruck wird mit der Collection gebunden (`ModelMismatch`); Modellwechsel über eine neue Generation (`B-26`). In Vorgaben stehen nur Modelle mit kommerziell nutzbarer Lizenz.
 
 ---
 
-## 7. Contextra Server (Soll, `D-243`)
+## 7. Contextra Server (ruhend, `D-243`, `D-245` Nr. 5)
 
-Gebaut sind Nr. 1, Nr. 3, Nr. 4 (ohne sichtbaren Rückstand, `B-1256`), aus Nr. 5 die eingehängte Dateifreigabe mit Zuordnungsdatei (`D-243` Nr. 4), aus Nr. 2 die lesenden Teile (REST: Zustand, Suche, Kontext, Collections, Dokumente; MCP: dieselben als Werkzeuge; §9.3), aus Nr. 7 TLS, Zustandsprüfung, Herunterfahren und Fristtakt.
+Server, Konnektoren, Personensuche und Rechteabgleich werden nicht weiterentwickelt. Der vorhandene Code bleibt und muss grün bleiben (`INV-ACL-1`, `INV-SYNC-1`); entfernt wird er nur auf ausdrückliche Weisung.
 
-1. **Ein Prozess besitzt die Stores.** CLI-Befehle gegen einen laufenden Server gehen über die Schnittstelle.
-2. **REST** mit OpenAPI 3.1 unter `/v1`; innerhalb von `/v1` wird nur ergänzt. **MCP** über Streamable HTTP mit denselben Rechten, zuerst nur lesend.
-3. **Anmeldung** über OIDC für Menschen, Zugriffsschlüssel mit festem Bereich für Programme. Vier Rollen: Lesen, Pflegen, Datenschutz, Verwaltung.
-4. **Rechte:** Gruppen werden auf Labels abgebildet und wirken vor der Suche (`INV-ACL-1`). Änderungen an Gruppen wirken spätestens mit dem nächsten Abgleich; der Rückstand ist sichtbar.
-5. **Quellen:** Jeder Konnektor liefert Inhalt, Rechte, Änderungen und Löschungen (`INV-SYNC-1`).
-6. **Datenschutz:** Personensuche mit bestätigter Trefferliste, Auskunft als Export, Löschauftrag, Hold, Protokoll.
-7. **Betrieb:** TLS, Begrenzung je Zugang, Zustandsprüfung, Metriken ohne Inhalte, geordnetes Herunterfahren, eigener Fristtakt.
+**Ist:** Ein Prozess besitzt die Stores; lesendes REST und MCP (§9.3); Anmeldung über OIDC und Zugriffsschlüssel mit Rechteabbildung auf Labels; TLS, Zustandsprüfung, Herunterfahren, Fristtakt; Abgleich einer eingehängten Dateifreigabe mit Zuordnungsdatei (`D-243` Nr. 4; kein sichtbarer Rückstand, `B-1256`).
 
 ---
 
-## 8. Verteilung (Soll, `D-243` Nr. 6)
+## 8. Verteilung (ruhend, `D-243` Nr. 6)
 
-Ein Store gehört genau einem Prozess. Skaliert wird über mehrere Stores je Mandant oder Bereich, Ausfallsicherheit entsteht durch Warmstandby aus Sicherung, Löschliste und Quellabgleich. Eine Löschung gilt erst als überall erledigt, wenn jeder Knoten quittiert hat. Konsensprotokoll nur mit einem Vertrag, der es finanziert.
+Ein Store gehört genau einem Prozess. Weitere Verteilung ist nicht geplant.
 
 ---
 
@@ -303,7 +306,6 @@ Ein Store gehört genau einem Prozess. Skaliert wird über mehrere Stores je Man
   - Löschen (`--allow-erase`): `contextra_erase`, `contextra_purge`, `contextra_drop_collection`, `contextra_hold_set`, `contextra_hold_release`.
 - **REST (`contextra-server`, Ist):** `GET /v1/health`, `GET /v1/openapi.json` (OpenAPI 3.1), `POST /v1/search`, `POST /v1/context`, `GET /v1/collections`, `GET /v1/collections/{collection}/documents` und `…/{doc_key}`. Listen und Dokumente seitenweise; eine Antwort über `limits.max_response_bytes` wird abgewiesen, nie gekürzt. Eine Anfrage mit `Origin` außerhalb von `allowed_origins` endet mit 403.
 - **MCP über HTTP (`contextra-server`, `POST /mcp`, Ist):** Fassung `2026-07-28` zustandslos, dazu `2025-11-25` und `2025-06-18` ohne Sitzung. Nur Lesewerkzeuge: `contextra_search`, `contextra_recall`, `contextra_collections`, `contextra_documents`, `contextra_get`. Anmeldung und Rechte wie REST.
-- **Soll:** Quellen, Löschung, Hold, Personensuche und Protokoll an beiden Wegen (§7).
 
 ---
 
@@ -318,32 +320,59 @@ Ein Store gehört genau einem Prozess. Skaliert wird über mehrere Stores je Man
 
 ### 10.2 Release-Gates
 
-**Pilot-Gate (Stufe 1):**
-
-| # | Kriterium | Nachweis |
-| --- | --- | --- |
-| P-1 | Rechtematrix ohne Treffer außerhalb der Rechte, auch in Zählern und Fehlertexten | `B-1201` |
-| P-2 | Rücksicherungstest (`L-10`) grün, verweigerter Start ohne Löschliste | `contextra/tests/loeschliste.rs` |
-| P-3 | Löschung und Rechteentzug in der Freigabe wirken nach dem nächsten Abgleich; Ausfall der Freigabe löscht nichts | `contextra/tests/abgleich.rs`, `contextra-server/tests/abgleich.rs` |
-| P-4 | Fremde Person: in 30 Minuten vom leeren Rechner zur ersten Fundstelle in Open WebUI | `B-1205` |
-| P-5 | CI auf `main` grün | `B-1213` |
+**Gate Stufe 1:** Fälle A bis D (§11.6) grün, die Löschkriterien `L-1` bis `L-10` gelten auch für Historie, CI auf `main` grün.
 
 **Gate A (Version 1.0), zusätzlich:**
 
 | # | Kriterium | Nachweis |
 | --- | --- | --- |
-| A-1 | Abnahme des Speicherkerns nach `D-241` Nr. 4 bestanden oder Ausstieg vollzogen | `B-539` |
+| A-1 | Dauerhaftigkeitsprüfungen des Speicherkerns (`D-241` Nr. 4) bestanden | `B-539` |
 | A-2 | Zero-Panic, Unsafe, Ringe, Determinismus, Stückliste | `gate.sh ci` |
 | A-3 | Suche blockiert den Executor nicht; Vorfilter ohne Verlust gegen erschöpfende Suche | `D-198`, `D-202` |
 | A-4 | Suchgüte auf deutschem Testsatz gemessen und veröffentlicht | `B-1069` |
 | A-9 | `L-1` bis `L-10` grün, inkl. Rot-Probe | `B-1003` |
-| A-10 | Externe Prüfung von Rechten und Löschweg, anwaltliche Klärung nach `D-240` Nr. 8 | Besitzer |
+
+---
+
+## 11. Versionen und Zeit (`D-245`, verbindlich)
+
+### 11.1 Ist auf `main` (Statisch geprüft, `feba21a1d`; nicht laufzeitgetestet)
+
+- **Store:** Jeder Commit hat eine `CommitSeq`. `StorageEngine::get_at_seq` liest einen Schlüssel an einer Sequenz, solange die Verdichtung die Fassung nicht entfernt hat.
+- **Zeit:** `LsmStorage::resolve_time_at` bildet Wanduhrzeit auf `CommitSeq` ab (`TimeIndex`, im Katalog gespeichert). Aufgerufen wird es nur in einem Test.
+- **Pins:** `pin_checkpoint` schreibt die Sequenz dauerhaft in die Datei `PINS`, die beim Öffnen geladen wird; die Verdichtung richtet sich nach dem ältesten aktiven Pin. Es gibt keine benannten Checkpoints, kein Zeitfenster und keinen Produktionsaufrufer.
+- **Zurücksetzen:** `rollback_to_tx` unter den aktuellen Stand wird abgelehnt.
+- **Engine und Fassade:** Suchen pinnen nur den aktuellen Stand. Es gibt **kein** öffentliches Lesen oder Suchen an früherer Sequenz, kein `as_of` und keine Verzweigung. Relationen tragen `valid_from_ms`/`valid_to_ms`.
+- **Versuch am Stand 31.10.** (`evidence/2026-12-30-zeitreise-31-10/`, gilt nicht für `main`): Lesen und Suchen je Sequenz trugen, `as_of` lieferte die neue Fassung, ohne Pin oder nach Neustart ging die Historie verloren.
+
+### 11.2 Lesen und Suchen je Sequenz (Soll)
+
+Die Fassade liest und sucht an einer genannten `CommitSeq`. Alle Signale, Filter und die Hydration verwenden dieselbe (`INV-SEARCH-1`). Löschsperren werden live geprüft (`INV-DELETE-2`). Ist der Stand nicht mehr vorhanden, endet die Anfrage mit Fehler; nie tritt eine andere Fassung an seine Stelle.
+
+### 11.3 `as_of(Zeit)` (Soll)
+
+`as_of` löst die Zeit über Zeit→Sequenz auf den letzten Commit mit Zeitstempel ≤ Zeit auf und liest wie in §11.2. Die Abbildung übersteht Neustarts. Liegt die Zeit vor dem ersten bekannten Commit, ist das ein Fehler. Eine später geschriebene Fassung erscheint nie.
+
+### 11.4 Aufbewahrung und Verzweigung (Soll)
+
+- Historie bleibt nach **Zeitfenster** und **benannten Checkpoints** erhalten, dauerhaft über Neustart und Verdichtung. Die Einstellung selbst ist dauerhaft.
+- Außerhalb davon darf die Verdichtung Fassungen entfernen; die Abfrage meldet den Stand dann als nicht verfügbar.
+- **Verzweigung statt zerstörendem Restore:** Ein Zweig beginnt an einer Sequenz oder einem Checkpoint; Schreiben im Zweig ändert die Hauptlinie nicht.
+- **Vor der Umsetzung zu entscheiden:** `L-4` und `INV-DELETE-5` verlangen heute auch für Altfassungen die Entfernung nach der Löschfrist. Die Aufbewahrung widerspricht dem für überschriebene Fassungen. Bis eine Entscheidung das regelt, gilt `L-4` unverändert; kein Test wird angepasst.
+
+### 11.5 Löschen geht vor Historie (Soll)
+
+Eine ausdrückliche Löschung entfernt **alle Fassungen**, auch in Checkpoints und Zweigen. Eine historische Abfrage meldet das Gelöschte als gelöscht und liefert nie still eine alte Fassung. `L-1` bis `L-9` (§9.2.1) und die Garantiegrenze (§9.2 Nr. 7) gelten unverändert für jede aufbewahrte Fassung. Ob auch `delete` (`Retired`) historische Abfragen ausblendet, ist vor der Umsetzung festzulegen.
+
+### 11.6 Abnahme Stufe 1
+
+Als prüfende Tests auf `main`: **A** Lesen, Suchen und `as_of` liefern nach einem Überschreiben die alte Fassung. **B** Verdichtung erhält Fassungen in Zeitfenster und Checkpoint und darf andere entfernen. **C** Nach neueren Commits führt der Weg zu einem alten Stand über einen Zweig, ohne die Hauptlinie zu ändern. **D** Nach Checkpoint, Neustart und Verdichtung ist die alte Fassung lesbar.
 
 ---
 
 ## Anhang A: Kernkonstanten (einzige Quelle: `contextra-types`, `R-14`)
 
-Werte für `Micro` und `Edge` entfallen mit den Profilen (`B-1211`), Werte für Format 9S mit `B-1210`; der Code trägt sie bis dahin noch.
+Werte für Format 9S entfallen mit `B-1210`; der Code trägt sie bis dahin noch. `Micro` und `Edge` bleiben (§2.5).
 
 | Name | Wert | Status | Begründung |
 | --- | --- | --- | --- |

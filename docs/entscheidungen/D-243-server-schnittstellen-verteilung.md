@@ -1,6 +1,6 @@
 # D-243 — Server, Schnittstellen, Kompatibilität und Verteilung
 
-**Status:** Angenommen 2026-12-29 · **Ändert:** `D-172`, `D-199`, `D-225` (MCP) · **SPEC:** §2.4, §8, §9.3
+**Status:** Angenommen 2026-12-29 · **Ändert:** `D-172`, `D-199`, `D-225` (MCP) · **SPEC:** §2.4, §8, §9.3 · **Geändert durch:** `D-245` (Server, Konnektoren und Verteilung ruhen)
 
 ## Kontext
 
