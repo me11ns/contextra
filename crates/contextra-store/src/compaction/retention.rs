@@ -50,6 +50,19 @@ where
     (retained, horizon)
 }
 
+/// Ordnet die MemTable-Fassungen `(Wert, Seq, Tx)` eines Schlüssels jüngste zuerst und wendet
+/// [`retain_key_versions_with_horizon`] an. Gemeinsam für Flush und Löschschnitt.
+pub(crate) fn retain_memtable_versions(
+    mut versions: Vec<(bytes::Bytes, u64, u64)>,
+    floor_seq: u64,
+) -> (Vec<(bytes::Bytes, u64, u64)>, u64) {
+    // Bei gleicher raw_seq (z. B. Put + Delete im selben Batch) zählt der spätere MemTable-Eintrag
+    // zuerst.
+    versions.reverse();
+    versions.sort_by(|a, b| (b.1 & !TOMBSTONE_BIT).cmp(&(a.1 & !TOMBSTONE_BIT)));
+    retain_key_versions_with_horizon(versions, |(_, seq, _)| *seq, floor_seq)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

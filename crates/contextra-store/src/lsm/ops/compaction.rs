@@ -5,7 +5,8 @@
 use super::super::guard::LsmState;
 use super::super::{MemTable, SstableBuilder, SstableReader};
 use crate::compaction::deadline::Staleness;
-use crate::compaction::{retain_key_versions_with_horizon, OutputGuard};
+use crate::compaction::retention::retain_memtable_versions;
+use crate::compaction::OutputGuard;
 use crate::erasure::pending::PendingDelete;
 use crate::manifest::ManifestEdit;
 pub(crate) use crate::segments::{write_fused_artifacts, ChainBase, SegmentWriteTarget};
@@ -212,11 +213,7 @@ fn filter_memtable_versions_sync(
             return (versions, 0);
         }
     }
-    // Bei gleicher raw_seq (z. B. Put + Delete im selben Batch) zählt der spätere MemTable-Eintrag zuerst.
-    versions.reverse();
-    versions.sort_by(|a, b| (b.1 & !TOMBSTONE_BIT).cmp(&(a.1 & !TOMBSTONE_BIT)));
-    let (retained, dropped) =
-        retain_key_versions_with_horizon(versions, |(_, seq, _)| *seq, floor_seq);
+    let (retained, dropped) = retain_memtable_versions(versions, floor_seq);
     staleness.observe(
         key,
         retained.len(),

@@ -6,7 +6,7 @@
 //! liefert keinen Nachweis.
 
 use crate::compaction::deadline::Staleness;
-use crate::compaction::retain_key_versions_with_horizon;
+use crate::compaction::retention::retain_memtable_versions;
 use crate::erasure::filter::{CollapseMap, Decision, EraseFilter};
 use crate::erasure::gate::{scope_contains, StoreGate};
 use crate::erasure::journal::JournalRecord;
@@ -626,11 +626,8 @@ async fn write_filtered_memtables_sst(
 
     let mut history_floor = 0u64;
     let mut staleness = Staleness::new(deps.sstables.read().await.clone());
-    for (k, mut versions) in key_map {
-        versions.reverse();
-        versions.sort_by(|a, b| (b.1 & !TOMBSTONE_BIT).cmp(&(a.1 & !TOMBSTONE_BIT)));
-        let (retained, dropped) =
-            retain_key_versions_with_horizon(versions, |(_, s, _)| *s, floor_seq);
+    for (k, versions) in key_map {
+        let (retained, dropped) = retain_memtable_versions(versions, floor_seq);
         history_floor = history_floor.max(dropped);
         staleness.observe(
             &k,
