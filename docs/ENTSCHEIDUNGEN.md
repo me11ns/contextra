@@ -59,7 +59,7 @@ Eine Datei je Entscheidung unter `docs/entscheidungen/`. Kennung suchen: `tools/
 | [`D-243`](entscheidungen/D-243-server-schnittstellen-verteilung.md) | Server, Schnittstellen, Rechte, Quellen, Kompatibilität, Verteilung | geändert durch `D-245`, Server ruht |
 | [`D-244`](entscheidungen/D-244-ergaenzungen-zweitpruefung.md) | `D-240` bis `D-243` endgültig; Kontrollpunkte, SQLite-Versuch, Betriebsrat-Modus | ersetzt durch `D-245` |
 | [`D-245`](entscheidungen/D-245-versioniertes-gedaechtnis.md) | **Produkt: versioniertes Gedächtnis für Agenten und Roboter** — Stufen, Löschen vor Historie, Speicherkern für Stufe 1 offen | führend; ergänzt durch `D-247`, `D-248` |
-| [`D-247`](entscheidungen/D-247-verzweigung.md) | Verzweigung als eigene, kopierte Sammlung; Löschen familienweit; Formatgate | vorläufig — Prüfung contextra-storage offen |
+| [`D-247`](entscheidungen/D-247-verzweigung.md) | Verzweigung als eigene, kopierte Sammlung; Löschen familienweit; Formatgate | gilt |
 | [`D-248`](entscheidungen/D-248-modularer-aufbau.md) | Modularer Aufbau, Rückholung der Fähigkeiten, Historie je Sammlung | gilt |
 
 Ältere Kennungen (`D-01`…`D-179`, `E-xx`, `W-xx`, `PA-xx`): [`00-historische-kennungen.md`](entscheidungen/00-historische-kennungen.md). Ihre Herleitungstexte sind entfernt, der verbindliche Wortlaut steht in der SPEC.

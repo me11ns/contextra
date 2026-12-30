@@ -2,7 +2,7 @@
 
 *Stand: 2026-12-30 · Code-Basis: `feba21a1d` · Entscheidungsregister: [`docs/ENTSCHEIDUNGEN.md`](ENTSCHEIDUNGEN.md) (Rev. 30) · Technik des Speicherkerns: [`docs/SPEC-IMPL-8R.md`](SPEC-IMPL-8R.md)*
 
-*v12.0 richtet den Vertrag auf das versionierte Gedächtnis aus (`D-245`), modular aufgebaut (`D-248`), mit Verzweigung nach `D-247` (vorläufig). Server, Konnektoren und Verteilung ruhen (§7, §8); Versionen und Zeit stehen in §11.*
+*v12.0 richtet den Vertrag auf das versionierte Gedächtnis aus (`D-245`), modular aufgebaut (`D-248`), mit Verzweigung nach `D-247`. Server, Konnektoren und Verteilung ruhen (§7, §8); Versionen und Zeit stehen in §11.*
 
 > **Evidenz-Legende (verbindlich in allen Dokumenten):**
 > - **Verifiziert:** Kompiliert und durch echten Test-/Werkzeuglauf belegt.
@@ -376,7 +376,7 @@ Die Fassade liest und sucht an einer genannten `CommitSeq`. Alle Signale, Filter
 - **Ein:** Überschriebene Fassungen bleiben nach **Zeitfenster** oder **benanntem Checkpoint** erhalten, dauerhaft über Neustart und Verdichtung; ein Pin oder Checkpoint geht hier der Löschfrist vor. Fällt eine Fassung aus beidem, gilt die Löschfrist wieder.
 - Außerhalb des Aufbewahrten darf die Verdichtung Fassungen entfernen; die Abfrage meldet den Stand dann als nicht verfügbar.
 - Die Ausnahme gilt nie für Zurückgezogenes oder ausdrücklich Gelöschtes. Bis die Einstellung gebaut ist, hat keine Sammlung Historie und `L-4` gilt überall; kein bestehender Test wird angepasst.
-- Die Umsetzungsform ist vorläufig, bis der Entwurf aus `contextra-storage` geprüft ist (`B-1232`).
+- Regeln aus dem früheren Entwurf `contextra-storage` (geprüft 2026-12-30): Die Löschsperre gilt unabhängig vom abgefragten Stand. `erase` geht Pins und Checkpoints vor, nur ein Legal Hold blockiert. Der Verwerf-Horizont ist dauerhaft. Holds der ganzen Zweigfamilie werden vor dem ersten Sperren geprüft. Eine Quittung stammt nie aus Konstanten, sondern aus der ausgeführten Prüfung.
 
 ### 11.5 Löschen geht vor Historie (Soll)
 
@@ -386,7 +386,7 @@ Ausdrückliches Löschen (`erase`) entfernt **alle Fassungen**, auch in Checkpoi
 
 Als prüfende Tests auf `main`, in Sammlungen mit eingeschalteter Historie: **A** Lesen, Suchen und `as_of` liefern nach einem Überschreiben die alte Fassung. **B** Verdichtung erhält Fassungen in Zeitfenster und Checkpoint und darf andere entfernen. **C** Nach neueren Commits führt der Weg zu einem alten Stand über einen Zweig, ohne die Hauptlinie zu ändern. **D** Nach Checkpoint, Neustart und Verdichtung ist die alte Fassung lesbar.
 
-### 11.7 Zweige (`D-247`, vorläufig — Prüfung contextra-storage offen; Soll)
+### 11.7 Zweige (`D-247`; Soll)
 
 - Ein Zweig ist eine eigene Sammlung, kopiert vom Stand einer Sequenz oder eines Checkpoints; Lesen fällt nie auf die Wurzel zurück. Gemeldet wird beim Anlegen nur die Zahl ausgelassener Dokumente.
 - Standard: höchstens 8 Zweige je Wurzel und Tiefe 1; konfigurierbar bis zur festen Obergrenze 64 und Tiefe 4 [P].

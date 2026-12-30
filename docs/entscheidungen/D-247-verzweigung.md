@@ -1,8 +1,8 @@
 # D-247 — Verzweigung statt zerstörendem Restore
 
-**Status:** Vorläufig — Prüfung contextra-storage offen (2026-12-30) · **Ergänzt:** `D-245` Nr. 2 und 3, `D-248` · **SPEC:** §9.2.1, §11.4 bis §11.7
+**Status:** Angenommen 2026-12-30 · **Ergänzt:** `D-245` Nr. 2 und 3, `D-248` · **SPEC:** §9.2.1, §11.4 bis §11.7
 
-Die Festlegungen stammen vom Besitzer. Bevor die Umsetzung beginnt, wird der frühere Entwurf „Löschen gegen Zeitreise“ aus `contextra-storage` geprüft (`B-1232`); bis dahin warten die Zweigaufträge und die Umsetzungsform der Historie (`B-599c`).
+Die Festlegungen stammen vom Besitzer und in seinem Auftrag. Der frühere Entwurf „Löschen gegen Zeitreise“ aus `contextra-storage` wurde geprüft: Seine Löscheinheit (ein Schlüssel für alle Fassungen) entspricht dem Schlüssel je Dokument (`D-229`); der Code kompilierte nicht und wird nicht übernommen. **Zweige erhalten eigene Schlüssel:** Damit lässt sich ein verworfener Zweig physisch löschen. Folge: Bei 100.000 verschlüsselten Dokumenten passen nur etwa vier Zweige in einen Store (519.178 Schlüssel); `fork` lehnt dann vorab ab.
 
 ## Kontext (statisch geprüft, `94d699ed6`)
 

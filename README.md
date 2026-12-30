@@ -52,7 +52,7 @@ cargo test -p contextra-store --features fault-injection --test fault --locked
 
 ## Stufen und Module (Soll, [`D-245`](docs/entscheidungen/D-245-versioniertes-gedaechtnis.md), [`D-248`](docs/entscheidungen/D-248-modularer-aufbau.md))
 
-1. **Zeitreise:** Lesen und Suchen je Sequenz, `as_of`, Historie je Sammlung (Standard aus), Verzweigung ([`D-247`](docs/entscheidungen/D-247-verzweigung.md), vorläufig).
+1. **Zeitreise:** Lesen und Suchen je Sequenz, `as_of`, Historie je Sammlung (Standard aus), Verzweigung ([`D-247`](docs/entscheidungen/D-247-verzweigung.md)).
 2. **Gedächtnis:** Herkunft, zeitlich gültige Graphkanten, Nachspielen von Entscheidungen, Python-Anbindung.
 
 Die Fähigkeiten kommen als getrennte Crates mit eigenem, standardmäßig ausgeschaltetem Feature zurück: Welle 1 `sandbox`, `kvcache`; Welle 2 `checkpoint`, `graph`; Welle 3 `branch`, `agent`, `python`; Welle 4 `cognition`, `router`, `adapt`, `infer-onnx`, `infer-candle`. **Keines davon ist auf `main` vorhanden.**

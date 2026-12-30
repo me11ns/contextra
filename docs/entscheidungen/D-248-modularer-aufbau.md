@@ -36,7 +36,7 @@ Nicht zurückgeholt werden die DSGVO-Produktteile (`erasure`, `audit-export`, `a
 
 ## Aufträge
 
-Wurzel-`BACKLOG.md`, „Module“. Die Umsetzungsform der Historie und die Zweigaufträge sind vorläufig, bis der Entwurf aus `contextra-storage` geprüft ist (`B-1232`).
+Wurzel-`BACKLOG.md`, „Module“.
 
 ## Abnahme
 
