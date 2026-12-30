@@ -14,7 +14,6 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 | `B-1301` | P3 | WASI preview1 (stdin, stdout, `proc_exit`, gesäter Zufall, Uhr) nicht übernommen: rund 700 Zeilen eigene Host-Schicht gegen 3 Funktionen. Erst bei einem Anwendungsfall, der `wasm32-wasip1`-Binaries verlangt. | — | `D-248` Nr. 6 | Statisch geprüft |
 | `B-1302` | P3 | Aus den Altständen nicht übernommen: Merge-Operator (`merge.rs`, Vorgabe des Auftrags), Freigabe-Zustandsmaschine (`approval.rs`, ohne Aufrufer), Cloud-Egress und `host_sleep` (widersprechen „kein Netz“), Nullen der Ausgabe beim Verwerfen (Eingabe und Gastspeicher blieben ohnehin ungenullt). | — | `D-248` Nr. 5, 6 | Statisch geprüft |
 | `B-1303` | P2 | wasmtime-Advisories kommen häufig; die LTS-Linie 36 endet 2027-08. Nachfolger 48 verlangt Rust 1.95. | — | `D-248` | Verifiziert |
-| `B-1304` | P3 | `SPEC §11` (Stufe 3) und die Roadmap in der Wurzel-`BACKLOG.md` nennen noch das Einstiegskriterium, das `D-248` aufgehoben hat, und „auf einem Zweig“; nachziehen. | — | `D-248` | Verifiziert |
 
 ## Wissen für Änderungen
 
