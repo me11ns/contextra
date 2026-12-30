@@ -697,7 +697,7 @@ impl CompactionEngine {
             }
 
             // Perform the merge
-            let min_snapshot_seq = self.snapshot_registry.min_active_seqno();
+            let min_snapshot_seq = self.merge_floor(&input_ssts);
             let output_path = match &self.manifest {
                 Some(manifest) => manifest.allocate_sst().await?,
                 None => self.next_free_sst_path(data_path)?,
@@ -785,7 +785,7 @@ impl CompactionEngine {
             super::selection::select_expired(
                 &ages,
                 self.due_before_ms(),
-                self.snapshot_registry.min_active_seqno(),
+                self.snapshot_registry.min_reader_seqno(),
                 |end| fits(0, end),
             )
             .map(|end| (0, end))
@@ -805,6 +805,16 @@ impl CompactionEngine {
         ssts.get(start..end).map(<[_]>::to_vec)
     }
 
+    /// Verwerf-Horizont eines Merges. Ist eine Löschung darin überfällig, halten nur noch Leser
+    /// Fassungen fest: Die Löschfrist geht dauerhaften Pins vor (`L-4`).
+    fn merge_floor(&self, inputs: &[Arc<SstableReader>]) -> u64 {
+        if self.overdue_tables(inputs) > 0 {
+            self.snapshot_registry.min_reader_seqno()
+        } else {
+            self.snapshot_registry.min_active_seqno()
+        }
+    }
+
     fn due_before_ms(&self) -> u64 {
         let deadline_ms =
             u64::try_from(self.config.tombstone_deadline.as_millis()).unwrap_or(u64::MAX);
@@ -818,7 +828,7 @@ impl CompactionEngine {
         super::selection::select_expired(
             &tombstone_ages(ssts),
             self.due_before_ms(),
-            self.snapshot_registry.min_active_seqno(),
+            self.snapshot_registry.min_reader_seqno(),
             |_| true,
         )
         .is_some()

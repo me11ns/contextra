@@ -843,3 +843,99 @@ async fn unbestaetigte_plaene_sind_begrenzt() {
     storage.forget_completed_erasures().await.unwrap();
     storage.erasure_kernel().accept(&req, &plan).await.unwrap();
 }
+
+/// Ein dauerhafter Checkpoint-Pin hält eine Löschung nicht auf: Trotz Pin verschwinden Bytes und
+/// Historie, auch wenn der Pin älter als das Snapshot-Höchstalter ist. Fremde gepinnte Historie
+/// bleibt lesbar.
+#[tokio::test]
+async fn checkpoint_pin_does_not_block_physical_erase() {
+    let dir = tempdir().unwrap();
+    let clock = Arc::new(contextra_testkit::ManualClock::new(1_000_000_000));
+    let mut cfg = LsmConfig {
+        path: dir.path().to_path_buf(),
+        env: contextra_store::StoreEnv {
+            clock: Arc::clone(&clock) as _,
+            ..contextra_store::StoreEnv::system()
+        },
+        ..Default::default()
+    };
+    cfg.compaction.check_interval = std::time::Duration::from_secs(3_600);
+    let storage = LsmStorage::open(cfg).await.unwrap();
+
+    let tenant = TenantId::try_new(10).unwrap();
+    let codec = TenantKeyCodec::new(tenant);
+    let flushed = codec.encode_chunk_key(&CollectionId(1), DocId(1));
+    let in_memory = codec.encode_chunk_key(&CollectionId(1), DocId(2));
+    let other = b"fremd".as_slice();
+
+    storage
+        .put(TxId(1), &flushed, b"kanarie-geflusht")
+        .await
+        .unwrap();
+    storage.put(TxId(1), other, b"fremd-alt").await.unwrap();
+    storage.commit(TxId(1)).await.unwrap();
+    storage.flush().await.unwrap();
+    storage
+        .put(TxId(2), &in_memory, b"kanarie-memtable")
+        .await
+        .unwrap();
+    storage.commit(TxId(2)).await.unwrap();
+    let pinned = storage.last_seq_no().await.unwrap();
+    storage.pin_checkpoint(pinned).await.unwrap();
+    storage.put(TxId(3), other, b"fremd-neu").await.unwrap();
+    storage.commit(TxId(3)).await.unwrap();
+
+    clock.advance(std::time::Duration::from_secs(61));
+    storage.snapshot_registry.reap_expired_now();
+
+    let kernel = storage.erasure_kernel();
+    let (req, plan) = tenant_plan(tenant, 7);
+    let id = req.id;
+    kernel.accept(&req, &plan).await.unwrap();
+    kernel.publish_gate(id).await.unwrap();
+    kernel.begin_purge(id).await.unwrap();
+    drive_purge_to_end(&storage, id).await;
+
+    let system = SystemClock::new();
+    let ctx = RequestContext::new(TenantId::SYSTEM, TxId(1));
+    let witnesses: Vec<_> = kernel
+        .store_scanners()
+        .iter()
+        .map(|s| {
+            s.scan(&ctx, &plan, ScanTechnique::Structural, &system)
+                .unwrap()
+        })
+        .collect();
+    assert!(witnesses.iter().all(|w| w.remaining() == 0));
+    let receipt = kernel.seal(id, &witnesses).await.unwrap();
+    assert!(receipt.guarantee.purged, "{:?}", receipt.exceptions);
+    kernel.complete(id).await.unwrap();
+
+    for needle in ["kanarie-geflusht", "kanarie-memtable"] {
+        let mut pending = vec![dir.path().to_path_buf()];
+        while let Some(next) = pending.pop() {
+            for entry in std::fs::read_dir(next).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                let bytes = contextra_testkit::canary::read_file(&path).unwrap();
+                assert!(
+                    !bytes.windows(needle.len()).any(|w| w == needle.as_bytes()),
+                    "{needle} in {}",
+                    path.display()
+                );
+            }
+        }
+    }
+    for key in [&flushed, &in_memory] {
+        let old = storage.get_at_seq(key, pinned).await;
+        assert!(!matches!(old, Ok(Some(_))), "gelöschte Historie lesbar");
+    }
+    assert_eq!(
+        storage.get_at_seq(other, pinned).await.unwrap().as_deref(),
+        Some(b"fremd-alt".as_slice())
+    );
+    storage.close().await.unwrap();
+}

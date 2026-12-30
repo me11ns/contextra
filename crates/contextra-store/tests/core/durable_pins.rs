@@ -2,8 +2,12 @@
 //! Historie verwirft.
 
 use contextra_ports::StorageEngine;
+use contextra_store::io_seam::StoreEnv;
 use contextra_store::lsm::{LsmConfig, LsmStorage};
+use contextra_testkit::ManualClock;
 use contextra_types::TxId;
+use std::sync::Arc;
+use std::time::Duration;
 use tempfile::{tempdir, TempDir};
 
 async fn open(dir: &TempDir) -> LsmStorage {
@@ -110,4 +114,82 @@ async fn pin_after_close_is_rejected() {
     let storage = open(&dir).await;
     storage.close().await.expect("close");
     assert!(storage.pin_checkpoint(1).await.is_err());
+}
+
+/// Öffnet mit simulierter Uhr; der Fristtakt ist für die Testdauer abgeschaltet.
+async fn open_with_clock(dir: &TempDir, clock: &Arc<ManualClock>) -> LsmStorage {
+    let mut config = LsmConfig {
+        path: dir.path().to_path_buf(),
+        env: StoreEnv {
+            clock: Arc::clone(clock) as _,
+            ..StoreEnv::system()
+        },
+        ..Default::default()
+    };
+    config.compaction.check_interval = Duration::from_secs(3_600);
+    config.compaction.min_sstables_per_tier = 2;
+    config.compaction.tombstone_deadline = Duration::from_secs(24 * 3_600);
+    LsmStorage::open(config).await.expect("open")
+}
+
+/// Ein Checkpoint-Pin ist kein Lese-Snapshot: Das Höchstalter aus `D-103` gilt für ihn nicht,
+/// auch nicht nach einem Neustart.
+#[tokio::test]
+async fn checkpoint_pin_outlives_snapshot_age() {
+    let dir = tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(1_000_000_000));
+    let mut storage = open_with_clock(&dir, &clock).await;
+    let seq = write_and_pin(&storage, 1).await;
+    storage.flush().await.expect("flush");
+
+    for tx in [2u64, 3] {
+        clock.advance(Duration::from_secs(61));
+        storage.snapshot_registry.reap_expired_now();
+        put(&storage, tx, b"new").await;
+        storage.flush().await.expect("flush");
+        storage.maybe_compact().await.expect("compact");
+        assert_eq!(value_at(&storage, seq).await.as_deref(), Some(&b"old"[..]));
+
+        storage.close().await.expect("close");
+        drop(storage);
+        storage = open_with_clock(&dir, &clock).await;
+    }
+    storage.close().await.expect("close");
+}
+
+/// Die Löschfrist (`L-4`) geht vor: Ein dauerhafter Pin hält überschriebene Fassungen nicht über
+/// sie hinaus fest, und die Wartung meldet keinen Aufschub.
+#[tokio::test]
+async fn checkpoint_pin_does_not_block_deletion_deadline() {
+    let dir = tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new(1_000_000_000));
+    let storage = open_with_clock(&dir, &clock).await;
+    put(&storage, 1, b"kanarie-pin-frist").await;
+    let seq = storage.last_seq_no().await.expect("seq");
+    storage.pin_checkpoint(seq).await.expect("pin");
+    storage.flush().await.expect("flush");
+    put(&storage, 2, b"new").await;
+    storage.flush().await.expect("flush");
+
+    clock.advance(Duration::from_secs(25 * 3_600));
+    storage.snapshot_registry.reap_expired_now();
+    storage
+        .run_deadline_maintenance()
+        .await
+        .expect("maintenance");
+
+    for entry in std::fs::read_dir(dir.path()).expect("read_dir") {
+        let path = entry.expect("entry").path();
+        if path.is_file() {
+            let bytes = contextra_testkit::canary::read_file(&path).expect("read");
+            assert!(
+                !bytes.windows(17).any(|w| w == b"kanarie-pin-frist"),
+                "{}",
+                path.display()
+            );
+        }
+    }
+    // Die Historie ist fort: Das wird gemeldet, nicht als „nie da gewesen“ ausgegeben.
+    assert!(storage.get_at_seq(b"k", seq).await.is_err());
+    storage.close().await.expect("close");
 }

@@ -192,6 +192,9 @@ pub struct SnapshotRegistry {
 struct Inner {
     active: Mutex<BTreeMap<u64, Vec<SnapshotMeta>>>,
     min_active_seqno: AtomicU64,
+    /// Wie `min_active_seqno`, aber nur über Leser (`Guard`): Dauerhafte Pins halten keine
+    /// Löschung auf.
+    min_reader_seqno: AtomicU64,
     next_id: AtomicU64,
     clock: StdArc<dyn Clock>,
     config: Mutex<SnapshotRegistryConfig>,
@@ -229,6 +232,7 @@ impl SnapshotRegistry {
             inner: Arc::new(Inner {
                 active: Mutex::new(BTreeMap::new()),
                 min_active_seqno: AtomicU64::new(NO_ACTIVE_SNAPSHOT_SEQ),
+                min_reader_seqno: AtomicU64::new(NO_ACTIVE_SNAPSHOT_SEQ),
                 next_id: AtomicU64::new(1),
                 clock,
                 config: Mutex::new(config),
@@ -418,6 +422,14 @@ impl SnapshotRegistry {
         self.inner.min_active_seqno.load(Ordering::Acquire)
     }
 
+    /// Wie [`Self::min_active_seqno`], jedoch ohne dauerhafte Pins: die Grenze für physisches
+    /// Löschen (`L-4`).
+    #[cfg(not(contextra_loom))]
+    #[inline]
+    pub(crate) fn min_reader_seqno(&self) -> u64 {
+        self.inner.min_reader_seqno.load(Ordering::Acquire)
+    }
+
     /// Liefert die kleinste Snapshot-Sequenznummer als `Option<u64>` (ohne Sentinel).
     #[inline]
     pub fn min_read_snapshot(&self) -> Option<u64> {
@@ -507,13 +519,18 @@ impl SnapshotRegistry {
     }
 
     #[cfg(not(contextra_loom))]
-    /// Kleinste Sequenz `<= up_to`, die eine vor `mark` entstandene Registrierung noch hält.
+    /// Kleinste Sequenz `<= up_to`, die ein vor `mark` entstandener Leser (`Guard`) noch hält.
+    /// Dauerhafte Pins zählen nicht: Sie verfallen nie und hielten die Löschung für immer auf.
     /// Diese Menge kann nur schrumpfen, ein Warten auf sie kann also nicht ausgehungert werden.
     pub(crate) fn min_older_than(&self, mark: u64, up_to: u64) -> Option<u64> {
         let active = self.inner.active.lock();
         active
             .range(..=up_to)
-            .find(|(_, metas)| metas.iter().any(|meta| meta.id.0 < mark))
+            .find(|(_, metas)| {
+                metas
+                    .iter()
+                    .any(|meta| meta.kind == RegistrationKind::Guard && meta.id.0 < mark)
+            })
             .map(|(&seq, _)| seq)
     }
 
@@ -745,13 +762,14 @@ impl SnapshotRegistry {
     ///
     /// # Fehler / # Crash
     /// Fehlt nie und panikt nicht.
-    /// Bereinigt überalterte Registrierungen gemäß der Registry-Konfiguration (`max_snapshot_age` = 60 s, `D-103`).
+    /// Widerruft Lese-Snapshots, die älter als `max_snapshot_age` (60 s, `D-103`) sind.
+    /// Dauerhafte Pins verfallen nicht; nur [`Self::unpin`] gibt sie frei.
     pub fn reap_expired_now(&self) -> Vec<Reaped> {
         let max_age = self.inner.config.lock().max_snapshot_age;
         let now_nanos = self.inner.clock.monotonic_nanos();
         self.reap_expired(
             ReapPolicy {
-                max_pin_age: max_age,
+                max_pin_age: Duration::MAX,
                 max_guard_age: Some(max_age),
             },
             now_nanos,
@@ -885,6 +903,11 @@ impl Inner {
             .copied()
             .unwrap_or(NO_ACTIVE_SNAPSHOT_SEQ);
         self.min_active_seqno.store(min, Ordering::Release);
+        let reader = active
+            .iter()
+            .find(|(_, metas)| metas.iter().any(|m| m.kind == RegistrationKind::Guard))
+            .map_or(NO_ACTIVE_SNAPSHOT_SEQ, |(&seq, _)| seq);
+        self.min_reader_seqno.store(reader, Ordering::Release);
     }
 }
 
