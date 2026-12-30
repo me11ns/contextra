@@ -1,0 +1,25 @@
+[lints]
+workspace = true
+
+[package]
+name = "contextra-sandbox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Begrenzte Ausführung vorab kompilierter WASM-Module (D-248)"
+
+[package.metadata.contextra]
+ring = "2"
+klasse = "A"
+
+[dependencies]
+# LTS-Linie 36 (MSRV 1.86, Toolchain 1.89); 48 verlangt 1.95. Ab 36.0.25 ohne offene Advisories.
+# Ohne `async`, `wat`, `component-model`, `threads`, `gc`: nur Laufzeit und Compiler.
+wasmtime = { version = "36.0.25", default-features = false, features = ["runtime", "cranelift"] }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros", "time"] }
+wat = "1"

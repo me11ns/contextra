@@ -74,6 +74,9 @@ pub use contextra_engine::{
 pub use contextra_ingest::sections::Section;
 pub use contextra_ports::clock::Clock;
 pub use contextra_ports::clock::{DeadlineTimer, SystemClock};
+/// Begrenzte WASM-Ausführung (`D-248`).
+#[cfg(feature = "sandbox")]
+pub use contextra_sandbox as sandbox;
 pub use contextra_store::{HoldState, OpenReport, WalTailLossReport, WalTailPolicy};
 pub use contextra_types::SearchBudget;
 pub use contextra_types::{

@@ -22,6 +22,7 @@ blake3 = { workspace = true }
 tokio = { workspace = true }
 contextra-infer-http = { workspace = true, optional = true }
 zeroize = { version = "1.8.2", features = ["zeroize_derive"] }
+contextra-sandbox = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true }
@@ -35,6 +36,8 @@ default = ["http-embeddings", "ingest-office"]
 ingest-office = ["contextra-ingest/ingest-office"]
 # Provider-Fabrik (`D-138`, `D-141`): Embeddings über Ollama/OpenAI-kompatibles HTTP.
 http-embeddings = ["dep:contextra-infer-http"]
+# Begrenzte WASM-Ausführung (`D-248`); zieht wasmtime.
+sandbox = ["dep:contextra-sandbox"]
 
 [lints]
 workspace = true

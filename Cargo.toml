@@ -18,6 +18,7 @@ members = [
     "crates/contextra-infer-http",
     "crates/contextra-ingest",
     "crates/contextra-server",
+    "crates/contextra-sandbox",
     "tests/arch",
     "tests/e2e",
     "tools/storebench",
@@ -106,6 +107,7 @@ contextra = { path = "crates/contextra" }
 contextra-types = { path = "crates/contextra-types" }
 contextra-ports = { path = "crates/contextra-ports" }
 contextra-engine = { path = "crates/contextra-engine" }
+contextra-sandbox = { path = "crates/contextra-sandbox" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

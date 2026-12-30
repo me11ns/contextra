@@ -124,6 +124,7 @@ Worktrees, Cargo über `iso.sh`, Commit und Push: [`AGENTS.md`](AGENTS.md). Zus�
 | [`contextra-store`](crates/contextra-store/BACKLOG.md) | `B-500`…`B-599` | `engine`, Fassade, `bench` |
 | [`contextra-ingest`](crates/contextra-ingest/BACKLOG.md) | `B-600`…`B-649` | Fassade |
 | [`contextra-infer-http`](crates/contextra-infer-http/BACKLOG.md) | `B-650`…`B-699` | Fassade |
+| [`contextra-sandbox`](crates/contextra-sandbox/BACKLOG.md) | `B-1300`…`B-1349` | Fassade |
 | [`contextra-engine`](crates/contextra-engine/BACKLOG.md) | `B-700`…`B-749` | Fassade, `bench` |
 | [`contextra`](crates/contextra/BACKLOG.md) | `B-750`…`B-799` | `cli`, `mcp`, `storebench`, später `contextra-server` |
 | [`contextra-mcp`](crates/contextra-mcp/BACKLOG.md) | `B-800`…`B-849` | `cli` |
