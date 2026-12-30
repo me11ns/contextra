@@ -25,6 +25,8 @@ Offene P0 gehen jeder Stufe vor, auch im ruhenden Server-Code.
 
 ## Module (`D-248`)
 
+**Quellen (geprüft 2026-12-30, statisch an Stichproben, nichts gebaut):** Für `checkpoint`, `graph`, `agent`, `sandbox`, `kvcache`, `python`, `cognition`, `router` und `adapt` ist Commit `e1db00ae7` in der Git-Historie die erste Quelle, vor den Verzeichnissen; `infer-onnx` aus 31.10., `infer-candle` aus `e1db00ae7` oder 10.11. Vor der Übernahme beheben: Audit-Nachlesen und Ereignisquelle im Agenten verlieren still Einträge; die Plattenauslagerung im KV-Cache verschluckt Fehler; Sitzungsbaum, DLQ, Audit und Konsolidierung haben keinen ausreichenden Löschweg, der Graph setzt nur Tombstones.
+
 Regeln für jedes Modul: `SPEC §3.2`. Quellen sind Teilequellen, keine Vorlage zum Kopieren; Tests zurückgeholten Codes werden nie abgeschwächt. Pfade: „10.11“ ist `/home/freddy/Projekte/contextra-stand-10-11`, „31.10.“ ist `/home/freddy/Projekte/contextra-31-10-26`, „Tag“ ist `archive/graph-adapt-checkpoint-20261221`. Sobald eine Crate angelegt ist, zieht ihr Auftrag in deren `BACKLOG.md` um. Testbefehl, wo nicht genannt: `tools/cc/iso.sh cargo test -p <crate> --locked`, mit und ohne Feature der Fassade.
 
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
