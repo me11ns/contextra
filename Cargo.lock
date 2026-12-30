@@ -641,6 +641,7 @@ dependencies = [
  "contextra-text",
  "contextra-types",
  "contextra-vector",
+ "criterion",
  "loom",
  "parking_lot",
  "proptest",

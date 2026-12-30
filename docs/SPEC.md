@@ -369,10 +369,10 @@ Die Fassade liest und sucht an einer genannten `CommitSeq`. Alle Signale, Filter
 
 **Ist der Engine (`B-749f`):**
 
-- Die Indizes im RAM halten nach einem Neustart nur lebende Stände. `search_at` sucht deshalb exakt über Manifeste, Datensätze und Vektoren des Stores an der Sequenz: Kosten linear in den heute sichtbaren Dokumenten und ihren damaligen Chunks, keine Frist, kein Relationsfilter (`CapabilityUnsupported`). `df` und `avgdl` gelten über die damals erlaubte Menge.
+- Die Indizes im RAM halten nach einem Neustart nur lebende Stände. `search_at` sucht deshalb exakt über Manifeste, Datensätze und Vektoren des Stores an der Sequenz: Kosten linear in den heute sichtbaren Dokumenten und ihren damaligen Chunks, keine Frist, kein Relationsfilter (`CapabilityUnsupported`); Vergleich mit dem aktuellen Stand: `benches/history_bench.rs`, noch nicht gemessen. `df` und `avgdl` gelten über die damals erlaubte Menge.
 - Sichtbar ist in der Historie nur, was heute für den Aufrufer sichtbar ist (Rechte, Löschsperren, live).
 - Jeder Löschweg schreibt im selben Commit eine Verlaufssperre je Dokument (Schlüssel mit MAC, Wert: gelöschte Manifest-Version). Sie verbirgt ältere Fassungen auch nach neuem Schreiben unter demselben Schlüssel; die Sperre bleibt nach `drop_collection` als inhaltsfreier Eintrag liegen.
-- Eine künftige Sequenz ist `InvalidSequenceNumber`, ein fehlender Datensatz `SnapshotExpired`. Ob eine verworfene Manifest-Fassung als `SnapshotExpired` statt als „damals nicht vorhanden“ erscheint, entscheidet der Verwerf-Horizont des Stores.
+- Eine künftige Sequenz ist `InvalidSequenceNumber`, ein fehlender Datensatz `SnapshotExpired`. Ob eine verworfene Manifest-Fassung als `SnapshotExpired` statt als „damals nicht vorhanden“ erscheint, entscheidet der Verwerf-Horizont des Stores. **Belegt:** Nach `erase(Purged)` eines anderen Dokuments können ungeflushte Altfassungen fehlen und als „damals nicht vorhanden“ erscheinen (`B-749m`, `B-599c`).
 
 ### 11.3 `as_of(Zeit)` (Engine umgesetzt, Fassade Soll)
 

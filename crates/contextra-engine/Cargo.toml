@@ -44,6 +44,11 @@ contextra-testkit = { workspace = true }
 tokio = { workspace = true, features = ["full", "test-util"] }
 tempfile = { workspace = true }
 proptest = "1.4"
+criterion = { workspace = true }
+
+[[bench]]
+name = "history_bench"
+harness = false
 
 [[test]]
 name = "relations"

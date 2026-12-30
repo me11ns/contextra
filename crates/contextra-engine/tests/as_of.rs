@@ -96,7 +96,25 @@ async fn drei_fassungen(flush: bool) {
         }
     }
     check(&col).await;
-    // Ein Löschlauf schneidet WAL und Tabellen um; die Zeitzuordnung bleibt.
+    drop(col);
+    engine.close().await.unwrap();
+    // Die Uhr ist nach dem Neustart weiter; die Zuordnung Zeit → Sequenz bleibt.
+    clock.advance(Duration::from_secs(3_600));
+    let (engine, col) = reopen(cfg(dir.path(), &clock)).await;
+    check(&col).await;
+    erase_keeps_time_index(&col).await;
+    drop(col);
+    engine.close().await.unwrap();
+    let (engine, col) = reopen(cfg(dir.path(), &clock)).await;
+    assert_no_newer_version(&col).await;
+    drop(col);
+    engine.close().await.unwrap();
+}
+
+/// Ein Löschlauf schneidet WAL und Tabellen um; die Zuordnung Zeit → Sequenz bleibt.
+async fn erase_keeps_time_index(col: &CollectionHandle) {
+    let times = [T0 + 1_000, T0 + 2_000, T0 + 3_000];
+    let before = times.map(|ms| col.seq_as_of(ms).unwrap());
     col.upsert(write("weg", "fremd", 1, ExpectedVersion::Absent))
         .await
         .unwrap();
@@ -104,14 +122,22 @@ async fn drei_fassungen(flush: bool) {
         doc_key: key("weg"),
     };
     col.erase(target, AwaitLevel::Purged).await.unwrap();
-    drop(col);
-    engine.close().await.unwrap();
-    // Die Uhr ist nach dem Neustart weiter; die Zuordnung Zeit → Sequenz bleibt.
-    clock.advance(Duration::from_secs(3_600));
-    let (engine, col) = reopen(cfg(dir.path(), &clock)).await;
-    check(&col).await;
-    drop(col);
-    engine.close().await.unwrap();
+    assert_eq!(times.map(|ms| col.seq_as_of(ms).unwrap()), before);
+}
+
+/// Der Löschlauf darf heute auch gepinnte Fassungen fremder Schlüssel verwerfen (`B-599c`).
+/// Dann fehlt der Stand; nie tritt eine neuere Fassung an seine Stelle.
+async fn assert_no_newer_version(col: &CollectionHandle) {
+    for (ms, expected) in [(T0 + 1_000, "ort1 0"), (T0 + 2_000, "ort2 0")] {
+        let got = col
+            .get_as_of(&key("doc"), &principal(), ScopeOpts::default(), ms)
+            .await;
+        match got {
+            Ok(doc) => assert_eq!(doc.chunks.first().unwrap().text, expected),
+            Err(ContextraError::NotFound(_) | ContextraError::SnapshotExpired { .. }) => {}
+            Err(e) => panic!("{ms}: {e}"),
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

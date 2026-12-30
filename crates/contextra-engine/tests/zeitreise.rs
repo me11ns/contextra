@@ -186,11 +186,25 @@ async fn geloeschtes_bleibt_in_der_historie_verborgen() {
                 col.erase(target, level).await.unwrap();
             }
         }
+        // Nach `Purged` darf der Store den Stand auch als verworfen melden (`B-599a`).
+        let purged = level == Some(AwaitLevel::Purged);
         let gone = |col: CollectionHandle, p: Principal| async move {
-            assert!(text_at(&col, "doc", &p, s1).await.is_empty(), "{level:?}");
+            let got = col.get_at(&key("doc"), &p, ScopeOpts::default(), s1).await;
+            match got {
+                Err(ContextraError::NotFound(_)) => {}
+                Err(ContextraError::SnapshotExpired { .. }) if purged => {}
+                other => panic!("{level:?}: {other:?}"),
+            }
             let q = query(&p, Some("geheim"), Some([1.0, 0.0]));
-            let hits = found(&col, q, s1).await;
-            assert!(hits.iter().all(|(d, _)| d != "doc"), "{level:?}: {hits:?}");
+            match col.search_at(q, s1).await {
+                Ok(r) => assert!(
+                    r.hits.iter().all(|h| h.doc_key != key("doc")),
+                    "{level:?}: {:?}",
+                    r.hits
+                ),
+                Err(ContextraError::SnapshotExpired { .. }) if purged => {}
+                Err(e) => panic!("{level:?}: {e}"),
+            }
         };
         gone(col.clone(), p.clone()).await;
         match col.upsert(version("doc", "harmlos", [1.0, 0.0])).await {
