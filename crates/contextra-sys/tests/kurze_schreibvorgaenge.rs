@@ -59,14 +59,22 @@ fn unter_dem_limit() {
 #[cfg_attr(miri, ignore = "startet Prozesse")]
 fn kurze_schreibvorgaenge_werden_nicht_als_erfolg_gemeldet() {
     let dir = tempfile::tempdir().unwrap();
-    let status = Command::new("sh")
+    // Die Ausgabe über Pipes abholen: Erbte das Kind eine Logdatei, träfe das Limit schon
+    // seine eigenen Meldungen.
+    let kind = Command::new("sh")
         .args(["-c", "trap '' XFSZ; ulimit -f 8; exec \"$0\" \"$@\""])
         .arg(std::env::current_exe().unwrap())
         .args(["--exact", "unter_dem_limit", "--ignored"])
         .env(ZIEL, dir.path())
-        .status()
+        .output()
         .unwrap();
-    assert!(status.success(), "{status}");
+    assert!(
+        kind.status.success(),
+        "{}\n{}{}",
+        kind.status,
+        String::from_utf8_lossy(&kind.stdout),
+        String::from_utf8_lossy(&kind.stderr)
+    );
     // Ein umbenannter Kindtest liefe ins Leere und endete trotzdem erfolgreich.
     assert!(dir.path().join("fertig").exists());
 }
