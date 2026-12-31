@@ -75,7 +75,7 @@ Neue Kennungen: `B-1450` bis `B-1459`.
 
 **Schwachstellen:** `B-599e` (`erase` verwirft die Historie der ganzen Sammlung), `B-1233` (Historie über Engine und Fassade nicht einschaltbar), `B-749o` (Löschtest einmal rot), `B-749n` (`u64::MAX` gegen `D-94`), `B-1451` bis `B-1453`. Windows und macOS sind lokal nicht prüfbar.
 
-**Nicht angefasst:** Worktrees `abgleich` (über 1000 offene Änderungen), `messwerkzeug` (4 offene Dateien, 1 Commit vor `main`), `m4f-actor` (21 Commits vor `main`). In `../acta`, `../chimeraDB`, `../ruxy` ist die Adressänderung auf `me11ns` uncommittet; die Entscheidung liegt beim Besitzer.
+**Nicht angefasst:** Worktrees `abgleich` (über 1000 offene Änderungen), `messwerkzeug` (4 offene Dateien, 1 Commit vor `main`), `m4f-actor` (21 Commits vor `main`).
 
 
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
