@@ -12,7 +12,9 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use contextra_server::{confirm_removals, Config, Server, ServerError};
+#[cfg(unix)]
+use contextra_server::ServerError;
+use contextra_server::{confirm_removals, Config, Server};
 use serde_json::{json, Value};
 
 const ADMIN: &str = "ctx_test-verwaltung";

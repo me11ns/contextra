@@ -4,7 +4,7 @@
 
 use std::process::{Command, Output};
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -54,7 +54,7 @@ impl Store {
             .to_string()
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn verify(&self) -> Option<i32> {
         run(&["verify-erased", &self.source(), "--data-dir", self.dir()])
             .status

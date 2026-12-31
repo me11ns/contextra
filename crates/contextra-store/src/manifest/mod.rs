@@ -7,6 +7,7 @@
 #![deny(clippy::cast_possible_truncation)]
 
 mod artifacts;
+mod durable;
 pub(crate) mod history;
 pub(crate) mod v3;
 

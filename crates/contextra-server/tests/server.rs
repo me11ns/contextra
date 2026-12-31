@@ -9,6 +9,7 @@
 )]
 
 use std::collections::BTreeSet;
+#[cfg(unix)]
 use std::io::BufRead;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};

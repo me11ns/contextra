@@ -107,6 +107,8 @@ mode_ci() {
     mode_arch || return 1
     run_step erasure-selftest python3 tools/checks/erasure_gates.py --self-test || return 1
     run_step erasure python3 tools/checks/erasure_gates.py || return 1
+    run_step ratsche-selftest python3 tools/checks/file_size_ratchet.py --self-test || return 1
+    run_step ratsche python3 tools/checks/file_size_ratchet.py || return 1
     run_step global-faults-selftest python3 tools/checks/check_no_global_faults.py --self-test || return 1
     run_step global-faults python3 tools/checks/check_no_global_faults.py || return 1
     run_step bench-inventory-selftest python3 tools/checks/bench_inventory_gate.py --self-test || return 1

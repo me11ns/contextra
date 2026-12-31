@@ -122,7 +122,9 @@ async fn stored(db: &Contextra, share: &Share) -> BTreeMap<String, BTreeSet<Stri
         .into_iter()
         .map(|(_, source, labels)| {
             let file = Path::new(&source.uri).strip_prefix(&root).unwrap();
-            (file.to_str().unwrap().to_string(), labels)
+            // Windows: Die URI trägt `\\`, verglichen wird mit `/`.
+            let parts: Vec<_> = file.iter().map(|part| part.to_str().unwrap()).collect();
+            (parts.join("/"), labels)
         })
         .collect()
 }
