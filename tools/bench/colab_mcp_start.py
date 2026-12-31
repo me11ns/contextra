@@ -12,7 +12,7 @@ import os
 import sys
 from pathlib import Path
 
-NOTEBOOK = "/github/tfufuz1/contextra/blob/main/tools/bench/contextra_colab.ipynb"
+NOTEBOOK = "/github/me11ns/contextra/blob/main/tools/bench/contextra_colab.ipynb"
 INSTALLATION = Path.home() / ".local/share/uv/tools/colab-mcp"
 
 

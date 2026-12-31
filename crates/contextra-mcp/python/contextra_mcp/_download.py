@@ -101,7 +101,7 @@ def download_release_binary(version: str) -> Path:
     """
     triple, ext = get_target_triple()
     archive_filename = f"contextra-mcp-server-{triple}.{ext}"
-    base_release_url = f"https://github.com/tfufuz1/contextra/releases/download/v{version}"
+    base_release_url = f"https://github.com/me11ns/contextra/releases/download/v{version}"
     archive_url = f"{base_release_url}/{archive_filename}"
     checksums_url = f"{base_release_url}/SHA256SUMS"
 

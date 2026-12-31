@@ -5,7 +5,7 @@ from __future__ import annotations
 from bench_lib import hygiene
 
 
-REPO_URL = "https://github.com/tfufuz1/contextra"
+REPO_URL = "https://github.com/me11ns/contextra"
 GROUPS = ["setup", "build", "check", "stress", "bench", "harness", "deep"]
 # crit = Criterion-Argumente; stress_runs = Testlaeufe je Crate (zyklisch par/t1/t2n); ladder = (Dokumente, Schritt, Dim)
 _LAPTOP_PROFILE = dict(

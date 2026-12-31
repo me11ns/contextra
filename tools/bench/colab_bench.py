@@ -29,7 +29,7 @@ PID = BASIS / "lauf.pid"
 ENDE = BASIS / "lauf.exit"
 DRIVE = Path("/content/drive/MyDrive")
 SPIEGEL = DRIVE / "contextra-bench"
-URL = "https://github.com/tfufuz1/contextra"
+URL = "https://github.com/me11ns/contextra"
 
 
 def git(*args):

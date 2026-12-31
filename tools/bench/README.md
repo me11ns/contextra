@@ -31,7 +31,7 @@ Ablauf:
 3. Nach erneutem `open_colab_browser_connection` (Antwort `true`): „Alle ausführen“ im Notebook fährt die vollständige Messung (`--profil max --teile kompat,bench`), wartet auf das Ende, lädt die Ergebnisse herunter und wird bei einem nicht grünen Lauf rot. Von Hand in Code-Zellen:
 
 ```sh
-!curl -sSfL https://raw.githubusercontent.com/tfufuz1/contextra/main/tools/bench/colab_bench.py -o /content/colab_bench.py
+!curl -sSfL https://raw.githubusercontent.com/me11ns/contextra/main/tools/bench/colab_bench.py -o /content/colab_bench.py
 !python3 /content/colab_bench.py start          # Kompatibilitätsmatrix, danach bench_all im Profil max
 !python3 /content/colab_bench.py warten         # höchstens 9 Minuten je Aufruf, unter dem MCP-Zeitlimit
 !python3 /content/colab_bench.py paket          # tar.gz; herunterladen: from google.colab import files; files.download(...)

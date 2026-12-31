@@ -15,7 +15,7 @@ Contextra befindet sich in der Entwicklung vor Version `1.0` (`0.1.x`). Sicherhe
 
 Bitte eröffne **kein** öffentliches GitHub-Issue für Sicherheitslücken.
 
-- **Meldeweg:** GitHub Security Advisories (private vulnerability reporting) im Repository `tfufuz1/contextra` oder direkter Kontakt zum Repository-Eigner (`tfufuz@gmail.com`).
+- **Meldeweg:** GitHub Security Advisories (private vulnerability reporting) im Repository `me11ns/contextra` oder direkter Kontakt zum Repository-Eigner (`tfufuz@gmail.com`).
 - **Inhalt:** Betroffener Commit-Hash, Reproduktionsschritte, erwartetes vs. tatsächliches Verhalten, ggf. betroffene Crate/Feature-Kombination.
 - **Reaktionsfrist (Ziel):**
   - Eingangsbestätigung innerhalb von **5 Werktagen**.
