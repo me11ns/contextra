@@ -17,6 +17,8 @@ use serde_json::{json, Value};
 const EXIT_POLICY: i32 = 10;
 const SECRET: &str = "ein-geheimnis-mit-mindestens-32-bytes-laenge-store-a";
 
+const DELETION_LIST: &str = "CONTEXTRA_DELETION_LIST";
+
 /// Datenverzeichnis, Dokumentordner und optional die Schlüsseldatei eines Laufs.
 struct Store {
     data: tempfile::TempDir,
@@ -24,6 +26,7 @@ struct Store {
     root: PathBuf,
     key: Option<PathBuf>,
     _key_dir: tempfile::TempDir,
+    list_dir: tempfile::TempDir,
 }
 
 fn tmp() -> Res<tempfile::TempDir> {
@@ -65,7 +68,14 @@ impl Store {
             root,
             key,
             _key_dir: key_dir,
+            list_dir: tmp()?,
         })
+    }
+
+    /// `regulated` verlangt eine Löschliste außerhalb des Datenverzeichnisses (`B-782`), und zwar
+    /// seit Anlage des Bestands: Deshalb führt jeder Aufruf sie mit.
+    fn deletion_list(&self) -> PathBuf {
+        self.list_dir.path().join("loeschliste")
     }
 
     fn encrypted(&self) -> bool {
@@ -90,6 +100,7 @@ impl Store {
         }
         let mut cmd = cli_command(self.data.path(), &all)?;
         cmd.envs(env.iter().map(|(k, v)| (*k, v.as_str())));
+        cmd.env(DELETION_LIST, self.deletion_list());
         cmd.output().map_err(|e| format!("{args:?}: {e}"))
     }
 
@@ -137,7 +148,10 @@ impl Store {
         if let Some(key) = &key {
             all.extend(["--key-file", key]);
         }
-        Mcp::start_with(self.data.path(), env, &all)
+        let list = utf8(&self.deletion_list())?;
+        let mut env = env.to_vec();
+        env.push((DELETION_LIST, &list));
+        Mcp::start_with(self.data.path(), &env, &all)
     }
 }
 

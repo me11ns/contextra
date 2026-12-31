@@ -13,6 +13,7 @@ default = []
 acceptance = []
 
 [dependencies]
+memchr = "2"
 serde_json = { workspace = true }
 tempfile = "3"
 

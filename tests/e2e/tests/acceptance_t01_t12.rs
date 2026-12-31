@@ -1482,8 +1482,17 @@ fn t09_regulated_profile_und_doctor_exit_7() -> Res {
     let file = root.join("reguliert.md");
     io(&file, std::fs::write(&file, format!("Akte {CANARY}.\n")))?;
     let src = path_str(&file)?;
+    // `regulated` verlangt eine Löschliste außerhalb des Datenverzeichnisses (`B-782`).
+    let list_dir = tmp()?;
+    let list = list_dir.path().join("loeschliste");
+    let run_regulated = |data: &Path, args: &[OsString]| -> Res<Output> {
+        cli_command(data, args)?
+            .env("CONTEXTRA_DELETION_LIST", &list)
+            .output()
+            .map_err(|e| format!("CLI-Start fehlgeschlagen ({args:?}): {e}"))
+    };
 
-    let ing = run_cli(
+    let ing = run_regulated(
         data.path(),
         &[
             "--profile".into(),
@@ -1494,7 +1503,7 @@ fn t09_regulated_profile_und_doctor_exit_7() -> Res {
     )?;
     expect_exit(&ing, 0, "T-09 ingest --profile regulated")?;
 
-    let del = run_cli(
+    let del = run_regulated(
         data.path(),
         &[
             "delete".into(),
@@ -1516,7 +1525,7 @@ fn t09_regulated_profile_und_doctor_exit_7() -> Res {
         format!("T-09 delete regulated meldet nicht retired: {del_json}"),
     )?;
 
-    let doc_ok = run_cli(
+    let doc_ok = run_regulated(
         data.path(),
         &[
             "doctor".into(),
@@ -1541,7 +1550,7 @@ fn t09_regulated_profile_und_doctor_exit_7() -> Res {
         &corrupt_wal,
         std::fs::write(&corrupt_wal, b"corrupt-wal-t09"),
     )?;
-    let doc_bad = run_cli(
+    let doc_bad = run_regulated(
         data.path(),
         &[
             "doctor".into(),
@@ -1562,7 +1571,7 @@ fn t09_regulated_profile_und_doctor_exit_7() -> Res {
         stderr.contains("WAL corruption"),
         format!("T-09 doctor nennt den WAL-Befund nicht: {stderr}"),
     )?;
-    let inspect = run_cli(
+    let inspect = run_regulated(
         data.path(),
         &["wal".into(), "inspect".into(), "--json".into()],
     )?;

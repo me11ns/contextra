@@ -167,6 +167,12 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.contextra-testkit]
 opt-level = 2
+# Der Byte-Scanner der Abnahme durchsucht je Bestand die ganze `RESERVE`-Datei (276 MB);
+# unoptimiert lief ein einzelner SIGKILL-Test Stunden.
+[profile.dev.package.contextra-e2e]
+opt-level = 3
+[profile.dev.package.memchr]
+opt-level = 3
 
 [profile.release]
 panic = "unwind"

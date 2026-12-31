@@ -69,41 +69,10 @@ pub fn stem(canary: &str) -> &str {
         .unwrap_or(canary)
 }
 
-/// Exakte Bytefolgensuche (Boyer-Moore-Horspool) ohne Indexing/Slicing (`R-1`) und
-/// schnell genug für mehrstellige MiB-Dateien im Debug-Testprofil (`B-1004`).
+/// Exakte Bytefolgensuche. `memmem` bleibt auch in den Nullbereichen der `RESERVE`-Datei
+/// schnell; eine Sprungtabelle rückt dort bei UTF-16-Mustern nur um ein Byte vor.
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    let m = needle.len();
-    if m == 0 {
-        return true;
-    }
-    if m > haystack.len() {
-        return false;
-    }
-    let last_idx = m - 1;
-    let Some(&needle_last) = needle.last() else {
-        return false;
-    };
-    let mut shift = [m; 256];
-    for (idx, &byte) in needle.iter().take(last_idx).enumerate() {
-        if let Some(slot) = shift.get_mut(usize::from(byte)) {
-            *slot = last_idx - idx;
-        }
-    }
-    let mut pos = 0usize;
-    while let Some(end) = pos.checked_add(m) {
-        if end > haystack.len() {
-            break;
-        }
-        let Some(&hay_last) = haystack.get(end - 1) else {
-            break;
-        };
-        if hay_last == needle_last && haystack.get(pos..end) == Some(needle) {
-            return true;
-        }
-        let step = shift.get(usize::from(hay_last)).copied().unwrap_or(1);
-        pos = pos.saturating_add(step);
-    }
-    false
+    memchr::memmem::find(haystack, needle).is_some()
 }
 
 /// Reines Rust-SHA-256 nach FIPS 180-4 ohne externe Abhängigkeiten und ohne `[]`-Indexing.
