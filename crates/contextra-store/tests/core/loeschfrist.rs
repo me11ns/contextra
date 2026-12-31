@@ -101,6 +101,14 @@ fn files_with(dir: &Path, needle: &str) -> Vec<String> {
             let bytes = match contextra_testkit::canary::read_file(&path) {
                 Ok(bytes) => bytes,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                // Windows meldet eine Datei, die gerade gelöscht wird, als gesperrt. Sie gilt
+                // als noch vorhanden, damit kein Nachweis auf einer ungelesenen Datei ruht.
+                Err(error)
+                    if cfg!(windows) && error.kind() == std::io::ErrorKind::PermissionDenied =>
+                {
+                    found.push(format!("{} (nicht lesbar)", path.display()));
+                    continue;
+                }
                 Err(error) => panic!("{}: {error}", path.display()),
             };
             if bytes.windows(needle.len()).any(|w| w == needle.as_bytes()) {

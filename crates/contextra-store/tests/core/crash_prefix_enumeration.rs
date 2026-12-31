@@ -237,6 +237,8 @@ async fn setup_p6_variant(variant: P6Variant, dir: &Path) -> (BTreeMap<u64, usiz
     let cfg = LsmConfig {
         path: dir.to_path_buf(),
         encryption_passphrase: variant.passphrase(),
+        // Ohne `RESERVE` (276 MB): Sie wurde je Schadstelle dreimal mitkopiert.
+        erase_reserve_bytes: 0,
         ..Default::default()
     };
     let applier = Arc::new(P6GateApplier::default());
@@ -445,6 +447,7 @@ async fn check_p6_oracle(
     let cfg = LsmConfig {
         path: crash_dir.to_path_buf(),
         encryption_passphrase: variant.passphrase(),
+        erase_reserve_bytes: 0,
         wal_tail_policy: policy,
         ..Default::default()
     };
@@ -505,27 +508,47 @@ async fn run_p6_variant_matrix(variant: P6Variant, full_matrix: bool) {
     let raw_wal = std::fs::read(&wal_path).unwrap();
     let expected = P6Expected::new(&applied, &raw_wal, variant.passphrase().is_some());
 
-    for (idx, off) in p6_offsets(&expected, raw_wal.len(), full_matrix)
-        .into_iter()
-        .enumerate()
-    {
-        let policy = if idx % 2 == 0 {
-            WalTailPolicy::Quarantine
-        } else {
-            WalTailPolicy::Fail
-        };
-        for (kind, damage, policy) in [
-            ("trunc", Damage::Truncate(off), policy),
-            ("zero", Damage::ZeroTail(off), policy),
-            ("flip", Damage::Flip(off), WalTailPolicy::Quarantine),
-        ] {
-            let crash_dir = tmp.path().join(format!("{kind}_{off}"));
-            copy_dir_recursive(&primary, &crash_dir).unwrap();
-            std::fs::write(crash_dir.join(&rel_wal), damage.apply(&raw_wal)).unwrap();
-            check_p6_oracle(variant, &crash_dir, &expected, policy, damage).await;
-            std::fs::remove_dir_all(&crash_dir).unwrap();
+    let offsets = p6_offsets(&expected, raw_wal.len(), full_matrix);
+    // Jede Schadstelle hat ihr eigenes Verzeichnis. Nacheinander sprengte `full` mit
+    // Verschlüsselung das Zeitlimit; der Großteil ist Warten auf `fsync`.
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get() * 2);
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for worker in 0..workers {
+            let (offsets, done, raw_wal) = (&offsets, &done, &raw_wal);
+            let (expected, primary, rel_wal, tmp) = (&expected, &primary, &rel_wal, &tmp);
+            scope.spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                for (idx, &off) in offsets.iter().enumerate().skip(worker).step_by(workers) {
+                    let policy = if idx % 2 == 0 {
+                        WalTailPolicy::Quarantine
+                    } else {
+                        WalTailPolicy::Fail
+                    };
+                    for (kind, damage, policy) in [
+                        ("trunc", Damage::Truncate(off), policy),
+                        ("zero", Damage::ZeroTail(off), policy),
+                        ("flip", Damage::Flip(off), WalTailPolicy::Quarantine),
+                    ] {
+                        let crash_dir = tmp.path().join(format!("{kind}_{off}"));
+                        copy_dir_recursive(primary, &crash_dir).unwrap();
+                        std::fs::write(crash_dir.join(rel_wal), damage.apply(raw_wal)).unwrap();
+                        runtime.block_on(check_p6_oracle(
+                            variant, &crash_dir, expected, policy, damage,
+                        ));
+                        std::fs::remove_dir_all(&crash_dir).unwrap();
+                        done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+            });
         }
-    }
+    });
+    // Ein leer gelaufener Verteiler meldete sonst Erfolg.
+    assert_eq!(done.into_inner(), offsets.len() * 3);
+    println!("p6 {}: {} Schadstellen", variant.name(), offsets.len());
 }
 
 /// Stromausfall-Gate (`D-183`) je Schreibvariante: `ci` prüft Header, Frame-Grenzen und je Frame
