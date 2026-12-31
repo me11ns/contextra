@@ -164,7 +164,9 @@ async fn absicht_ueberbrueckt_die_luecke_vor_dem_auftrag() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    assert!(engine.erasure_backlog().await.unwrap().is_empty());
+    // Einmal unter voller Suite rot gewesen: Beim nächsten Mal nennt die Meldung den Stand.
+    let backlog = engine.erasure_backlog().await.unwrap();
+    assert!(backlog.is_empty(), "{backlog:?}, {:?}", engine.health());
     assert_eq!(marks.scan_dir(dir.path()).unwrap().2, 0);
     let nochmal = col
         .erase_batch(vec![key("doc0")], AwaitLevel::Purged)

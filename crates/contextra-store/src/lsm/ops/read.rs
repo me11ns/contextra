@@ -107,7 +107,7 @@ pub(super) async fn get_at_seq(
     }
 
     // Nach dem Ziehen der Sicht gelesen, und unabhängig davon, ob noch Tabellen da sind.
-    ensure_history(storage.manifest.history_floor(), eff_seq)?;
+    ensure_history(storage.manifest.history_floors().for_key(key), eff_seq)?;
 
     for sst in &view.sstables {
         if (sst.metadata().min_tx_id < contextra_types::TxId::INTERNAL_BASE

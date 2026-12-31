@@ -51,6 +51,11 @@ impl EraseFilter {
         }
     }
 
+    /// Ob der Filter Fassungen eines Schlüssels unter `prefix` zusammenfallen lässt.
+    pub(crate) fn collapses_under(&self, prefix: &[u8]) -> bool {
+        self.collapse.keys().any(|key| key.starts_with(prefix))
+    }
+
     /// Reine, I/O-freie Entscheidungsfunktion (§7.2).
     ///
     /// Reihenfolge: `DropKeys` vor `CollapseVersions`.

@@ -155,11 +155,14 @@ pub use compaction::{CompactionConfig, CompactionEngine, MergeOperator, TtlMetad
 pub use key_source::{KeyMaterialSource, OsKeyMaterialSource, StaticKeyMaterialSource};
 #[cfg(not(contextra_loom))]
 pub use lsm::{
-    repair_wal, BatchReader, BorrowingScan, LostVectorSegment, LsmConfig, LsmStorage, OpenReport,
-    RecoveryPolicy, WalTailLossReport, WalTailPolicy, SCAN_STOP_CHECK_STRIDE,
+    repair_wal, BatchReader, BorrowingScan, HistoryUsage, LostVectorSegment, LsmConfig, LsmStorage,
+    OpenReport, RecoveryPolicy, WalTailLossReport, WalTailPolicy, SCAN_STOP_CHECK_STRIDE,
 };
 #[cfg(not(contextra_loom))]
-pub use manifest::{FusedFlushArtifacts, SegmentRef};
+pub use manifest::{
+    FusedFlushArtifacts, HistoryPolicy, SegmentRef, MAX_HISTORY_COLLECTIONS, MAX_HISTORY_VERSIONS,
+    MAX_HISTORY_WINDOW,
+};
 #[cfg(not(contextra_loom))]
 pub use system_pressure::{PressureLevel, SystemPressure, SystemPressureMonitor};
 #[cfg(not(contextra_loom))]

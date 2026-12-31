@@ -6,14 +6,14 @@
 //! liefert keinen Nachweis.
 
 use crate::compaction::deadline::Staleness;
-use crate::compaction::retention::retain_memtable_versions;
+use crate::compaction::retention::{retain_memtable_versions, Retention};
 use crate::erasure::filter::{CollapseMap, Decision, EraseFilter};
 use crate::erasure::gate::{scope_contains, StoreGate};
 use crate::erasure::journal::JournalRecord;
 use crate::erasure::pending::PendingDelete;
 use crate::io_seam::StoreIo;
 use crate::manifest::v3::DurableFileWitness;
-use crate::manifest::{Manifest, ManifestEdit};
+use crate::manifest::{history, ColRef, Drops, Manifest, ManifestEdit};
 use crate::read_view::LsmState;
 use crate::sstable::{BlockCache, SstableBuilder, SstableReader};
 use crate::txn::SnapshotRegistry;
@@ -555,16 +555,41 @@ pub(crate) async fn erase_compact_tick_for_scopes(
     .await
 }
 
+/// Sammlungen mit Historie, die dieser Schnitt betrifft. Dort kann jede überschriebene
+/// Fassung Gelöschtes nennen (Ableitungen, `D-219`); der Store kann das an den Werten nicht
+/// erkennen. Deshalb verfällt ihre ganze bisherige Historie, die anderer Sammlungen bleibt.
+fn affected_history(deps: &StoreDeps, erased: &[KeyScope], filter: &EraseFilter) -> Vec<ColRef> {
+    let state = deps.manifest.state();
+    state
+        .history()
+        .keys()
+        .copied()
+        .filter(|&col| {
+            let prefix = history::key_prefix(col);
+            let overlaps = |key: &[u8]| key.starts_with(&prefix) || prefix.starts_with(key);
+            erased.iter().any(|scope| {
+                scope.rules().iter().any(|(pattern, verdict)| {
+                    *verdict == Verdict::In
+                        && (overlaps(pattern.bytes())
+                            || history::collection_of(pattern.bytes()) == Some(col))
+                })
+            }) || filter.collapses_under(&prefix)
+        })
+        .collect()
+}
+
 /// Führt den WAL-Schnitt aus: Memtable-Retain, erzwungene Rotation / gefilterter Flush,
 /// Entfernen aller versiegelten WAL-Segmente über `PendingDelete` (§7.4).
 ///
 /// `erased` nennt den bereinigten Bereich, dessen ausgeblendete Quellen der Katalog vergisst.
-/// Ohne ihn ist es der Schnitt vor der Bereinigung: Er schreibt nur den Stand fest.
+/// Ohne ihn ist es der Schnitt vor der Bereinigung: Er schreibt nur den Stand fest. `scopes`
+/// sind die Bereiche aller Aufträge, für die er läuft.
 pub(crate) async fn erase_wal_cut(
     deps: &StoreDeps,
     gate: &Arc<StoreGate>,
     filter: &EraseFilter,
     erased: Option<&KeyScope>,
+    scopes: Vec<KeyScope>,
     pending: &Arc<PendingDelete>,
 ) -> Result<(u64, u64), ErasureError> {
     // Als Ganzes abbruchsicher: Rotation, Flush, Manifest-`Add` und Entsorgung ändern
@@ -575,7 +600,7 @@ pub(crate) async fn erase_wal_cut(
     let erased = erased.cloned();
     let pending = Arc::clone(pending);
     finish(deps.spawner.run_to_completion(async move {
-        erase_wal_cut_inner(&owned, &gate, &filter, erased, &pending).await
+        erase_wal_cut_inner(&owned, &gate, &filter, erased, &scopes, &pending).await
     }))
     .await
 }
@@ -586,7 +611,8 @@ async fn write_filtered_memtables_sst(
     to_flush: &[Arc<crate::memtable::MemTable>],
     filter: &EraseFilter,
     cut_seq: u64,
-) -> Result<Option<(DurableFileWitness, Arc<SstableReader>, u64)>, ErasureError> {
+    affected: &[ColRef],
+) -> Result<Option<(DurableFileWitness, Arc<SstableReader>, Drops)>, ErasureError> {
     if to_flush.is_empty() {
         return Ok(None);
     }
@@ -594,6 +620,16 @@ async fn write_filtered_memtables_sst(
     // Löschen geht einem Checkpoint-Pin vor: Auch abgelöste Werte lebender Schlüssel können
     // Gelöschtes nennen (Ableitungen, `D-219`).
     let floor_seq = deps.snapshot_registry.min_reader_seqno();
+    // Sammlungen mit Historie, die nicht betroffen sind, behalten sie samt Pins (`D-249`).
+    let mut retention = Retention::new(
+        Some(&deps.manifest),
+        floor_seq,
+        floor_seq,
+        deps.snapshot_registry.min_active_seqno(),
+    );
+    for &col in affected {
+        retention.cut(col, cut_seq);
+    }
     let mut key_map: BTreeMap<Bytes, Vec<(Bytes, u64, u64)>> = BTreeMap::new();
     for mt in to_flush {
         for (k, v, seq, tx) in mt.iter() {
@@ -624,11 +660,11 @@ async fn write_filtered_memtables_sst(
     .map_err(ErasureError::from)?
     .with_max_seq_override(cut_seq);
 
-    let mut history_floor = 0u64;
+    let mut drops = Drops::default();
     let mut staleness = Staleness::new(deps.sstables.read().await.clone());
     for (k, versions) in key_map {
-        let (retained, dropped) = retain_memtable_versions(versions, floor_seq);
-        history_floor = history_floor.max(dropped);
+        let (retained, dropped) = retain_memtable_versions(versions, retention.key(&k));
+        drops.add(history::collection_of(&k), dropped);
         staleness.observe(
             &k,
             retained.len(),
@@ -662,7 +698,7 @@ async fn write_filtered_memtables_sst(
         deps.manifest.deadline_clock().now_unix_ms(),
     ));
 
-    Ok(Some((witness, Arc::new(reader), history_floor)))
+    Ok(Some((witness, Arc::new(reader), drops)))
 }
 
 /// Synchroner In-Memory-Anteil des WAL-Schnitts nach erfolgreichem `manifest.publish`.
@@ -696,6 +732,7 @@ async fn erase_wal_cut_inner(
     gate: &StoreGate,
     filter: &EraseFilter,
     erased: Option<KeyScope>,
+    scopes: &[KeyScope],
     pending: &PendingDelete,
 ) -> Result<(u64, u64), ErasureError> {
     crate::locking::lock_order::operation(async move {
@@ -723,8 +760,15 @@ async fn erase_wal_cut_inner(
             st.immutable_memtables.clone()
         };
 
-        let written =
-            write_filtered_memtables_sst(deps, &to_flush, filter, barrier.cut_seq.as_u64()).await?;
+        let affected = affected_history(deps, scopes, filter);
+        let written = write_filtered_memtables_sst(
+            deps,
+            &to_flush,
+            filter,
+            barrier.cut_seq.as_u64(),
+            &affected,
+        )
+        .await?;
 
         let target = crate::segments::SegmentWriteTarget {
             io: &deps.io,
@@ -743,18 +787,21 @@ async fn erase_wal_cut_inner(
         .await
         .map_err(ErasureError::from)?;
 
-        let history_floor = written.as_ref().map_or(0, |(_, _, floor)| *floor);
-        let (added, reader) = written
-            .map(|(witness, reader, _)| (witness, reader))
-            .unzip();
+        let (added, reader, drops) = match written {
+            Some((witness, reader, drops)) => (Some(witness), Some(reader), drops),
+            None => (None, None, Drops::default()),
+        };
         let mut edit = ManifestEdit::default()
-            .history_floor(history_floor)
+            .history_drops(drops)
             .checkpoint(barrier.wal_checkpoint)
             .artifacts(barrier.cut_seq, &artifacts)
             .map_err(ErasureError::from)?;
         if let Some(witness) = added {
             let stamp = reader.as_ref().map_or(0, |r| r.oldest_tombstone_ms());
             edit = edit.add_sst(witness, stamp);
+        }
+        for col in affected {
+            edit = edit.history_cut(col, barrier.cut_seq.as_u64());
         }
 
         {

@@ -1128,3 +1128,68 @@ async fn history_floor_ueberlebt_neustart_nach_purge() {
         "{got:?}"
     );
 }
+
+/// `D-249`: Löschen gewinnt gegen die Historie. In der betroffenen Sammlung verschwinden alle
+/// überschriebenen Fassungen, auch fremder Schlüssel, weil sie Gelöschtes nennen können
+/// (`D-219`); eine andere Sammlung behält ihre gepinnte Historie.
+#[tokio::test]
+async fn aufbewahrung_erase_gewinnt_und_laesst_andere_sammlungen() {
+    const HIT: &[u8] = b"t:10:c:1:x:quelle";
+    const DERIVED: &[u8] = b"t:10:c:1:x:ableitung";
+    const OTHER: &[u8] = b"t:10:c:2:x:fremd";
+    for flushed in [false, true] {
+        let dir = tempdir().unwrap();
+        let clock = Arc::new(contextra_testkit::ManualClock::new(1_000_000_000));
+        let storage = open_pinned_store(dir.path(), &clock).await;
+        let tenant = TenantId::try_new(10).unwrap();
+        for col in [1, 2] {
+            storage
+                .set_history(
+                    tenant,
+                    contextra_types::CatalogColId(col),
+                    Some(contextra_store::HistoryPolicy::default()),
+                )
+                .await
+                .unwrap();
+        }
+        put_one(&storage, 1, HIT, b"kanarie-quelle-alt").await;
+        put_one(&storage, 2, DERIVED, b"kanarie-verweis").await;
+        put_one(&storage, 3, OTHER, b"fremd-alt").await;
+        let pinned = storage.last_seq_no().await.unwrap();
+        storage.pin_checkpoint(pinned).await.unwrap();
+        if flushed {
+            storage.flush().await.unwrap();
+        }
+        put_one(&storage, 4, HIT, b"kanarie-quelle-neu").await;
+        put_one(&storage, 5, DERIVED, b"ohne verweis").await;
+        put_one(&storage, 6, OTHER, b"fremd-neu").await;
+
+        let (req, plan) = key_plan(HIT, 12);
+        erase_to_purged(&storage, req, plan).await;
+
+        // Schon abgelegte Fassungen der betroffenen Sammlung gehen mit der Löschfrist.
+        if flushed {
+            clock.advance(std::time::Duration::from_secs(8 * 24 * 3_600));
+            storage.run_deadline_maintenance().await.unwrap();
+        }
+        let mut storage = storage;
+        for round in ["vor Neustart", "nach Neustart"] {
+            let context = format!("flushed={flushed} {round}");
+            assert_no_bytes(dir.path(), "kanarie-quelle", &context);
+            assert_no_bytes(dir.path(), "kanarie-verweis", &context);
+            for key in [HIT, DERIVED] {
+                let gone = storage.get_at_seq(key, pinned).await;
+                assert!(!matches!(gone, Ok(Some(_))), "{context}: {gone:?}");
+            }
+            assert_eq!(
+                storage.get_at_seq(OTHER, pinned).await.unwrap().as_deref(),
+                Some(&b"fremd-alt"[..]),
+                "{context}"
+            );
+            storage.close().await.unwrap();
+            drop(storage);
+            storage = open_pinned_store(dir.path(), &clock).await;
+        }
+        storage.close().await.unwrap();
+    }
+}

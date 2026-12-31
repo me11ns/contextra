@@ -738,6 +738,11 @@ impl Mfw5PipelineHandle {
         self.visible_watch_rx.clone()
     }
 
+    /// Geteilter Zeitindex, für das Aufbewahrungsfenster des `MANIFEST`.
+    pub(crate) fn time_index(&self) -> Arc<parking_lot::RwLock<TimeIndex>> {
+        Arc::clone(&self.time_index)
+    }
+
     /// Übersetzt einen Unix-Zeitstempel deterministisch in `CommitSeq` (`T-15`).
     pub fn resolve_time_at(&self, unix_ms: u64) -> Option<CommitSeq> {
         self.time_index.read().resolve_at_or_before(unix_ms)

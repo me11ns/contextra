@@ -176,3 +176,7 @@ path = "tests/zeitreise.rs"
 [[test]]
 name = "as_of"
 path = "tests/as_of.rs"
+
+[[test]]
+name = "aufbewahrung_loeschen"
+path = "tests/aufbewahrung_loeschen.rs"

@@ -33,8 +33,10 @@
 //! | Ende − 32 | 32 | BLAKE3 über alles davor |
 //!
 //! Erweiterungen: `0x0001` Verweise auf Indexdateien, `0x0002` Historien-Horizont als `u64`
-//! (`D-246`). Fehlt `0x0002`, stammt der Bestand von davor.
+//! (`D-246`), `0x0003` Historie je Sammlung (`D-249`, [`super::history`]). Fehlt `0x0002`, stammt
+//! der Bestand von davor.
 
+use super::history::{self, ColRef, Drops, HistoryEntry, HistoryPolicy, HistoryTable};
 use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::num::NonZeroU64;
@@ -84,8 +86,15 @@ pub(crate) const EXT_DERIVED_FILES: u16 = 0x0001;
 /// Historien-Horizont (`D-246`). Zwingend: Ein Leser, der ihn nicht fortschreibt, dürfte
 /// nicht verdichten.
 const EXT_HISTORY_FLOOR: u16 = 0x0002;
+/// Historie je Sammlung (`D-249`). Zwingend: Ein Leser, der sie nicht kennt, verwürfe die
+/// aufbewahrten Fassungen.
+const EXT_HISTORY_COLLECTIONS: u16 = 0x0003;
 /// Erweiterungen, die dieser Stand schreibt und versteht. Alle sind zwingend.
-const KNOWN_EXTENSIONS: &[u16] = &[EXT_DERIVED_FILES, EXT_HISTORY_FLOOR];
+const KNOWN_EXTENSIONS: &[u16] = &[
+    EXT_DERIVED_FILES,
+    EXT_HISTORY_FLOOR,
+    EXT_HISTORY_COLLECTIONS,
+];
 
 pub(super) fn corrupt(reason: impl Into<Box<str>>) -> ContextraError {
     ContextraError::SegmentCorrupt(Box::new(SegmentCorruptDetail {
@@ -430,6 +439,14 @@ impl ManifestV3 {
         <[u8; 8]>::try_from(value).map_or(None, |b| Some(u64::from_le_bytes(b)))
     }
 
+    /// Sammlungen mit eingeschalteter Historie (`D-249`).
+    pub(crate) fn history_table(&self) -> Result<HistoryTable> {
+        match self.extension(EXT_HISTORY_COLLECTIONS) {
+            Some(bytes) => history::decode(bytes),
+            None => Ok(HistoryTable::new()),
+        }
+    }
+
     /// Prüft Vorhandensein und Länge aller SSTables. Den Inhalt prüft der Leser je Block; den
     /// Digest braucht erst die Vollprüfung (`B-504`).
     ///
@@ -483,6 +500,10 @@ impl ManifestV3 {
             (
                 self.extension(EXT_HISTORY_FLOOR).is_none() || self.history_floor().is_some(),
                 "Historien-Horizont hat die falsche Länge",
+            ),
+            (
+                self.history_table().is_ok(),
+                "Historientabelle ist ungültig",
             ),
             (ascending(&ids), "SSTables nicht streng aufsteigend"),
             (ascending(&tags), "Erweiterungen nicht streng aufsteigend"),
@@ -826,6 +847,12 @@ pub(crate) struct ManifestEdit {
     extensions: Vec<(u16, Option<Vec<u8>>)>,
     /// Höchster Horizont der in diesem Schritt verworfenen Fassungen, 0 ohne Verwurf.
     history_floor: u64,
+    /// Verworfene Fassungen nach Sammlung (`D-249`).
+    drops: Drops,
+    /// Historie einschalten oder ändern (`Some`, mit dem Stand dabei) bzw. ausschalten.
+    history_settings: Vec<(ColRef, Option<HistoryPolicy>, u64)>,
+    /// Sammlungen, in denen dieser Schritt gelöscht hat, mit dem Stand der Löschung.
+    history_cuts: Vec<(ColRef, u64)>,
 }
 
 impl ManifestEdit {
@@ -896,6 +923,31 @@ impl ManifestEdit {
     /// Hebt den Historien-Horizont auf mindestens `seq`; er sinkt nie. 0 ändert nichts.
     pub(crate) fn history_floor(mut self, seq: u64) -> Self {
         self.history_floor = self.history_floor.max(seq);
+        self
+    }
+
+    /// Meldet verworfene Fassungen. Der Horizont der betroffenen Sammlung mit Historie steigt,
+    /// für alle anderen Schlüssel der des Stores.
+    pub(crate) fn history_drops(mut self, drops: Drops) -> Self {
+        self.drops = drops;
+        self
+    }
+
+    /// Schaltet die Historie einer Sammlung ein, ändert oder (`None`) beendet sie; `since` ist
+    /// der Stand beim Einschalten.
+    pub(crate) fn history_setting(
+        mut self,
+        col: ColRef,
+        policy: Option<HistoryPolicy>,
+        since: u64,
+    ) -> Self {
+        self.history_settings.push((col, policy, since));
+        self
+    }
+
+    /// Eine Löschung in `col` bei `seq`: Davor Überschriebenes hält keine Historie mehr.
+    pub(crate) fn history_cut(mut self, col: ColRef, seq: u64) -> Self {
+        self.history_cuts.push((col, seq));
         self
     }
 
@@ -1197,7 +1249,7 @@ impl ManifestStore {
         self.replace(next)
     }
 
-    fn apply(&self, edit: ManifestEdit, now_unix_ms: u64) -> Result<ManifestV3> {
+    fn apply(&self, mut edit: ManifestEdit, now_unix_ms: u64) -> Result<ManifestV3> {
         let refuse = |reason: String| Err(ContextraError::Internal(reason.into()));
         let mut next = self.current.clone();
         next.generation = next
@@ -1212,7 +1264,7 @@ impl ManifestStore {
         if before.saturating_sub(next.ssts.len()) != edit.removed.len() {
             return refuse("MANIFEST: zu entfernende SSTable ist nicht bekannt".into());
         }
-        for (witness, oldest_tombstone_unix_ms) in edit.added {
+        for (witness, oldest_tombstone_unix_ms) in std::mem::take(&mut edit.added) {
             let id = witness
                 .path
                 .file_name()
@@ -1264,7 +1316,7 @@ impl ManifestStore {
             }
             next.doc_dek = true;
         }
-        for (tag, value) in edit.extensions {
+        for (tag, value) in std::mem::take(&mut edit.extensions) {
             next.extensions.retain(|e| e.tag != tag);
             next.extensions.extend(value.map(|value| Extension {
                 tag,
@@ -1272,10 +1324,7 @@ impl ManifestStore {
                 value,
             }));
         }
-        if edit.history_floor > 0 {
-            let floor = edit.history_floor.max(next.history_floor().unwrap_or(0));
-            set_history_floor(&mut next.extensions, floor);
-        }
+        apply_history(&mut next, &edit)?;
         next.extensions.sort_by_key(|e| e.tag);
         Ok(next)
     }
@@ -1306,6 +1355,70 @@ impl ManifestStore {
             }
         }
     }
+}
+
+/// Führt Historieneinstellungen, Verwürfe und Löschschnitte eines Schritts nach.
+fn apply_history(next: &mut ManifestV3, edit: &ManifestEdit) -> Result<()> {
+    let mut table = next.history_table()?;
+    let mut global = edit
+        .history_floor
+        .max(edit.drops.other)
+        .max(next.history_floor().unwrap_or(0));
+    let changes = !edit.history_settings.is_empty()
+        || !edit.history_cuts.is_empty()
+        || !edit.drops.cols.is_empty();
+    for &(col, policy, since) in &edit.history_settings {
+        match (policy, table.get_mut(&col)) {
+            (Some(policy), Some(entry)) => entry.policy = policy,
+            (Some(policy), None) => {
+                if table.len() >= history::MAX_HISTORY_COLLECTIONS {
+                    return Err(ContextraError::invalid_input(
+                        "zu viele Sammlungen mit Historie",
+                    ));
+                }
+                table.insert(
+                    col,
+                    HistoryEntry {
+                        policy,
+                        since,
+                        cut: 0,
+                        floor: global,
+                    },
+                );
+            }
+            (None, _) => {
+                if let Some(entry) = table.remove(&col) {
+                    global = global.max(entry.floor);
+                }
+            }
+        }
+    }
+    for (col, &seq) in &edit.drops.cols {
+        match table.get_mut(col) {
+            Some(entry) => entry.floor = entry.floor.max(seq),
+            None => global = global.max(seq),
+        }
+    }
+    for &(col, seq) in &edit.history_cuts {
+        if let Some(entry) = table.get_mut(&col) {
+            entry.cut = entry.cut.max(seq);
+            entry.floor = entry.floor.max(seq);
+        }
+    }
+    if global > 0 {
+        set_history_floor(&mut next.extensions, global);
+    }
+    if changes {
+        next.extensions.retain(|e| e.tag != EXT_HISTORY_COLLECTIONS);
+        if !table.is_empty() {
+            next.extensions.push(Extension {
+                tag: EXT_HISTORY_COLLECTIONS,
+                flags: EXT_CRITICAL,
+                value: history::encode(&table)?,
+            });
+        }
+    }
+    Ok(())
 }
 
 fn set_history_floor(extensions: &mut Vec<Extension>, seq: u64) {

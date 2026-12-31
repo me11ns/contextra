@@ -5,8 +5,10 @@
 use super::config::CompactionConfig;
 use super::deadline::DeadlineClock;
 use super::merge_operator::MergeOperator;
+use super::retention::{KeyRetention, Retention, Step};
 use super::selection::TombstoneAge;
 use crate::catalog::state::ActiveGenerations;
+use crate::manifest::history::{self, Drops};
 use crate::manifest::v3::DurableFileWitness;
 use crate::sstable::{BlockCache, SstableBuilder, SstableReader};
 use crate::txn::SnapshotRegistry;
@@ -111,8 +113,10 @@ impl Drop for OutputGuard {
 struct MergeOutput {
     /// Die Ausgabe trägt noch Grabsteine oder Altfassungen.
     stale: bool,
-    /// Höchste verworfene Version (ST-00b).
-    history_floor: u64,
+    /// Höchste verworfene Version je Bereich (ST-00b, `D-249`).
+    drops: Drops,
+    /// Die Ausgabe trägt Fassungen, die nur die Historie hält.
+    held: bool,
     witness: DurableFileWitness,
 }
 
@@ -123,7 +127,7 @@ struct CompactionCommit {
     manifest: Option<crate::manifest::Manifest>,
     witness: DurableFileWitness,
     /// ST-00b: geht atomar mit dem Tausch ins `MANIFEST`.
-    history_floor: u64,
+    drops: Drops,
     output_guard: OutputGuard,
     sstables: Arc<crate::locking::lock_order::OrderedRwLock<Vec<Arc<SstableReader>>>>,
     read_view: Option<crate::read_view::ReadViewSlot>,
@@ -153,7 +157,7 @@ impl CompactionCommit {
             // Den Grabsteinstempel liefert `DR1-13`; 0 heißt bis dahin nur „keine Frist“.
             let mut edit = crate::manifest::ManifestEdit::default()
                 .add_sst(self.witness, self.new_reader.oldest_tombstone_ms())
-                .history_floor(self.history_floor);
+                .history_drops(self.drops);
             for path in &self.old_paths {
                 edit = edit.remove_file(path)?;
             }
@@ -223,6 +227,7 @@ impl CompactionCommit {
 }
 
 mod merge;
+pub(crate) use merge::superseded_on_disk;
 use merge::*;
 
 // ANCHOR[contextra-store:COMP-ENG-001]
@@ -602,7 +607,7 @@ impl CompactionEngine {
         &self,
         output_path: &std::path::Path,
         input_ssts: &[Arc<SstableReader>],
-        merged_stale: bool,
+        merged: &MergeOutput,
         is_full_compaction: bool,
     ) -> Result<Arc<SstableReader>> {
         let new_reader = Arc::new(
@@ -621,10 +626,14 @@ impl CompactionEngine {
             .map(|sst| sst.oldest_tombstone_ms())
             .filter(|ms| *ms != 0)
             .min();
-        let stamp = match (merged_stale, is_full_compaction) {
-            (true, _) => inherited.unwrap_or_else(|| self.deadline_clock.now_unix_ms().max(1)),
-            (false, false) => inherited.unwrap_or(0),
-            (false, true) => 0,
+        let now = self.deadline_clock.now_unix_ms().max(1);
+        let stamp = match (merged.stale, merged.held, is_full_compaction) {
+            (true, _, _) => inherited.unwrap_or(now),
+            // Gehaltene Historie ist nicht überfällig; die Frist beginnt neu, sonst schriebe jeder
+            // Lauf dieselbe Tabelle. Aus dem Fenster Gefallenes geht spätestens eine Frist später.
+            (false, true, _) => now,
+            (false, false, false) => inherited.unwrap_or(0),
+            (false, false, true) => 0,
         };
         new_reader.set_oldest_tombstone_ms(stamp);
         Ok(new_reader)
@@ -710,7 +719,7 @@ impl CompactionEngine {
                 .await?;
 
             let new_reader = self
-                .open_compacted_reader(&output_path, &input_ssts, merged.stale, is_full_compaction)
+                .open_compacted_reader(&output_path, &input_ssts, &merged, is_full_compaction)
                 .await?;
 
             // Catalog mutations serialize publication, while the SSTables write lock covers only RAM work.
@@ -730,7 +739,7 @@ impl CompactionEngine {
                 catalog_guard,
                 manifest: self.manifest.clone(),
                 witness: merged.witness,
-                history_floor: merged.history_floor,
+                drops: merged.drops,
                 output_guard,
                 sstables: Arc::clone(sstables),
                 read_view: self.read_view.clone(),
@@ -891,7 +900,7 @@ impl CompactionEngine {
             cancel_token,
         )
         .await
-        .map(|merged| merged.history_floor)
+        .map(|merged| merged.drops.max())
     }
 
     async fn merge_to_witness(
@@ -1048,7 +1057,7 @@ impl CompactionEngine {
                                 item.seq,
                                 item.tx,
                                 marks_stale,
-                                false,
+                                Written::Merged,
                             )
                             .await?;
                     }
@@ -1056,7 +1065,7 @@ impl CompactionEngine {
                         raise_history_floor,
                     } => {
                         if let Some(seq) = raise_history_floor {
-                            writer.raise_history_floor(seq);
+                            writer.raise_history_floor(&item.key, seq);
                         }
                     }
                     VersionDecision::Merge => {}
@@ -1088,8 +1097,9 @@ impl CompactionEngine {
             VersionDecision::Drop {
                 raise_history_floor,
             } => {
-                if let Some(seq) = raise_history_floor {
-                    writer.raise_history_floor(seq);
+                let step = state.step;
+                if let Some(seq) = raise_history_floor.filter(|_| step.records_drop) {
+                    writer.raise_history_floor(&item.key, seq);
                 }
                 // Retention-Drop lässt last_key/floor unverändert; Filter-Drops
                 // (Grabstein-GC, Altgeneration, Löschgate) markieren den Schlüssel.
@@ -1110,8 +1120,18 @@ impl CompactionEngine {
                     state.floor_emitted = true;
                     state.floor_version_seq = entry.raw_seq;
                 }
+                // Alte Generation, die nur die Historie hält, ist nicht überfällig.
+                let step = state.step;
+                let marks_stale = marks_stale && (entry.is_tombstone || !step.held);
                 writer
-                    .write_entry(&item.key, &item.value, item.seq, item.tx, marks_stale, true)
+                    .write_entry(
+                        &item.key,
+                        &item.value,
+                        item.seq,
+                        item.tx,
+                        marks_stale,
+                        Written::Version { held: step.held },
+                    )
                     .await?;
             }
             VersionDecision::Merge => {}
@@ -1150,6 +1170,12 @@ impl CompactionEngine {
         // Schnappschuss der aktiven Generationen vor der Schleife (`B-599`): Blattsperre fällt
         // sofort vor jedem `.await`.
         let active_gens = self.active_generations.read().clone();
+        let retention = Retention::new(
+            self.manifest.as_ref(),
+            min_snapshot_seq,
+            self.snapshot_registry.min_reader_seqno(),
+            self.snapshot_registry.min_active_seqno(),
+        );
         let ctx = VersionContext {
             min_snapshot_seq,
             is_full_compaction,
@@ -1160,6 +1186,8 @@ impl CompactionEngine {
         };
 
         let mut state = MergeLoopState::default();
+        // Eigener Merker: `last_key` rückt bei verworfenen Fassungen nicht vor.
+        let mut rule_key: Option<bytes::Bytes> = None;
         let mut processed_count = 0usize;
 
         while let Some(item) = cursor.pop() {
@@ -1172,7 +1200,22 @@ impl CompactionEngine {
             if state.last_key.as_ref() != Some(&item.key) {
                 state.floor_emitted = false;
             }
+            if rule_key.as_ref() != Some(&item.key) {
+                rule_key = Some(item.key.clone());
+                state.rule = Some(retention.key(&item.key));
+            }
             let entry = VersionEntry::from_item(&item);
+            let Some(rule) = state.rule.as_mut() else {
+                return Err(contextra_types::ContextraError::Internal(
+                    "Verdichtung ohne Verwerfregel".into(),
+                ));
+            };
+            let step = rule.observe(entry.raw_seq, entry.is_tombstone);
+            state.step = step;
+            let ctx = VersionContext {
+                min_snapshot_seq: step.floor,
+                ..ctx
+            };
             let next_entry = cursor.peek().map(VersionEntry::from_item);
             let has_tombstone = next_entry.is_some_and(|n| n.key == entry.key)
                 && cursor.has_tombstone_for_key(entry.key);
@@ -1197,7 +1240,7 @@ impl CompactionEngine {
                     state.last_key = Some(item.key.clone());
                     state.floor_emitted = true;
                     state.floor_version_seq = entry.raw_seq;
-                    writer.raise_history_floor(entry.raw_seq);
+                    writer.raise_history_floor(&item.key, entry.raw_seq);
                 }
                 MergeAttempt::FailedKeep => {
                     let effective = decide_version(

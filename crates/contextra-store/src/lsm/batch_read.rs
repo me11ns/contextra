@@ -7,6 +7,7 @@
 use super::engine::LsmStorage;
 use super::ops::read::ensure_history;
 use super::validate_key;
+use crate::manifest::HistoryFloors;
 use crate::memtable::MemTable;
 use crate::sstable::SstableReader;
 use bytes::Bytes;
@@ -31,7 +32,7 @@ pub struct BatchReader {
     /// Neueste zuerst.
     ssts: Vec<Arc<SstableReader>>,
     /// Horizont beim Öffnen; die gezogenen Handles verlieren danach nichts.
-    history_floor: u64,
+    history_floors: HistoryFloors,
     gate: Arc<crate::erasure::gate::StoreGate>,
     key_registry: Option<Arc<parking_lot::Mutex<SubjectKeyStore>>>,
     seq: u64,
@@ -49,7 +50,7 @@ impl LsmStorage {
                 .cloned()
                 .collect(),
             ssts: view.sstables.clone(),
-            history_floor: self.manifest.history_floor(),
+            history_floors: self.manifest.history_floors(),
             gate: Arc::clone(self.erasure.gate_ref()),
             key_registry: self.key_registry.as_ref().map(|r| r.store()),
             seq: (max_seq & !TOMBSTONE_BIT).min(visible),
@@ -106,8 +107,8 @@ impl BatchReader {
             }
         });
 
-        if !pending.is_empty() {
-            ensure_history(self.history_floor, self.seq)?;
+        for (_, key) in &pending {
+            ensure_history(self.history_floors.for_key(key), self.seq)?;
         }
         for sst in &self.ssts {
             if pending.is_empty() {

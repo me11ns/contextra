@@ -386,7 +386,9 @@ Die Fassade liest und sucht an einer genannten `CommitSeq`. Alle Signale, Filter
 - **Aus:** `L-4` und `INV-DELETE-5` gelten auch für überschriebene Fassungen. Ein Pin oder Checkpoint geht der Löschfrist nicht vor.
 - **Ein:** Überschriebene Fassungen bleiben nach **Zeitfenster** oder **benanntem Checkpoint** erhalten, dauerhaft über Neustart und Verdichtung; ein Pin oder Checkpoint geht hier der Löschfrist vor. Fällt eine Fassung aus beidem, gilt die Löschfrist wieder.
 - Außerhalb des Aufbewahrten darf die Verdichtung Fassungen entfernen; die Abfrage meldet den Stand dann als nicht verfügbar.
-- Die Ausnahme gilt nie für Zurückgezogenes oder ausdrücklich Gelöschtes. Bis die Einstellung gebaut ist, hat keine Sammlung Historie und `L-4` gilt überall; kein bestehender Test wird angepasst.
+- Die Ausnahme gilt nie für Zurückgezogenes oder ausdrücklich Gelöschtes. Kein bestehender Test wird angepasst.
+- **Stand (`D-249`):** Der Speicherkern führt die Einstellung. Engine und Fassade bieten sie noch nicht an (`B-1233`), dort hat keine Sammlung Historie.
+- Ein `erase` verwirft die bisherige Historie der betroffenen Sammlung ganz (`D-249` Nr. 5); enger wird das mit `B-599e`.
 - Regeln aus dem früheren Entwurf `contextra-storage` (geprüft 2026-12-30): Die Löschsperre gilt unabhängig vom abgefragten Stand. `erase` geht Pins und Checkpoints vor, nur ein Legal Hold blockiert. Der Verwerf-Horizont ist dauerhaft. Holds der ganzen Zweigfamilie werden vor dem ersten Sperren geprüft. Eine Quittung stammt nie aus Konstanten, sondern aus der ausgeführten Prüfung.
 
 ### 11.5 Löschen geht vor Historie (Soll)

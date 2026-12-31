@@ -1267,6 +1267,7 @@ impl LsmStorage {
             #[cfg(feature = "fault-injection")]
             faults: crate::wal::WalFaults::default(),
         })?;
+        manifest.attach_time_index(pipeline.time_index());
         Ok((pipeline, sealed_wal_paths))
     }
 

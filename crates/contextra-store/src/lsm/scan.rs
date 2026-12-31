@@ -4,6 +4,7 @@
 
 use super::merge::{KeyRange, MergeScan, OwnedKeyRange, Version, Visibility, MEMTABLE_BATCH};
 use super::*;
+use crate::manifest::HistoryFloors;
 use crate::memtable::is_valid_range_bounds;
 use contextra_ports::gate::ReadGate;
 use contextra_types::{Result, TOMBSTONE_BIT};
@@ -145,9 +146,9 @@ fn build_borrowing_scan_sync(
     start: Bound<&[u8]>,
     end: Bound<&[u8]>,
     gate: std::sync::Arc<crate::erasure::gate::StoreGate>,
-    history_floor: u64,
+    history_floors: HistoryFloors,
 ) -> Result<BorrowingScan> {
-    super::ops::read::ensure_history(history_floor, vis.snapshot_seq)?;
+    super::ops::read::ensure_history(history_floors.for_range(start, end), vis.snapshot_seq)?;
     let range = OwnedKeyRange::from_borrowed(KeyRange { start, end });
     let merge = if is_valid_range_bounds(start, end) {
         MergeScan::new(
@@ -294,7 +295,10 @@ impl LsmStorage {
                 end,
             )
         };
-        super::ops::read::ensure_history(self.manifest.history_floor(), vis.snapshot_seq)?;
+        super::ops::read::ensure_history(
+            self.manifest.history_floors().for_range(start, end),
+            vis.snapshot_seq,
+        )?;
 
         let mut merge = MergeScan::new(
             KeyRange { start, end },
@@ -394,7 +398,7 @@ impl LsmStorage {
             start,
             end,
             std::sync::Arc::clone(self.erasure.gate_ref()),
-            self.manifest.history_floor(),
+            self.manifest.history_floors(),
         )
     }
 }

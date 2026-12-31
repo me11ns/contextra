@@ -7,11 +7,13 @@
 #![deny(clippy::cast_possible_truncation)]
 
 mod artifacts;
+pub(crate) mod history;
 pub(crate) mod v3;
 
 use std::collections::BTreeSet;
+use std::ops::Bound;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use contextra_ports::Clock;
@@ -19,9 +21,60 @@ use contextra_types::{CommitSeq, ContextraError, PoisonCauseKind, ProfileId, Res
 
 use crate::io_seam::StoreIo;
 use crate::locking::lock_order::{ranked, RANK_MANIFEST_MUTEX};
+use crate::time_index::TimeIndex;
 
 pub use artifacts::{FusedFlushArtifacts, SegmentRef};
+pub(crate) use history::{ColRef, Drops, HistoryTable};
+pub use history::{
+    HistoryPolicy, MAX_HISTORY_COLLECTIONS, MAX_HISTORY_VERSIONS, MAX_HISTORY_WINDOW,
+};
 pub(crate) use v3::{ManifestEdit, WalPosition};
+
+/// Historien-Horizonte je Bereich (`D-246`, `D-249`).
+#[derive(Debug, Clone)]
+pub(crate) struct HistoryFloors {
+    global: u64,
+    table: Option<Arc<HistoryTable>>,
+}
+
+impl HistoryFloors {
+    pub(crate) fn for_key(&self, key: &[u8]) -> u64 {
+        match &self.table {
+            Some(table) => history::collection_of(key)
+                .and_then(|col| table.get(&col))
+                .map_or(self.global, |entry| entry.floor),
+            None => self.global,
+        }
+    }
+
+    /// Für einen Bereich: liegt er in einer Sammlung, deren Wert, sonst der höchste aller.
+    pub(crate) fn for_range(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> u64 {
+        let Some(table) = &self.table else {
+            return self.global;
+        };
+        let inside = |bound: Bound<&[u8]>| match bound {
+            Bound::Included(key) | Bound::Excluded(key) => history::collection_of(key),
+            Bound::Unbounded => None,
+        };
+        // Das Ende eines Scans über die ganze Sammlung liegt knapp hinter ihrem Präfix.
+        let ends_with = |col| match end {
+            Bound::Excluded(key) => {
+                let mut successor = history::key_prefix(col);
+                if let Some(last) = successor.last_mut() {
+                    *last = last.saturating_add(1);
+                }
+                key == successor.as_slice()
+            }
+            Bound::Included(_) | Bound::Unbounded => false,
+        };
+        match inside(start) {
+            Some(a) if inside(end) == Some(a) || ends_with(a) => {
+                table.get(&a).map_or(self.global, |e| e.floor)
+            }
+            _ => table.values().map(|e| e.floor).fold(self.global, u64::max),
+        }
+    }
+}
 
 const NANOS_PER_MS: u64 = 1_000_000;
 
@@ -93,6 +146,7 @@ pub(crate) struct ManifestState {
     artifacts: Arc<FusedFlushArtifacts>,
     /// Bis hierhin bilden die Segmente die Sichten vollständig ab.
     artifacts_seq: CommitSeq,
+    history: Arc<HistoryTable>,
 }
 
 impl ManifestState {
@@ -101,7 +155,9 @@ impl ManifestState {
             Some(bytes) => artifacts::decode(bytes)?,
             None => (CommitSeq::ZERO, FusedFlushArtifacts::default()),
         };
+        let history = Arc::new(manifest.history_table()?);
         Ok(Self {
+            history,
             manifest: Arc::new(manifest),
             artifacts: Arc::new(artifacts),
             artifacts_seq,
@@ -147,6 +203,11 @@ impl ManifestState {
     /// Siehe [`v3::ManifestV3::history_floor`].
     pub(crate) fn history_floor(&self) -> Option<u64> {
         self.manifest.history_floor()
+    }
+
+    /// Sammlungen mit eingeschalteter Historie.
+    pub(crate) fn history(&self) -> &Arc<HistoryTable> {
+        &self.history
     }
 
     /// Obere Schranke der Segmentkette.
@@ -242,6 +303,10 @@ struct Inner {
     confirmed_wal: Arc<ConfirmedWal>,
     /// Geltender Historien-Horizont (`D-246`), ohne Lock für die Lesewege. Wächst nur.
     history_floor: AtomicU64,
+    /// Ob irgendeine Sammlung Historie führt: Ohne sie kostet der Leseweg nichts.
+    has_history: AtomicBool,
+    /// Zeit→Sequenz für das Aufbewahrungsfenster; fehlt ohne Pipeline (nur Tests).
+    time_index: OnceLock<Arc<parking_lot::RwLock<TimeIndex>>>,
 }
 
 impl std::fmt::Debug for Manifest {
@@ -360,8 +425,11 @@ impl Manifest {
     ) -> Result<Self> {
         let state = ManifestState::new(store.current().clone())?;
         let history_floor = AtomicU64::new(state.history_floor().unwrap_or(0));
+        let has_history = AtomicBool::new(!state.history.is_empty());
         Ok(Self {
             inner: Arc::new(Inner {
+                has_history,
+                time_index: OnceLock::new(),
                 #[cfg(any(test, feature = "test-hooks"))]
                 io: access.io,
                 dir: access.dir,
@@ -393,6 +461,39 @@ impl Manifest {
     /// Unterhalb dieser Sequenz können Fassungen verworfen sein (`D-246`).
     pub(crate) fn history_floor(&self) -> u64 {
         self.inner.history_floor.load(Ordering::Acquire)
+    }
+
+    /// Aktueller Stand der Horizonte, für Leser, die ihn festhalten.
+    pub(crate) fn history_floors(&self) -> HistoryFloors {
+        let table = self
+            .inner
+            .has_history
+            .load(Ordering::Acquire)
+            .then(|| Arc::clone(&self.inner.state.read().history));
+        HistoryFloors {
+            global: self.history_floor(),
+            table,
+        }
+    }
+
+    /// Verbindet den Zeitindex der Pipeline mit dem Aufbewahrungsfenster.
+    pub(crate) fn attach_time_index(&self, time_index: Arc<parking_lot::RwLock<TimeIndex>>) {
+        // Ein Store hängt seinen Zeitindex genau einmal an.
+        self.inner.time_index.get_or_init(|| time_index);
+    }
+
+    /// Höchste Sequenz, die vor `window_ms` schon festgeschrieben war; 0, wenn keine.
+    pub(crate) fn seq_before_window(&self, window_ms: u64) -> u64 {
+        let cutoff = self
+            .inner
+            .deadline_clock
+            .now_unix_ms()
+            .saturating_sub(window_ms);
+        self.inner
+            .time_index
+            .get()
+            .and_then(|index| index.read().resolve_at_or_before(cutoff))
+            .map_or(0, |seq| seq.as_u64())
     }
 
     /// Legt beim Öffnen den Horizont eines Bestands ohne Feld fest; `seq` ist sein letzter Stand.
@@ -454,7 +555,9 @@ impl Manifest {
         self.inner
             .history_floor
             .fetch_max(state.history_floor().unwrap_or(0), Ordering::AcqRel);
+        let has_history = !state.history.is_empty();
         *self.inner.state.write() = state;
+        self.inner.has_history.store(has_history, Ordering::Release);
         drop(store);
         #[cfg(all(not(contextra_loom), any(test, feature = "test-hooks")))]
         if let Some(ledger) = self.inner.io.file_ledger() {

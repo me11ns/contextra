@@ -80,6 +80,7 @@ pub mod config;
 pub(crate) mod doc_keys;
 pub(crate) mod engine;
 pub(crate) mod guard;
+mod history;
 mod keys;
 pub(crate) mod lifetime;
 mod validate;
@@ -102,6 +103,7 @@ pub use crate::wal::mfw5::{repair_wal, OpenReport, WalTailLossReport, WalTailPol
 pub use batch_read::BatchReader;
 pub use config::{DurabilityMode, LsmConfig, RecoveryPolicy};
 pub use doc_keys::DocumentCrypto;
+pub use history::HistoryUsage;
 pub(crate) mod health;
 pub use catalog_state::{SourceRecord, SourceState};
 pub use engine::{LsmStorage, StorageHealth, STORE_CLOSED_MSG};

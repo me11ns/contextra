@@ -24,7 +24,7 @@ Flush, Verdichtung und der Flush des Löschlaufs verwerfen Fassungen unterhalb d
 
 Die Grenze gilt für den ganzen Store, nicht je Schlüssel: Ein Leser darunter bekommt `SnapshotExpired`, auch wenn sein Schlüssel nie überschrieben wurde oder eine neuere Tabelle ihn beantworten könnte. Gewöhnliche Flushes und Verdichtungen lassen die Grenze nie über einen Pin steigen. Löschschnitt und überfällige Löschfrist gehen Pins vor (SPEC §11.5): Verwerfen sie dabei Fassungen, steht auch das dauerhaft in der Grenze, und ein Checkpoint darunter meldet für **alle** Schlüssel `SnapshotExpired`.
 
-Für die Historie je Sammlung (`D-248`) reicht ein Wert je Store nicht: Überschreibungen in Sammlungen ohne Historie heben die Grenze auch für die anderen. `B-599c` muss sie deshalb je Bereich führen (neue Erweiterungskennung; `0x0002` bleibt die Obergrenze für alles ohne eigenen Wert).
+Für die Historie je Sammlung (`D-248`) reicht ein Wert je Store nicht: Überschreibungen in Sammlungen ohne Historie heben die Grenze auch für die anderen. `B-599c` muss sie deshalb je Bereich führen (neue Erweiterungskennung; `0x0002` bleibt die Obergrenze für alles ohne eigenen Wert). Umgesetzt mit `D-249`.
 
 ## Abnahme
 

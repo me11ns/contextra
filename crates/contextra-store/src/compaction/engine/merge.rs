@@ -151,6 +151,7 @@ impl<'a> VersionEntry<'a> {
 }
 
 /// Unveränderliche Rahmenbedingungen der reinen Versionsentscheidung.
+#[derive(Clone, Copy)]
 pub(super) struct VersionContext<'a> {
     pub(super) min_snapshot_seq: u64,
     pub(super) is_full_compaction: bool,
@@ -243,6 +244,10 @@ pub(super) fn decide_version(
 /// Laufender Schlüssel- und Floor-Zustand innerhalb der k-Wege-Merge-Schleife.
 #[derive(Default)]
 pub(super) struct MergeLoopState {
+    /// Verwerfregel des laufenden Schlüssels.
+    pub(super) rule: Option<KeyRetention>,
+    /// Regel für die laufende Fassung.
+    pub(super) step: Step,
     pub(super) last_key: Option<bytes::Bytes>,
     pub(super) floor_emitted: bool,
     pub(super) floor_version_seq: u64,
@@ -257,11 +262,21 @@ pub(super) enum MergeAttempt {
 }
 
 /// Teil 3 der Compaction-Pipeline: Ausgabe-Schreiber mit I/O-Drosselung und `ST-00b`-Buchführung.
+/// Herkunft eines geschriebenen Eintrags.
+pub(super) enum Written {
+    /// Ergebnis des Merge-Operators.
+    Merged,
+    /// Unveränderte Fassung; `held`, wenn nur die Historie sie hält.
+    Version { held: bool },
+}
+
 pub(super) struct MergeWriter {
     pub(super) builder: SstableBuilder,
     pub(super) io_bucket: crate::io_budget::TokenBucket,
-    pub(super) history_floor: u64,
+    pub(super) drops: Drops,
     pub(super) stale: bool,
+    /// Die Ausgabe trägt Fassungen, die nur die Historie hält.
+    pub(super) held: bool,
     pub(super) written_key: Option<bytes::Bytes>,
 }
 
@@ -280,8 +295,9 @@ impl MergeWriter {
         Ok(Self {
             builder,
             io_bucket,
-            history_floor: 0,
+            drops: Drops::default(),
             stale: false,
+            held: false,
             written_key: None,
         })
     }
@@ -293,12 +309,17 @@ impl MergeWriter {
         seq: u64,
         tx: u64,
         marks_stale: bool,
-        track_written_key: bool,
+        written: Written,
     ) -> Result<()> {
+        let (track_written_key, held) = match written {
+            Written::Merged => (false, false),
+            Written::Version { held } => (true, held),
+        };
         let entry_bytes = (key.len() + value.len() + 16) as u64;
         self.builder.add(key, value, seq, tx).await?;
         let dup_key = track_written_key && self.written_key.as_ref() == Some(key);
-        self.stale |= marks_stale || dup_key;
+        self.stale |= marks_stale || (dup_key && !held);
+        self.held |= held;
         if track_written_key {
             self.written_key = Some(key.clone());
         }
@@ -306,16 +327,40 @@ impl MergeWriter {
         Ok(())
     }
 
-    pub(super) fn raise_history_floor(&mut self, seq: u64) {
-        self.history_floor = self.history_floor.max(seq);
+    pub(super) fn raise_history_floor(&mut self, key: &[u8], seq: u64) {
+        self.drops.add(history::collection_of(key), seq);
     }
 
     pub(super) fn finish(self) -> Result<MergeOutput> {
         let (_metadata, witness) = self.builder.finish_durable()?;
         Ok(MergeOutput {
-            history_floor: self.history_floor,
+            drops: self.drops,
             stale: self.stale,
+            held: self.held,
             witness,
         })
     }
+}
+
+/// Zahl und Bytes der überschriebenen Fassungen von `col` in `ssts`, über alle Tabellen hinweg.
+pub(crate) async fn superseded_on_disk(
+    ssts: &[Arc<SstableReader>],
+    col: history::ColRef,
+) -> Result<(u64, u64)> {
+    let mut cursor = MergeCursor::open(ssts).await?;
+    let mut last_key: Option<bytes::Bytes> = None;
+    let (mut versions, mut bytes) = (0u64, 0u64);
+    while let Some(item) = cursor.pop() {
+        if history::collection_of(&item.key) == Some(col) {
+            if last_key.as_ref() == Some(&item.key) {
+                versions = versions.saturating_add(1);
+                let size = item.key.len().saturating_add(item.value.len());
+                bytes = bytes.saturating_add(u64::try_from(size).unwrap_or(u64::MAX));
+            } else {
+                last_key = Some(item.key.clone());
+            }
+        }
+        cursor.advance(item.source_idx).await?;
+    }
+    Ok((versions, bytes))
 }

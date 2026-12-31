@@ -11,6 +11,7 @@ mod selection;
 mod tests;
 
 pub use config::*;
+pub(crate) use engine::superseded_on_disk;
 pub use engine::*;
 pub use merge_operator::*;
 pub use retention::*;

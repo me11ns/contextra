@@ -584,7 +584,19 @@ impl StoreErasureKernel {
 
         if first_start {
             let filter = build_filter(&self.gate, &self.collapse_snapshot());
-            erase_wal_cut(self.deps_ref()?, &self.gate, &filter, None, &self.pending).await?;
+            let scopes = hold_checks
+                .iter()
+                .map(|(_, plan)| plan.keys.clone())
+                .collect();
+            erase_wal_cut(
+                self.deps_ref()?,
+                &self.gate,
+                &filter,
+                None,
+                scopes,
+                &self.pending,
+            )
+            .await?;
         }
 
         let (clear_hashes, drop_hold_gates) = self.collect_unheld_restricted_gates().await?;
@@ -2049,7 +2061,15 @@ impl ErasureKernel for StoreErasureKernel {
 
             // Phase 3: WAL-Schnitt nur, wenn alle SSTables durch sind (§7.4)
             let (wal_dropped, wal_freed) = if next_cursor.is_none() {
-                erase_wal_cut(deps, &self.gate, &filter, Some(&scope.keys), &self.pending).await?
+                erase_wal_cut(
+                    deps,
+                    &self.gate,
+                    &filter,
+                    Some(&scope.keys),
+                    vec![scope.keys.clone()],
+                    &self.pending,
+                )
+                .await?
             } else {
                 (0, 0)
             };

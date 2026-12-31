@@ -5,10 +5,10 @@
 use super::super::guard::LsmState;
 use super::super::{MemTable, SstableBuilder, SstableReader};
 use crate::compaction::deadline::Staleness;
-use crate::compaction::retention::retain_memtable_versions;
+use crate::compaction::retention::{retain_memtable_versions, Retention};
 use crate::compaction::OutputGuard;
 use crate::erasure::pending::PendingDelete;
-use crate::manifest::ManifestEdit;
+use crate::manifest::{history, Drops, ManifestEdit};
 pub(crate) use crate::segments::{write_fused_artifacts, ChainBase, SegmentWriteTarget};
 use crate::wal::mfw5::WalCheckpoint;
 use bytes::Bytes;
@@ -178,7 +178,7 @@ struct BuiltFlushSstable {
     output_guard: OutputGuard,
     witness: DurableFileWitness,
     stamp: u64,
-    history_floor: u64,
+    drops: Drops,
 }
 
 /// Sammelt alle Einträge aus den eingefrorenen MemTables geordnet nach Schlüssel.
@@ -201,7 +201,7 @@ fn filter_memtable_versions_sync(
     key: &[u8],
     mut versions: Vec<(Bytes, u64, u64)>,
     filter: Option<&crate::erasure::filter::EraseFilter>,
-    floor_seq: u64,
+    retention: &Retention,
     staleness: &mut Staleness,
 ) -> (Vec<(Bytes, u64, u64)>, u64) {
     if let Some(filter) = filter {
@@ -213,7 +213,7 @@ fn filter_memtable_versions_sync(
             return (versions, 0);
         }
     }
-    let (retained, dropped) = retain_memtable_versions(versions, floor_seq);
+    let (retained, dropped) = retain_memtable_versions(versions, retention.key(key));
     staleness.observe(
         key,
         retained.len(),
@@ -232,7 +232,13 @@ async fn build_flush_sstable(
 ) -> Result<BuiltFlushSstable> {
     let storage = &ctx.deps;
     let floor_seq = storage.snapshot_registry.min_active_seqno();
-    let mut history_floor = 0u64;
+    let retention = Retention::new(
+        Some(&storage.manifest),
+        floor_seq,
+        storage.snapshot_registry.min_reader_seqno(),
+        floor_seq,
+    );
+    let mut drops = Drops::default();
     let key_map = collect_memtable_versions(to_flush);
 
     let output_guard = OutputGuard::new(Arc::clone(storage.io.vfs()), sst_path.clone());
@@ -261,13 +267,13 @@ async fn build_flush_sstable(
             k.as_ref(),
             versions,
             filter_opt.as_ref(),
-            floor_seq,
+            &retention,
             &mut staleness,
         );
         if retained.is_empty() {
             continue;
         }
-        history_floor = history_floor.max(dropped);
+        drops.add(history::collection_of(k.as_ref()), dropped);
         for (v, seq, tx) in retained {
             builder.add(&k, &v, seq, tx).await?;
         }
@@ -302,7 +308,7 @@ async fn build_flush_sstable(
         output_guard,
         witness,
         stamp,
-        history_floor,
+        drops,
     })
 }
 
@@ -338,7 +344,7 @@ async fn build_and_commit_flush_sstable(
 
     let edit = ManifestEdit::default()
         .add_sst(built.witness, built.stamp)
-        .history_floor(built.history_floor)
+        .history_drops(built.drops)
         .checkpoint(wal_checkpoint)
         .artifacts(cut_seq, &artifacts)?;
 

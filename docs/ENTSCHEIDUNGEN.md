@@ -62,6 +62,7 @@ Eine Datei je Entscheidung unter `docs/entscheidungen/`. Kennung suchen: `tools/
 | [`D-246`](entscheidungen/D-246-historiengrenze.md) | Historiengrenze dauerhaft im MANIFEST (Erweiterung `0x0002`) | gilt |
 | [`D-247`](entscheidungen/D-247-verzweigung.md) | Verzweigung als eigene, kopierte Sammlung; Löschen familienweit; Formatgate | gilt |
 | [`D-248`](entscheidungen/D-248-modularer-aufbau.md) | Modularer Aufbau, Rückholung der Fähigkeiten, Historie je Sammlung | gilt |
+| [`D-249`](entscheidungen/D-249-aufbewahrung.md) | Historie je Sammlung im Speicherkern: Fenster, Pins, Grenze je Sammlung, Löschen gewinnt | gilt |
 
 Ältere Kennungen (`D-01`…`D-179`, `E-xx`, `W-xx`, `PA-xx`): [`00-historische-kennungen.md`](entscheidungen/00-historische-kennungen.md). Ihre Herleitungstexte sind entfernt, der verbindliche Wortlaut steht in der SPEC.
 
