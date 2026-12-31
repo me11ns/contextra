@@ -120,6 +120,8 @@ Abhängigkeiten zeigen in denselben oder einen niedrigeren Ring (`INV-LAYER-1`).
 4. Wer Daten hält, nimmt an `erase` und Löschfrist teil; ohne Löschtest wird das Modul nicht übernommen.
 5. Abnahme: baut allein, mit und ohne Feature; Tests grün; Eintrag in `capabilities.toml` und `docs/WORKSPACE_MAP.md`.
 
+Ist: `graph` (`contextra-graph`, `B-1237`) hinter dem Feature `graph`, rein im Arbeitsspeicher; dauerhaft sind nur die Relationen im Kern (`D-202`), Löschtest `graph_loeschen`. Die übrigen Module sind Soll.
+
 Nicht zurückgeholt werden `erasure`, `audit-export`, `avv-generator` und `license`. Was das Löschen braucht, etwa das Zweigregister und der Löschfächer (§11.7), liegt im Kern.
 
 ---
@@ -216,7 +218,7 @@ Reihenfolge beim Öffnen: `.dirlock` → Dateisystemprüfung → Schlüssel → 
 
 ### 5.4 Löschfrist im Kern (`D-227`)
 
-Die Frist zählt ab der Wanduhrzeit des Retire-Commits, auch über Neustarts; die Fristuhr läuft nie zurück. Grabsteine und überschriebene Fassungen verschwinden durch Verdichtung nach 7 Tagen, in `Regulated` nach 24 Stunden. Ohne laufenden Prozess gibt es keine Zusage. Überschriebene Fassungen in Sammlungen mit eingeschalteter Historie sind davon nach §11.4 ausgenommen (**Soll**). Die alte Generation nach `CompactCutover` erfasst die Frist nicht (`B-599`).
+Die Frist zählt ab der Wanduhrzeit des Retire-Commits, auch über Neustarts; die Fristuhr läuft nie zurück. Grabsteine und überschriebene Fassungen verschwinden durch Verdichtung nach 7 Tagen, in `Regulated` nach 24 Stunden. Ohne laufenden Prozess gibt es keine Zusage. Überschriebene Fassungen in Sammlungen mit eingeschalteter Historie sind davon nach §11.4 ausgenommen (im Speicherkern umgesetzt, `D-249`; Engine und Fassade: `B-1233`). Die alte Generation nach `CompactCutover` erfasst die Frist nicht (`B-599`).
 
 ### 5.5 Migration
 
@@ -380,7 +382,7 @@ Die Fassade liest und sucht an einer genannten `CommitSeq`. Alle Signale, Filter
 
 **Ist der Engine (`B-749g`):** Die Zeit ist die Commit-Zeit der Store-Uhr in Unix-Millisekunden, monoton geklemmt; die Zuordnung gilt je Store. Vor dem ersten Commit: `NoStateAtTime` (Klasse `NotFound`). Zwischen erstem Commit und Anlage eines Dokuments ist es `NotFound`, die Suche ist leer. Eine Zeit nach dem letzten Commit liest den jüngsten Stand.
 
-### 11.4 Historie je Sammlung und Aufbewahrung (Soll)
+### 11.4 Historie je Sammlung und Aufbewahrung (Speicherkern Ist, sonst Soll)
 
 - Historie ist **je Sammlung wählbar, Standard aus**. Die Einstellung ist dauerhaft.
 - **Aus:** `L-4` und `INV-DELETE-5` gelten auch für überschriebene Fassungen. Ein Pin oder Checkpoint geht der Löschfrist nicht vor.

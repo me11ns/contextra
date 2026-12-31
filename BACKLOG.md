@@ -18,7 +18,7 @@ Was jetzt begonnen werden kann: `python3 tools/backlog.py` (ein Crate: `python3 
 
 | Stufe | Aufträge | Fertig, wenn |
 | --- | --- | --- |
-| **1 Zeitreise** | `B-599c`, `B-749m`, `B-749h`, `B-749j`, `B-794`, Zweige (`D-247`); Vergleich `B-1229` | die Fälle A bis D aus `evidence/2026-12-30-zeitreise-31-10/` sind auf `main` prüfende, grüne Tests; Termin 2027-02-28 |
+| **1 Zeitreise** | `B-1233`, `B-749m`, `B-749h`, `B-749j`, `B-794`, Zweige (`D-247`); Vergleich `B-1229` | die Fälle A bis D aus `evidence/2026-12-30-zeitreise-31-10/` sind auf `main` prüfende, grüne Tests; Termin 2027-02-28 |
 | **2 Gedächtnis** | Herkunft (`Observation`, `Origin`), `B-1237`, `B-1238`, `B-1239`; vorher vergleichbare Arbeiten prüfen | ein Beispiel spielt eine Entscheidung mit dem damaligen Wissen nach |
 
 Offene P0 gehen jeder Stufe vor, auch im ruhenden Server-Code.
@@ -57,6 +57,33 @@ Regeln für jedes Modul: `SPEC §3.2`. Quellen sind Teilequellen, keine Vorlage 
 | `B-33` | P4 | Windows und macOS für Bibliothek und CLI in der CI, ohne Zusage; Fuzzing und Sanitizer wöchentlich. | `B-1213` | `R-11` | Ungeprüft |
 | `B-38` | P4 | `tools/cc/gate.sh` über `tools/cc/iso.sh` leiten, sobald der Speicherbedarf der Workspace-Läufe gemessen ist. | — | `D-194` | Soll |
 | `B-49` | P4 | Colab-Lauf (`colab_bench.py`: `kompat`, `bench`) einmal vollständig grün, Befunde in die Crate-Backlogs. Anleitung: `tools/bench/README.md`. | — | `D-194` | Ungeprüft |
+
+## Befunde 2026-12-31 (Gates, CI, Arbeitsweise)
+
+Neue Kennungen: `B-1450` bis `B-1459`.
+
+**Stand beim Abschluss (2026-12-31):** `main` ist gepusht. Seit dem Graph-Modul (`B-1237`) integriert: Historie je Sammlung im Store (`B-599c`, `D-249`) und CI-Reparaturen (Abnahme, Dateigrößen-Ratsche, AGPL-Ausnahmen für `graph` und `kvcache` in `deny.toml`, Windows und macOS). Nächste Arbeit: `B-1450`, `B-749h`, `B-1233`.
+
+**Was schiefgelaufen ist, damit es sich nicht wiederholt:**
+
+1. „Verifiziert“ nur nach lokalen Gates gemeldet und gepusht; die GitHub-CI war seit Tagen rot (`B-1452`).
+2. Abnahme ohne Zeitlimit gestartet; ein Test lief rund zwei Stunden, bemerkt erst durch Nachfrage des Besitzers.
+3. Ursachen geraten (Optimierungsstufe, `RESERVE`), bevor profiliert wurde.
+4. Messläufe mit Zeitlimit abgebrochen, während sie noch übersetzten (290 s); die Schlüsse daraus waren falsch.
+5. Volle Suiten und CI-Läufe (rund 75 min) nacheinander abgewartet: viel Wandzeit je Ergebnis.
+6. Mit einem roten Test integriert; eine `R-12`-Sabotage (`None::<&Manifest>` in `retention.rs`) blieb uncommittet liegen und schaltete die Historie ab (behoben vor der Integration).
+
+**Schwachstellen:** `B-599e` (`erase` verwirft die Historie der ganzen Sammlung), `B-1233` (Historie über Engine und Fassade nicht einschaltbar), `B-749o` (Löschtest einmal rot), `B-749n` (`u64::MAX` gegen `D-94`), `B-1451` bis `B-1453`. Windows und macOS sind lokal nicht prüfbar.
+
+**Nicht angefasst:** Worktrees `abgleich` (über 1000 offene Änderungen), `messwerkzeug` (4 offene Dateien, 1 Commit vor `main`), `m4f-actor` (21 Commits vor `main`). In `../acta`, `../chimeraDB`, `../ruxy` ist die Adressänderung auf `me11ns` uncommittet; die Entscheidung liegt beim Besitzer.
+
+
+| ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
+| --- | --- | --- | --- | --- | --- |
+| `B-1450` | P1 | **CI auf `main` bis zu Ende bestätigen.** Lauf 53018787748 auf `9a195b525`: alles grün außer „Ignorierte Tests“ (`B-749n`, nicht blockierend); „Workspace Tests (macos-latest)“ lief beim Abschluss noch (Neustart nach Runner-Mangel). Prüfen: `gh run view 53018787748`. | — | Sichtung 2026-12-31 | Ungeprüft |
+| `B-1451` | P1 | **Stromausfall-Gate `aead` hat wenig Luft:** 2038 s von 2400 s. Ursache: seit `B-584` (4-KiB-Seiten) prüft `full` gut 12 000 Byte-Positionen je Variante. Bei erneutem Zeitlimit auf mehrere CI-Jobs aufteilen (Positionen modulo Anzahl, Vereinigung nachweisen); Positionen nicht auslassen, Limit nicht anheben. Datei: `crates/contextra-store/tests/core/crash_prefix_enumeration.rs`, `.github/workflows/ci.yml`. | — | `D-183` | Verifiziert |
+| `B-1452` | P1 | **Lokale Gates decken die CI nicht ab.** `gate.sh ci` führt keine Tests, kein `cargo deny`, keine Abnahme (außer mit `e2e`), kein Stromausfall-Gate und nur Linux aus. Die CI war dadurch tagelang unbemerkt rot (Abnahme, Ratsche, Lizenzen, Windows, macOS). Ziel: ein Befehl, der die auf Linux möglichen Pflichtjobs ausführt, und eine Pflicht, vor „verifiziert“ `gh run list --branch main` zu lesen (Regel steht in `AGENTS.md`). | — | `R-12` | Verifiziert |
+| `B-1453` | P2 | **`RESERVE` (276 MB) bremst Tests, die Bestände kopieren oder byteweise durchsuchen.** Behoben in Abnahme-Scanner und `p6`; andere Stellen ungeprüft. Ziel: Testkonfigurationen setzen `erase_reserve_bytes: 0`, wo die Reserve nicht Prüfgegenstand ist. | — | `D-176` | Statisch geprüft |
 
 ## Löschkette
 

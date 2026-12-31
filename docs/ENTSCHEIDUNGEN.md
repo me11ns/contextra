@@ -67,7 +67,7 @@ Eine Datei je Entscheidung unter `docs/entscheidungen/`. Kennung suchen: `tools/
 Ältere Kennungen (`D-01`…`D-179`, `E-xx`, `W-xx`, `PA-xx`): [`00-historische-kennungen.md`](entscheidungen/00-historische-kennungen.md). Ihre Herleitungstexte sind entfernt, der verbindliche Wortlaut steht in der SPEC.
 
 **Regeln (`D-181`):**
-- Kennungen werden nie wiederverwendet. D-232 ist für die ACL-Labels vergeben. D-218 und D-233 bis D-239 bleiben unbenutzt. Die nächste freie ist D-249.
+- Kennungen werden nie wiederverwendet. D-232 ist für die ACL-Labels vergeben. D-218 und D-233 bis D-239 bleiben unbenutzt. Die nächste freie ist D-250.
 - Ersetzte Entscheidungen behalten eine Kurzfassung. Jede andere Datei beschreibt den geltenden Stand und wird bei Änderungen umgeschrieben. Eine neue Kennung gibt es nur für ein neues Thema.
 - Wer an Contextra arbeitet, entscheidet selbst, wenn es dem Produkt hilft. SPEC, Entscheidung, Code und Backlog ändern sich im selben Commit.
 - Bei Widerspruch gilt die SPEC, danach die neuere Entscheidung.

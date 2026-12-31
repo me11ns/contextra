@@ -44,6 +44,15 @@ tools/cc/iso.sh tools/cc/gate.sh fast|lint|arch|ci   # lint enthält das Zero-Pa
 python3 tools/ctx.py checks                          # Doku- und Repo-Gates ohne Cargo
 ```
 
+**Fallen (am 2026-12-31 erlebt):**
+
+- Lokal grün heißt nicht CI grün. Vor Beginn und vor „Verifiziert“: `gh run list --branch main --limit 3` (`B-1452`).
+- Erst bauen, dann messen: `cargo test … --no-run`, danach das Testbinary. Ein Zeitlimit, das im Übersetzen zuschlägt, sagt nichts über den Test.
+- Jeder lange Lauf bekommt `timeout`. Nach der doppelten erwarteten Dauer Prozesse ansehen (`ps`, `perf`), nicht warten.
+- Ursache messen, nicht raten. Testausgaben nicht in Dateien leiten, wenn der Test `ulimit -f` setzt (heute behoben in `contextra-sys`).
+- Ein `R-12`-Rotlauf wird sofort zurückgenommen; vor jedem Commit `grep` nach der Sabotage.
+- Rot ist rot: nie mit einem roten Test integrieren, auch wenn er einzeln grün ist.
+
 Vollständige Pflicht-Gates: [`.github/workflows/ci.yml`](.github/workflows/ci.yml). Weitere Werkzeuge (Kontext, Messen, Audit): `python3 tools/ctx.py` und [`tools/README.md`](tools/README.md). Berichte nur nach `target/reports/` oder `docs/kontext/`, nie einchecken.
 
 ## Orchestrierung und Git
