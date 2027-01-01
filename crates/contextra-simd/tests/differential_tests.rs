@@ -27,7 +27,7 @@ use contextra_simd::kernels::scalar::{
     cosine_distance_f32_bytes_scalar, cosine_distance_scalar, cosine_similarity_parts_f32_u8,
     cosine_similarity_parts_u8_scalar, dot_product_f32_bytes_scalar, dot_product_f32_u8,
     dot_product_scalar, dot_product_u8_scalar, euclidean_distance_f32_bytes_scalar,
-    euclidean_distance_scalar, euclidean_distance_sq_f32_u8, euclidean_distance_sq_u8_scalar,
+    euclidean_distance_scalar, euclidean_distance_sq_u8_scalar,
 };
 use contextra_simd::{Dispatcher, SimdTarget};
 
@@ -279,23 +279,6 @@ fn test_sequential_dimensions_dot_product_f32_u8() {
 
         let scalar = dot_product_f32_u8(&a, &b);
         assert!(!scalar.is_nan());
-    }
-}
-
-#[test]
-// ANCHOR[contextra-simd:TEST-DIFF-SEQ-EUCLIDEAN-SQ-F32-U8]
-// Prüft gemischte dequantisierte quadrierte Distanz für Dimensionen 1 bis 257 gegen Referenz.
-fn test_sequential_dimensions_euclidean_sq_f32_u8() {
-    let mut rng = DeterministicRng::with_seed(0xBCDE_F012_3456_789A);
-
-    for dim in 1..=257 {
-        let a = rng.gen_f32_vec(dim, -5.0, 5.0);
-        let b = rng.gen_u8_vec(dim);
-        let alphas = rng.gen_f32_vec(dim, 0.01, 0.1);
-        let mins = rng.gen_f32_vec(dim, -1.0, 1.0);
-
-        let res = euclidean_distance_sq_f32_u8(&a, &b, &alphas, &mins);
-        assert!(res >= 0.0);
     }
 }
 

@@ -1009,46 +1009,6 @@ unsafe fn dequant16(code: &[u8], scales: &[f32], mins: &[f32], off: usize) -> __
     }
 }
 
-/// Quadrierte euklidische Distanz `f32` gegen dequantisierte `u8`-Codes (AVX-512F).
-///
-/// # Safety
-/// CPU muss `avx512f` unterstützen.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f")]
-// SAFETY: Vorbedingung (CPU-Feature) prüft der Dispatch.
-pub(crate) unsafe fn euclidean_distance_sq_f32_u8_avx512(
-    a: &[f32],
-    b: &[u8],
-    alphas: &[f32],
-    mins: &[f32],
-) -> f32 {
-    let len = a.len().min(b.len()).min(alphas.len()).min(mins.len());
-    let mut i = 0usize;
-    let mut sum_v = _mm512_setzero_ps();
-    while i + 16 <= len {
-        // SAFETY: `i + 16 <= len` garantiert 16 lesbare Elemente in allen vier Slices.
-        unsafe {
-            let x = _mm512_loadu_ps(a.as_ptr().add(i));
-            let diff = _mm512_sub_ps(x, dequant16(b, alphas, mins, i));
-            sum_v = _mm512_add_ps(sum_v, _mm512_mul_ps(diff, diff));
-        }
-        i += 16;
-    }
-    // SAFETY: `avx512f` ist per Attribut aktiv.
-    let mut sum = unsafe { hsum512_ps_avx(sum_v) };
-    while i < len {
-        // SAFETY: `i < len` garantiert gültige Indizes in allen vier Slices.
-        unsafe {
-            let y =
-                f32::from(*b.get_unchecked(i)) * *alphas.get_unchecked(i) + *mins.get_unchecked(i);
-            let diff = *a.get_unchecked(i) - y;
-            sum += diff * diff;
-        }
-        i += 1;
-    }
-    sum
-}
-
 /// Summiert `dot`, `‖x‖²`, `‖y‖²` über je 16 `f32`-Bahnen, danach den Rest.
 ///
 /// # Safety

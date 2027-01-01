@@ -24,7 +24,7 @@ use contextra_simd::dispatch::{
 };
 use contextra_simd::kernels::scalar::{
     cosine_similarity_parts_f32_u8, cosine_similarity_parts_u8_scalar, dot_product_f32_u8,
-    dot_product_u8_scalar, euclidean_distance_sq_f32_u8, euclidean_distance_sq_u8_scalar,
+    dot_product_u8_scalar, euclidean_distance_sq_u8_scalar,
 };
 
 /// Deterministic LCG pseudo-random generator for quantization tests.
@@ -108,38 +108,6 @@ fn test_sq8_quantization_reconstruction_accuracy() {
                 "SQ8 quantization reconstruction error at index {i}, dim {dim} exceeded step size {alpha}: {diff}"
             );
         }
-    }
-}
-
-#[test]
-// ANCHOR[contextra-simd:TEST-QUANT-DEQUANT-EUCLIDEAN]
-// Prüft gemischte f32/u8 dequantisierte euklidische Distanz gegen rein skalare Berechnung.
-fn test_dequantized_euclidean_distance_f32_u8() {
-    let mut rng = QuantTestRng::new(0x2718_2818_2845_9045);
-
-    for dim in 1..=257 {
-        let a = rng.gen_f32(dim);
-        let raw_b = rng.gen_f32(dim);
-        let (b_u8, alpha, min_val) = quantize_sq8(&raw_b);
-
-        let alphas = vec![alpha; dim];
-        let mins = vec![min_val; dim];
-
-        let euc_sq = euclidean_distance_sq_f32_u8(&a, &b_u8, &alphas, &mins);
-        assert!(euc_sq >= 0.0);
-
-        // Calculate expected distance against dequantized b
-        let dequantized_b: Vec<f32> = b_u8.iter().map(|&q| (q as f32) * alpha + min_val).collect();
-        let mut expected_sq = 0.0f32;
-        for i in 0..dim {
-            let diff = a[i] - dequantized_b[i];
-            expected_sq += diff * diff;
-        }
-
-        assert!(
-            (euc_sq - expected_sq).abs() < 1e-4 * euc_sq.abs().max(1.0),
-            "Dequantized Euclidean sq mismatch at dim {dim}: got {euc_sq}, expected {expected_sq}"
-        );
     }
 }
 
@@ -247,32 +215,6 @@ fn test_normalized_vector_self_cosine_distance_is_zero() {
             dist.abs() < 1e-6,
             "Self cosine distance of normalized vector at dim {dim} must be 0.0, got {dist}"
         );
-    }
-}
-
-#[test]
-// ANCHOR[contextra-simd:TEST-QUANT-PER-DIM-SCALING]
-// Prüft dequantisierte Distanz mit dimensionsspezifischen Skalierungsfaktoren (alphas) und Offsets (mins).
-fn test_euclidean_distance_sq_f32_u8_per_dimension_alphas_and_mins() {
-    let mut rng = QuantTestRng::new(0x9876_5432_10FE_DCBA);
-
-    for dim in [4, 8, 16, 32, 64, 128, 256] {
-        let a = rng.gen_f32(dim);
-        let b = rng.gen_u8(dim);
-        let alphas = rng.gen_f32(dim);
-        let mins = rng.gen_f32(dim);
-
-        let dist_sq = euclidean_distance_sq_f32_u8(&a, &b, &alphas, &mins);
-        assert!(dist_sq >= 0.0);
-
-        let mut expected = 0.0f32;
-        for i in 0..dim {
-            let y = (b[i] as f32) * alphas[i] + mins[i];
-            let diff = a[i] - y;
-            expected += diff * diff;
-        }
-
-        assert!((dist_sq - expected).abs() < 1e-3 * expected.abs().max(1.0));
     }
 }
 

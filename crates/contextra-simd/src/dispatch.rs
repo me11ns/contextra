@@ -90,11 +90,9 @@ pub(crate) struct KernelSelection {
 // voraussetzt. `KernelTable` wird nur nach Laufzeit-Erkennung dieses Features befüllt.
 
 // SAFETY: siehe oben; der Kernel liest höchstens die kürzeste Länge aller vier Slices.
-type EuclideanSqF32U8Fn = unsafe fn(&[f32], &[u8], &[f32], &[f32]) -> f32;
-// SAFETY: wie `EuclideanSqF32U8Fn`.
 type CosinePartsF32U8ScaledFn =
     unsafe fn(&[f32], &[u8], &[f32], &[f32]) -> CosineSimilarityPartsF32U8;
-// SAFETY: wie `EuclideanSqF32U8Fn`.
+// SAFETY: wie `CosinePartsF32U8ScaledFn`.
 type CosinePartsU8U8ScaledFn =
     unsafe fn(&[u8], &[u8], &[f32], &[f32]) -> CosineSimilarityPartsF32U8;
 
@@ -124,7 +122,6 @@ pub(crate) struct KernelTable {
     pub batch_dot_u8_i8_x4: unsafe fn(&[i8], [&[u8]; 4], &mut [i32; 4]),
     // SAFETY: CPU-Feature erkannt; liest nur den gemeinsamen Anfang.
     pub batch_dot_u8_u8_x4: unsafe fn(&[u8], [&[u8]; 4], &mut [u32; 4]),
-    pub euclidean_sq_f32_u8: EuclideanSqF32U8Fn,
     pub cosine_parts_f32_u8_scaled: CosinePartsF32U8ScaledFn,
     pub cosine_parts_u8_u8_scaled: CosinePartsU8U8ScaledFn,
 }
@@ -150,7 +147,6 @@ impl KernelTable {
             cosine_parts_u8: scalar::cosine_similarity_parts_u8_scalar,
             batch_dot_u8_i8_x4: scalar::batch_dot_u8_i8_x4_scalar,
             batch_dot_u8_u8_x4: scalar::batch_dot_u8_u8_x4_scalar,
-            euclidean_sq_f32_u8: scalar::euclidean_distance_sq_f32_u8,
             cosine_parts_f32_u8_scaled: scalar::cosine_parts_f32_u8_scaled_scalar,
             cosine_parts_u8_u8_scaled: scalar::cosine_parts_u8_u8_scaled_scalar,
         }
@@ -178,7 +174,6 @@ impl KernelTable {
         table.cosine_parts_u8 = avx2::cosine_similarity_parts_u8_avx2;
         table.batch_dot_u8_i8_x4 = avx2::batch_dot_u8_i8_x4_avx2;
         table.batch_dot_u8_u8_x4 = avx2::batch_dot_u8_u8_x4_avx2;
-        table.euclidean_sq_f32_u8 = avx2::euclidean_distance_sq_f32_u8_avx2;
         table.cosine_parts_f32_u8_scaled = avx2::cosine_parts_f32_u8_scaled_avx2;
         table.cosine_parts_u8_u8_scaled = avx2::cosine_parts_u8_u8_scaled_avx2;
         table
@@ -201,7 +196,6 @@ impl KernelTable {
         table.cosine_f32_bytes = avx512::cosine_distance_f32_bytes_avx512;
         table.euclidean_f32_bytes = avx512::euclidean_distance_f32_bytes_avx512;
         table.dot_f32_bytes = avx512::dot_product_f32_bytes_avx512;
-        table.euclidean_sq_f32_u8 = avx512::euclidean_distance_sq_f32_u8_avx512;
         table.cosine_parts_f32_u8_scaled = avx512::cosine_parts_f32_u8_scaled_avx512;
         table.cosine_parts_u8_u8_scaled = avx512::cosine_parts_u8_u8_scaled_avx512;
         if bw {
@@ -240,7 +234,6 @@ impl KernelTable {
         table.euclidean_f32_bytes = neon::euclidean_distance_f32_bytes_neon;
         table.dot_f32_bytes = neon::dot_product_f32_bytes_neon;
         table.batch_dot_u8_i8_x4 = neon::batch_dot_u8_i8_x4_neon;
-        table.euclidean_sq_f32_u8 = neon::euclidean_distance_sq_f32_u8_neon;
         table.cosine_parts_f32_u8_scaled = neon::cosine_parts_f32_u8_scaled_neon;
         table.cosine_parts_u8_u8_scaled = neon::cosine_parts_u8_u8_scaled_neon;
         if dotprod {
@@ -441,18 +434,6 @@ impl KernelTable {
         // SAFETY: CPU-Merkmale laut Invariante des `impl`-Blocks.
         unsafe { (self.cosine_parts_u8_u8_scaled)(a, b, inv_scales, mins) }
     }
-
-    #[inline]
-    fn euclidean_distance_sq_f32_u8(
-        &self,
-        a: &[f32],
-        b: &[u8],
-        alphas: &[f32],
-        mins: &[f32],
-    ) -> f32 {
-        // SAFETY: CPU-Merkmale laut Invariante des `impl`-Blocks.
-        unsafe { (self.euclidean_sq_f32_u8)(a, b, alphas, mins) }
-    }
 }
 
 static KERNELS: std::sync::OnceLock<KernelTable> = std::sync::OnceLock::new();
@@ -643,20 +624,6 @@ impl Dispatcher {
             .cosine_parts_u8_u8_scaled(a, b, inv_scales, mins))
     }
 
-    /// Vektorisierte quadrierte euklidische Distanz `f32` vs. SQ8-dequantisierte `u8` (B-252).
-    #[inline]
-    pub fn euclidean_distance_sq_f32_u8(
-        &self,
-        a: &[f32],
-        b: &[u8],
-        alphas: &[f32],
-        mins: &[f32],
-    ) -> Result<f32> {
-        Ok(self
-            .resolve_table()?
-            .euclidean_distance_sq_f32_u8(a, b, alphas, mins))
-    }
-
     /// Computes squared Euclidean distance ($\|a - b\|_2^2$) between two `u8` byte slices.
     #[inline]
     pub fn euclidean_distance_sq_u8(&self, a: &[u8], b: &[u8]) -> Result<u32> {
@@ -685,17 +652,6 @@ pub fn batch_dot_u8_i8_x4(
     out_i32: &mut [i32; 4],
 ) -> Result<()> {
     with_active(|t| t.batch_dot_u8_i8_x4(query_i8, vecs_u8, out_i32))?
-}
-
-/// Vektorisierte quadrierte euklidische Distanz `f32` vs. SQ8-dequantisierte `u8` (B-252).
-///
-/// Nutzt per Laufzeit-Dispatch AVX-512, AVX2+FMA, NEON oder die skalare Referenz (`zip`-Semantik
-/// auf der kürzesten Slice-Länge).
-#[inline]
-pub fn euclidean_distance_sq_f32_u8(a: &[f32], b: &[u8], alphas: &[f32], mins: &[f32]) -> f32 {
-    // Fehlschlagen kann nur ein in Tests erzwungenes Ziel, das diese CPU nicht hat.
-    with_active(|t| t.euclidean_distance_sq_f32_u8(a, b, alphas, mins))
-        .unwrap_or_else(|_| scalar::euclidean_distance_sq_f32_u8(a, b, alphas, mins))
 }
 
 /// Exaktes 4-Vektor-Batch-Skalarprodukt `u8 × u8 -> u32` mit Laufzeit-Dispatch (V-04).
@@ -1492,7 +1448,7 @@ mod tests {
     }
 
     /// Namen und Funktionszeiger aller Slots einer Tabelle.
-    fn slots(t: &KernelTable) -> [(&'static str, *const ()); 14] {
+    fn slots(t: &KernelTable) -> [(&'static str, *const ()); 13] {
         macro_rules! s {
             ($($f:ident),+) => { [$((stringify!($f), t.$f as *const ())),+] };
         }
@@ -1508,7 +1464,6 @@ mod tests {
             cosine_parts_u8,
             batch_dot_u8_i8_x4,
             batch_dot_u8_u8_x4,
-            euclidean_sq_f32_u8,
             cosine_parts_f32_u8_scaled,
             cosine_parts_u8_u8_scaled
         )
@@ -1679,11 +1634,10 @@ mod tests {
                     (
                         (t.cosine_parts_f32_u8_scaled)(&f, &q, &scale, &mins),
                         (t.cosine_parts_u8_u8_scaled)(&q, w, &scale, &mins),
-                        (t.euclidean_sq_f32_u8)(&f, &q, &scale, &mins),
                     )
                 });
                 assert!(
-                    parts_near(&x.0, &y.0) && parts_near(&x.1, &y.1) && near(x.2, y.2),
+                    parts_near(&x.0, &y.0) && parts_near(&x.1, &y.1),
                     "{name} len={len}: {x:?} {y:?}"
                 );
             }
@@ -1786,14 +1740,6 @@ mod tests {
                     (reference.batch_dot_u8_i8_x4)(&q[..short], [cut_v; 4], &mut want);
                     assert_eq!(got, want, "{name} i8x4 {short}");
 
-                    let got = (table.euclidean_sq_f32_u8)(a, cut_u, &long, &other);
-                    let want = (reference.euclidean_sq_f32_u8)(
-                        &a[..short],
-                        cut_u,
-                        &long[..short],
-                        &other[..short],
-                    );
-                    assert!(near(got, want), "{name} sq_f32_u8 {short}");
                     let got = (table.cosine_parts_f32_u8_scaled)(a, cut_u, &long, &other);
                     let want = (reference.cosine_parts_f32_u8_scaled)(
                         &a[..short],

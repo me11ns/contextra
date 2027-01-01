@@ -851,67 +851,6 @@ pub(crate) unsafe fn batch_dot_u8_i8_x4_avx2(
     *out_i32 = [s0, s1, s2, s3];
 }
 
-// ANCHOR[contextra-simd:AVX2-EUCLIDEAN-SQ-F32-U8]
-/// Vektorisierte quadrierte euklidische Distanz `f32` vs. SQ8-dequantisierte `u8` (AVX2).
-///
-/// # Safety
-/// Caller must ensure that target CPU supports `avx2` and `fma`.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2", enable = "fma")]
-// SAFETY: Preconditions (target feature availability) verified by caller.
-pub(crate) unsafe fn euclidean_distance_sq_f32_u8_avx2(
-    a: &[f32],
-    b: &[u8],
-    alphas: &[f32],
-    mins: &[f32],
-) -> f32 {
-    let len = a.len().min(b.len()).min(alphas.len()).min(mins.len());
-    let mut i = 0usize;
-
-    let mut sum_v = _mm256_setzero_ps();
-
-    while i + 8 <= len {
-        // SAFETY: `i + 8 <= len` garantiert 8 lesbare Elemente in `a`, `b`, `alphas`, `mins`.
-        unsafe {
-            let va = _mm256_loadu_ps(a.as_ptr().add(i));
-            let vb_u8 = _mm_loadl_epi64(b.as_ptr().add(i) as *const __m128i);
-            let vb_i32 = _mm256_cvtepu8_epi32(vb_u8);
-            let vb = _mm256_cvtepi32_ps(vb_i32);
-            let valpha = _mm256_loadu_ps(alphas.as_ptr().add(i));
-            let vmin = _mm256_loadu_ps(mins.as_ptr().add(i));
-            let y = _mm256_fmadd_ps(vb, valpha, vmin);
-            let diff = _mm256_sub_ps(va, y);
-            sum_v = _mm256_fmadd_ps(diff, diff, sum_v);
-        }
-        i += 8;
-    }
-
-    let mut sum = {
-        let lo = _mm256_castps256_ps128(sum_v);
-        let hi = _mm256_extractf128_ps(sum_v, 1);
-        let s128 = _mm_add_ps(lo, hi);
-        let s64 = _mm_add_ps(s128, _mm_movehl_ps(s128, s128));
-        let s32 = _mm_add_ss(s64, _mm_shuffle_ps(s64, s64, 1));
-        _mm_cvtss_f32(s32)
-    };
-
-    while i < len {
-        // SAFETY: `i < len` garantiert gültige Indizes in allen vier Slices.
-        unsafe {
-            let x = *a.get_unchecked(i);
-            let y_u8 = *b.get_unchecked(i);
-            let alpha = *alphas.get_unchecked(i);
-            let min_val = *mins.get_unchecked(i);
-            let y_f32 = (y_u8 as f32) * alpha + min_val;
-            let diff = x - y_f32;
-            sum += diff * diff;
-        }
-        i += 1;
-    }
-
-    sum
-}
-
 // ANCHOR[contextra-simd:AVX2-BATCH-DOT-U8-U8-X4]
 /// Exaktes 4-Vektor-Batch-Skalarprodukt `u8 × u8 -> u32` mit AVX2 (V-04).
 ///

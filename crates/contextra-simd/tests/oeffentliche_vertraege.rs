@@ -99,7 +99,6 @@ fn nicht_unterstuetztes_ziel_ist_fuer_jede_methode_ein_fehler() {
             d.batch_dot_u8_u8_x4(&u, [&u; 4], &mut [0; 4]).err(),
             d.cosine_parts_f32_u8_scaled(&f, &u, &f, &f).err(),
             d.cosine_parts_u8_u8_scaled(&u, &u, &f, &f).err(),
-            d.euclidean_distance_sq_f32_u8(&f, &u, &f, &f).err(),
         ];
         for (index, error) in errors.into_iter().enumerate() {
             assert!(

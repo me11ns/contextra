@@ -1,4 +1,4 @@
-//! B-252 Differenztests für `batch_dot_u8_i8_x4`, `euclidean_distance_sq_f32_u8`
+//! B-252 Differenztests für `batch_dot_u8_i8_x4`
 //! und fused `validate_and_norm_sq` (Exponentenmaske `0x7F80_0000` + L2-Norm).
 #![allow(
     clippy::unwrap_used,
@@ -8,8 +8,8 @@
 )]
 
 use contextra_simd::{
-    batch_dot_u8_i8_x4, batch_dot_u8_i8_x4_scalar, euclidean_distance_sq_f32_u8,
-    validate_and_norm_sq, validate_and_norm_sq_scalar, Dispatcher, SimdTarget,
+    batch_dot_u8_i8_x4, batch_dot_u8_i8_x4_scalar, validate_and_norm_sq,
+    validate_and_norm_sq_scalar, Dispatcher, SimdTarget,
 };
 
 fn lcg(seed: &mut u64) -> u64 {
@@ -79,32 +79,6 @@ fn batch_dot_u8_i8_x4_differenz_gegen_skalar() {
             out
         };
         assert_eq!(scalar_out, ref_out, "dispatch scalar n={n}");
-    }
-}
-
-#[test]
-fn euclidean_sq_f32_u8_differenz_gegen_skalar() {
-    let mut seed = 0xE0C1_u64;
-    for n in [1usize, 3, 7, 8, 9, 15, 16, 17, 64, 384, 768] {
-        let a: Vec<f32> = (0..n)
-            .map(|_| ((lcg(&mut seed) >> 40) as f32) / 1e6 - 8.0)
-            .collect();
-        let b: Vec<u8> = (0..n).map(|_| (lcg(&mut seed) >> 56) as u8).collect();
-        let alphas: Vec<f32> = (0..n)
-            .map(|_| 0.001 + ((lcg(&mut seed) >> 48) as f32) / 1e6)
-            .collect();
-        let mins: Vec<f32> = (0..n)
-            .map(|_| -1.0 + ((lcg(&mut seed) >> 48) as f32) / 1e5)
-            .collect();
-
-        let got = euclidean_distance_sq_f32_u8(&a, &b, &alphas, &mins);
-        let expected =
-            contextra_simd::kernels::scalar::euclidean_distance_sq_f32_u8(&a, &b, &alphas, &mins);
-        let tol = 1e-4 * expected.abs().max(1.0);
-        assert!(
-            (got - expected).abs() <= tol,
-            "n={n}: got={got} expected={expected} tol={tol}"
-        );
     }
 }
 

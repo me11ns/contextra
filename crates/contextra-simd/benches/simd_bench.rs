@@ -33,8 +33,7 @@ use contextra_simd::kernels::scalar::{
 };
 use contextra_simd::{
     batch_dot_u8_i8_x4, batch_dot_u8_u8_x4, canonical_distance_f64, cosine_parts_f32_u8_scaled,
-    cosine_parts_u8_u8_scaled, cosine_similarity_parts_u8, euclidean_distance_sq_f32_u8,
-    validate_and_norm_sq, KernelMetric,
+    cosine_parts_u8_u8_scaled, cosine_similarity_parts_u8, validate_and_norm_sq, KernelMetric,
 };
 use simsimd::SpatialSimilarity;
 use std::process::ExitCode;
@@ -248,16 +247,6 @@ fn bench_search_path_kernels(c: &mut Criterion) {
             b.iter(|| {
                 cosine_similarity_parts_u8(black_box(&code_a), black_box(&code_b))
                     .expect("valid bench")
-            })
-        });
-        group.bench_function(BenchmarkId::new("euclidean_sq_f32_u8", dim), |b| {
-            b.iter(|| {
-                euclidean_distance_sq_f32_u8(
-                    black_box(&f_a),
-                    black_box(&code_a),
-                    black_box(&scales),
-                    black_box(&mins),
-                )
             })
         });
         group.bench_function(BenchmarkId::new("cosine_parts_f32_u8_scaled", dim), |b| {

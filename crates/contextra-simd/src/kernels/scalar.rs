@@ -290,29 +290,6 @@ pub fn dot_product_f32_u8(a: &[f32], b: &[u8]) -> f32 {
     dot
 }
 
-// ANCHOR[contextra-simd:SCAL-EUCLIDEAN-SQ-F32-U8]
-/// Scalar reference implementation for mixed `f32`/`u8` scalar dequantized squared Euclidean distance.
-///
-/// # Semantics
-///
-/// Calculates $\sum (a_i - (b_i \cdot \alpha_i + \min_i))^2$.
-///
-/// # Complexity
-///
-/// $O(N)$ time, $O(1)$ space where $N = \min(a.len(), b.len(), \alpha.len(), \min.len())$.
-#[inline]
-pub fn euclidean_distance_sq_f32_u8(a: &[f32], b: &[u8], alphas: &[f32], mins: &[f32]) -> f32 {
-    let mut sum = 0.0f32;
-    for (((&x, &y_u8), &alpha), &min_val) in
-        a.iter().zip(b.iter()).zip(alphas.iter()).zip(mins.iter())
-    {
-        let y_f32 = (y_u8 as f32) * alpha + min_val;
-        let diff = x - y_f32;
-        sum += diff * diff;
-    }
-    sum
-}
-
 // ANCHOR[contextra-simd:SCAL-COSINE-PARTS-F32-U8]
 /// Scalar reference implementation for mixed `f32`/`u8` cosine similarity component parts.
 ///

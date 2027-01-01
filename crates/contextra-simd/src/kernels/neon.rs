@@ -600,52 +600,6 @@ pub(crate) unsafe fn batch_dot_u8_i8_x4_neon(
     *out_i32 = [s0, s1, s2, s3];
 }
 
-// ANCHOR[contextra-simd:NEON-EUCLIDEAN-SQ-F32-U8]
-/// Vektorisierte quadrierte euklidische Distanz `f32` vs. SQ8-dequantisierte `u8` (NEON).
-///
-/// Ohne FMA: Die dequantisierten Werte sind bitgleich zum Skalar. Die Summe über vier Bahnen
-/// (Endbaum `(s₀ + s₁) + (s₂ + s₃)`) ist es nicht und gehört nicht zur Bitgleichheitszusage.
-///
-/// # Safety
-/// CPU muss `neon` unterstützen.
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "neon")]
-// SAFETY: Preconditions (target feature availability) verified by caller.
-pub(crate) unsafe fn euclidean_distance_sq_f32_u8_neon(
-    a: &[f32],
-    b: &[u8],
-    alphas: &[f32],
-    mins: &[f32],
-) -> f32 {
-    let len = a.len().min(b.len()).min(alphas.len()).min(mins.len());
-    let mut i = 0usize;
-    let mut sum_v = vdupq_n_f32(0.0);
-    while i + 4 <= len {
-        // SAFETY: `i + 4 <= len` garantiert 4 lesbare Elemente in allen vier Slices.
-        unsafe {
-            let d = vsubq_f32(vld1q_f32(a.as_ptr().add(i)), dequant4(b, alphas, mins, i));
-            sum_v = vaddq_f32(sum_v, vmulq_f32(d, d));
-        }
-        i += 4;
-    }
-    let mut lanes = [0.0f32; 4];
-    // SAFETY: `neon` ist aktiv; `lanes` nimmt genau vier `f32` auf.
-    unsafe { vst1q_f32(lanes.as_mut_ptr(), sum_v) };
-    let [s0, s1, s2, s3] = lanes;
-    let mut sum = (s0 + s1) + (s2 + s3);
-    while i < len {
-        // SAFETY: `i < len` garantiert gültige Indizes in allen vier Slices.
-        unsafe {
-            let y =
-                f32::from(*b.get_unchecked(i)) * *alphas.get_unchecked(i) + *mins.get_unchecked(i);
-            let d = *a.get_unchecked(i) - y;
-            sum += d * d;
-        }
-        i += 1;
-    }
-    sum
-}
-
 // ANCHOR[contextra-simd:NEON-BATCH-U8-U8]
 /// 4-Vektor-Batch-Skalarprodukt `u8 × u8 -> u32` (Basis-NEON), bitgleich zum Skalar.
 ///
