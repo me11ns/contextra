@@ -1539,6 +1539,7 @@ mod tests {
     /// Kein Kernel eines SIMD-Ziels darf auf Skalar stehen: jeder hat eine schnellere Fassung.
     /// `avx512f` ohne BW ist hier ausgenommen, falls AVX2 fehlt; das prüft kein realer Rechner.
     #[test]
+    #[cfg_attr(miri, ignore = "Miri gibt Funktionszeigern keine stabile Adresse")]
     fn no_simd_target_falls_back_to_scalar_kernels() {
         let scalar_slots = slots(&KernelTable::scalar());
         for (name, _, table) in executable_tables("no_simd_target_falls_back_to_scalar_kernels") {
@@ -1555,6 +1556,7 @@ mod tests {
     /// AVX-512BW: 512-Bit-Byte- und Wortbefehle gibt es erst damit.
     #[cfg(all(target_arch = "x86_64", feature = "simd-avx512"))]
     #[test]
+    #[cfg_attr(miri, ignore = "Miri gibt Funktionszeigern keine stabile Adresse")]
     fn avx512_table_never_skips_an_avx2_kernel() {
         const NEEDS_BW: [&str; 5] = [
             "dot_u8",
