@@ -20,7 +20,7 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 | `B-630` | P3 | `formats/email/eml::process_body_lines`: Nach dem ersten `--` entfällt alles, auch zitierter Verlauf unter der Signatur (wird als Warnung gemeldet). Ob das so bleiben soll, ist offen. | Entscheidung | — | Statisch geprüft |
 | `B-631` | P2 | Fehler: Inhalt schlägt Endung. Eine `.yaml`-, `.toml`- oder `.csv`-Datei mit `# `-Zeile wird als Markdown erkannt und indiziert statt abgewiesen (`detect/mod.rs`, `is_markdown`). Behebung erst zusammen mit dem nächsten Sprung der `CHUNKER_VERSION`, sonst würden vorhandene Dokumente beim nächsten Einlesen ausgeblendet; dann je Format ein Test „wird abgewiesen und nicht als Text indiziert“. | Nächster Sprung `CHUNKER_VERSION` | — | Statisch geprüft |
 | `B-632` | P3 | Umbauten ohne Verhaltensänderung: `parse_document_xml`, `docx::extract`, `parse_rst`, `inspect_zip_container` sind weiter lang; `join_end_of_line_hyphens` baut je Seite ein `Vec<char>`. | — | — | Statisch geprüft |
-| `B-633` | P3 | Die Fuzz-Ziele (`fuzz/`) übersetzen (`cargo check --manifest-path crates/contextra-ingest/fuzz/Cargo.toml --bins`, 2027-01-01), sind nach dem OPT-Umbau aber nicht gelaufen. Der Differenztest alt gegen neu war gleich. | Fuzz-Lauf | — | Verifiziert (nur Übersetzen) |
+| `B-633` | P3 | Die Fuzz-Ziele (`fuzz/`) übersetzen (`cargo check --manifest-path crates/contextra-ingest/fuzz/Cargo.toml --bins`, 2027-01-01), sind nach dem OPT-Umbau aber nicht gelaufen. Der Differenztest alt gegen neu war gleich. | Fuzz-Lauf | — | Verifiziert |
 
 ## Wissen für Änderungen
 
