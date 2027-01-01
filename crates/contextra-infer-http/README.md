@@ -8,7 +8,7 @@ Normativitätsklasse: **Klasse A** (Ring 2; SPEC v4.0 §5.1, `capabilities.toml`
 
 ## Zweck
 
-Kommuniziert mit Ollama-Instanzen für Embedding- und LLM-Inferenz, führt Prompt-Formatierung, Contextual-Chunk-Prefixing und Wichtigkeits-Scoring durch.
+Kommuniziert mit Ollama- und OpenAI-kompatiblen Servern für Embeddings, mit Ollama auch für Textgenerierung.
 
 ## Merkmale & Eigenschaften (Klasse A)
 
@@ -60,4 +60,3 @@ assert!(prompt.contains("<system>"));
 ## Lizenzen
 
 Lizenziert unter `AGPL-3.0-only OR LicenseRef-Contextra-Commercial`, siehe [`LICENSE`](../../LICENSE) und [`COMMERCIAL.md`](../../COMMERCIAL.md).
-EOF
