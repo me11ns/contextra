@@ -7,8 +7,9 @@ use super::validation::{
     validate_text_length,
 };
 use super::wire::{
-    parse_json, BatchEmbedRequest, BatchEmbedResponse, ChatRequest, ChatStreamChunk, EmbedRequest,
-    EmbedResponse, GenerateRequest, GenerateResponse, OpenAiEmbedResponse,
+    parse_json, parse_stream_line, BatchEmbedRequest, BatchEmbedResponse, ChatRequest,
+    EmbedRequest, EmbedResponse, GenerateRequest, GenerateResponse, OpenAiEmbedResponse,
+    OpenAiModels,
 };
 use crate::error::{OllamaError, Result};
 use contextra_ports::{Clock, Rng, SeededRng, SystemClock};
@@ -310,9 +311,12 @@ impl OllamaClient {
         Ok(parsed.embeddings)
     }
 
-    /// List available models in Ollama via GET /api/tags
+    /// Geladene Modelle: `/api/tags`, im Dialekt `openai` `/v1/models`.
     pub async fn list_models(&self) -> Result<Vec<String>> {
-        let url = self.api_url("api/tags");
+        let url = match self.config.dialect {
+            Dialect::Ollama => self.api_url("api/tags"),
+            Dialect::OpenAi => self.openai_url("models"),
+        };
         let response = self.transport.get(&url, "Ollama list_models", None).await?;
 
         if !response.status().is_success() {
@@ -332,11 +336,20 @@ impl OllamaClient {
         }
 
         let bytes = response.bytes().await?;
-        let tags: TagsResponse = parse_json(&bytes)
-            .map_err(|e| OllamaError::Internal(format!("Invalid Ollama tags response: {e}")))?;
+        let invalid = |e| OllamaError::Internal(format!("Invalid model list response: {e}"));
+        let names = match self.config.dialect {
+            Dialect::Ollama => {
+                let tags: TagsResponse = parse_json(&bytes).map_err(invalid)?;
+                tags.models.into_iter().map(|m| m.name).collect()
+            }
+            Dialect::OpenAi => {
+                let models: OpenAiModels = parse_json(&bytes).map_err(invalid)?;
+                models.data.into_iter().map(|m| m.id).collect()
+            }
+        };
 
         self.transport.record_success();
-        Ok(tags.models.into_iter().map(|m| m.name).collect())
+        Ok(names)
     }
 
     /// Verifies if a specific model is available in the Ollama instance.
@@ -397,7 +410,7 @@ impl OllamaClient {
             ));
         }
 
-        let url = self.api_url("api/chat");
+        let url = self.chat_url();
         let response = self
             .post_ok(
                 &url,
@@ -412,7 +425,7 @@ impl OllamaClient {
         self.read_chat_stream(response, on_token).await
     }
 
-    /// Single generate_text attempt via POST /api/chat.
+    /// Single generate_text attempt via chat endpoint.
     pub async fn try_generate_text(&self, model: &str, prompt: &str) -> Result<String> {
         validate_model_name(model)?;
         validate_text_length(prompt, "prompt")?;
@@ -421,11 +434,15 @@ impl OllamaClient {
                 "generate_text: prompt is empty".into(),
             ));
         }
+        let text = self.chat_once(model, prompt).await?;
+        Ok(text.trim().to_string())
+    }
 
-        let url = self.api_url("api/chat");
+    /// Eine Antwort ohne Strom: `/api/chat` oder `/v1/chat/completions`.
+    async fn chat_once(&self, model: &str, prompt: &str) -> Result<String> {
         let response = self
             .post_ok(
-                &url,
+                &self.chat_url(),
                 &ChatRequest::user(model, prompt, false),
                 &[prompt],
                 "Ollama generate_text",
@@ -435,17 +452,27 @@ impl OllamaClient {
             .await?;
         let body: serde_json::Value = read_json(response, "JSON parse error").await?;
 
+        let content = match self.config.dialect {
+            Dialect::Ollama => "/message/content",
+            Dialect::OpenAi => "/choices/0/message/content",
+        };
         let text = body
-            .get("message")
-            .and_then(|m| m.get("content"))
+            .pointer(content)
             .and_then(|c| c.as_str())
-            .map(|s| s.trim().to_string())
+            .map(str::to_string)
             .ok_or_else(|| {
                 OllamaError::Internal("Ollama response missing message.content".into())
             })?;
 
         self.transport.record_success();
         Ok(text)
+    }
+
+    fn chat_url(&self) -> String {
+        match self.config.dialect {
+            Dialect::Ollama => self.api_url("api/chat"),
+            Dialect::OpenAi => self.openai_url("chat/completions"),
+        }
     }
 
     /// Generates non-streaming text completion via POST /api/generate with retry logic.
@@ -460,6 +487,9 @@ impl OllamaClient {
     pub async fn try_generate(&self, model: &str, prompt: &str) -> Result<String> {
         validate_model_name(model)?;
         validate_text_length(prompt, "prompt")?;
+        if self.config.dialect == Dialect::OpenAi {
+            return self.chat_once(model, prompt).await;
+        }
         let url = self.api_url("api/generate");
         let request = GenerateRequest {
             model,
@@ -487,9 +517,12 @@ impl OllamaClient {
     /// Ensures that the specified model exists; returns `OllamaError::ModelNotFound` with helpful instruction if missing.
     pub async fn ensure_model_available(&self, model: &str) -> Result<()> {
         if !self.has_model(model).await? {
-            return Err(OllamaError::ModelNotFound(format!(
-                "Ollama model '{model}' not found. Run: ollama pull {model}"
-            )));
+            return Err(OllamaError::ModelNotFound(match self.config.dialect {
+                Dialect::Ollama => {
+                    format!("Ollama model '{model}' not found. Run: ollama pull {model}")
+                }
+                Dialect::OpenAi => format!("Model '{model}' not found on the server"),
+            }));
         }
         Ok(())
     }
@@ -605,7 +638,7 @@ impl OllamaClient {
 
         let full_prompt = build_rag_prompt(system_instruction, context, user_query);
 
-        let url = self.api_url("api/chat");
+        let url = self.chat_url();
         let response = self
             .post_ok(
                 &url,
@@ -624,8 +657,6 @@ impl OllamaClient {
         .await
     }
 
-    /// Liest den NDJSON-Strom von `/api/chat`. Erfolg nur nach `done: true` oder wenn
-    /// `on_token` mit `false` abbricht; ein früher beendeter Strom ist ein Fehler.
     /// POST über den Transport; jede Nicht-2xx-Antwort wird zum passenden Fehler.
     /// `context` benennt Verbindungsfehler, `operation` Statusfehler.
     async fn post_ok<B: serde::Serialize + ?Sized>(
@@ -644,6 +675,9 @@ impl OllamaClient {
         Err(status_error(response, operation, model).await)
     }
 
+    /// Liest den Chat-Strom (NDJSON oder Server-Sent Events). Erfolg nur nach dem Abschluss
+    /// des Servers oder wenn `on_token` mit `false` abbricht; ein früher beendeter Strom ist
+    /// ein Fehler.
     async fn read_chat_stream<F, Fut>(
         &self,
         mut response: BoundedResponse,
@@ -667,12 +701,12 @@ impl OllamaClient {
                     continue;
                 }
                 let trimmed = line.trim_ascii();
-                if !trimmed.is_empty() {
-                    let chunk: ChatStreamChunk = parse_json(trimmed).map_err(|e| {
-                        OllamaError::Deserialization(format!(
-                            "Failed to parse streaming JSON chunk: {e}"
-                        ))
-                    })?;
+                let parsed = parse_stream_line(self.config.dialect, trimmed).map_err(|e| {
+                    OllamaError::Deserialization(format!(
+                        "Failed to parse streaming JSON chunk: {e}"
+                    ))
+                })?;
+                if let Some(chunk) = parsed {
                     // Der Fehlertext des Servers kann Eingaben wiederholen.
                     if chunk.error.is_some() {
                         return Err(OllamaError::Server(

@@ -1,3 +1,4 @@
+use super::config::Dialect;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
@@ -38,6 +39,64 @@ pub(super) struct ChatStreamChunk {
 #[derive(Deserialize)]
 pub(super) struct ChatMessageResponse {
     pub(super) content: String,
+}
+
+/// Ein Ereignis des Stroms von `/v1/chat/completions`.
+#[derive(Deserialize)]
+struct OpenAiStreamChunk {
+    #[serde(default)]
+    choices: Vec<OpenAiStreamChoice>,
+    error: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiStreamChoice {
+    delta: Option<OpenAiDelta>,
+    finish_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct OpenAiDelta {
+    content: Option<String>,
+}
+
+/// Eine Zeile des Chat-Stroms in gemeinsamer Form; `None` für Zeilen ohne Inhalt
+/// (Leerzeilen, bei Server-Sent Events auch Kommentare und andere Felder).
+pub(super) fn parse_stream_line(
+    dialect: Dialect,
+    line: &[u8],
+) -> std::result::Result<Option<ChatStreamChunk>, &'static str> {
+    if line.is_empty() {
+        return Ok(None);
+    }
+    if dialect == Dialect::Ollama {
+        return parse_json(line).map(Some);
+    }
+    let data = match line.strip_prefix(b"data:") {
+        Some(data) => data.trim_ascii(),
+        // Manche Server melden Fehler als bloße JSON-Zeile.
+        None if line.starts_with(b"{") => line,
+        None => return Ok(None),
+    };
+    if data == b"[DONE]" {
+        return Ok(Some(ChatStreamChunk {
+            message: None,
+            done: true,
+            error: None,
+        }));
+    }
+    let chunk: OpenAiStreamChunk = parse_json(data)?;
+    let choice = chunk.choices.into_iter().next();
+    let done = choice.as_ref().is_some_and(|c| c.finish_reason.is_some());
+    let message = choice
+        .and_then(|c| c.delta)
+        .and_then(|d| d.content)
+        .map(|content| ChatMessageResponse { content });
+    Ok(Some(ChatStreamChunk {
+        message,
+        done,
+        error: chunk.error,
+    }))
 }
 
 #[derive(Serialize)]
@@ -86,6 +145,17 @@ pub(super) struct OpenAiEmbedResponse {
 pub(super) struct OpenAiEmbedding {
     pub(super) index: usize,
     pub(super) embedding: Vec<f32>,
+}
+
+/// Antwort von `/v1/models` (OpenAI-kompatibel).
+#[derive(Deserialize)]
+pub(super) struct OpenAiModels {
+    pub(super) data: Vec<OpenAiModel>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct OpenAiModel {
+    pub(super) id: String,
 }
 
 /// Liest JSON vom Server. Der Fehler nennt nur die Art: Der Text von `serde_json` würde

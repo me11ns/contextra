@@ -28,7 +28,7 @@ pub enum Dialect {
     /// Ollama: `/api/embed`, `/api/embeddings`, `/api/tags`.
     #[default]
     Ollama,
-    /// OpenAI-kompatibel: `/v1/embeddings`, `/v1/models`.
+    /// OpenAI-kompatibel: `/v1/embeddings`, `/v1/models`, `/v1/chat/completions`.
     OpenAi,
 }
 

@@ -8,7 +8,7 @@ Normativitätsklasse: **Klasse A** (Ring 2; SPEC v4.0 §5.1, `capabilities.toml`
 
 ## Zweck
 
-Kommuniziert mit Ollama- und OpenAI-kompatiblen Servern für Embeddings, mit Ollama auch für Textgenerierung.
+Kommuniziert mit Ollama- und OpenAI-kompatiblen Servern für Embeddings und Textgenerierung.
 
 ## Merkmale & Eigenschaften (Klasse A)
 

@@ -25,6 +25,15 @@ impl OllamaClient {
     /// Retrieves model info via POST /api/show
     pub async fn show_model(&self, model: &str) -> Result<ModelInfo> {
         crate::client::validate_model_name(model)?;
+        // Kein Gegenstück zu `/api/show`: Nur die Existenz ist prüfbar.
+        if self.config().dialect == crate::client::Dialect::OpenAi {
+            self.ensure_model_available(model).await?;
+            return Ok(ModelInfo {
+                modelfile: None,
+                parameter_size: None,
+                quantization_level: None,
+            });
+        }
 
         #[derive(Serialize)]
         struct ShowRequest<'a> {
