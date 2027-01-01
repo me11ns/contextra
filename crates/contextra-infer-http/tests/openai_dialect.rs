@@ -87,7 +87,10 @@ const ANTWORT: &str = r#"{"choices":[{"message":{"content":" Hallo "}}]}"#;
 #[tokio::test]
 async fn textgenerierung_nutzt_chat_completions() {
     let (url, server) = serve_once(ANTWORT).await;
-    assert_eq!(client(url).try_generate_text("m", "p").await.unwrap(), "Hallo");
+    assert_eq!(
+        client(url).try_generate_text("m", "p").await.unwrap(),
+        "Hallo"
+    );
     assert_eq!(server.await.unwrap(), "POST /v1/chat/completions HTTP/1.1");
 
     let (url, server) = serve_once(ANTWORT).await;

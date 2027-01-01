@@ -45,3 +45,4 @@ tokio = { workspace = true, features = ["full", "test-util"] }
 [[bench]]
 name = "ollama_bench"
 harness = false
+required-features = ["client"]

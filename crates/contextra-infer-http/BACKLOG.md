@@ -10,7 +10,6 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
-| `B-663` | P3 | Messlücke: Das Lesen und Prüfen großer Embedding-Antworten (`wire::parse_json`, `validate_embeddings`) hat kein Bench-Ziel; `benches/ollama_bench.rs` misst nur den Prompt-Bau. | — | `D-200` | Verifiziert |
 
 ## Wissen für Änderungen
 
