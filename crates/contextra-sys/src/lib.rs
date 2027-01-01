@@ -63,8 +63,8 @@ pub use capabilities::{KernelCapabilities, ProbeOutcome};
 pub use dir::{sync_dir, DirSyncStatus};
 pub use direct_io::{
     fadvise_dontneed, fallocate_reserve, fallocate_write_zeroes, open_direct_readonly,
-    pread_aligned, pread_aligned_slice, pwritev2_dontcache, pwritev2_dsync, AlignedBuffer,
-    IO_ALIGN,
+    pread_aligned, pread_aligned_slice, preallocate, pwrite_dsync_aligned, pwritev2_dontcache,
+    pwritev2_dsync, AlignedBuffer, Preallocation, IO_ALIGN,
 };
 pub use dirlock::{DirLock, DIR_LOCK_FILE};
 pub use durability::write_all_durable;

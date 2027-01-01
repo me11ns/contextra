@@ -467,6 +467,128 @@ pub fn pwritev2_dontcache(
     ))
 }
 
+/// Schreibt `buf` ganz an `offset` und kehrt erst zurück, wenn die Daten dauerhaft sind (`B-204`).
+///
+/// Nutzt `RWF_DSYNC` und setzt kurze Schreibvorgänge auf der letzten Blockgrenze fort. Kennt der
+/// Kernel das Flag nicht, folgt auf ein positioniertes Schreiben ein `fdatasync`. Bei Dateien mit
+/// `O_APPEND` ignoriert Linux das Offset.
+///
+/// `offset` und `buf.len()` müssen Vielfache von [`IO_ALIGN`] sein. Damit taugt der Aufruf auch
+/// für `O_DIRECT`-Handles.
+///
+/// # Errors
+/// [`io::ErrorKind::InvalidInput`] bei verletzter Ausrichtung, [`io::ErrorKind::WriteZero`], wenn
+/// ein Aufruf keinen ganzen Block schreibt, sonst der Fehler des Betriebssystems. Nach einem
+/// Fehler ist der Zustand des Bereichs ungewiss; der Aufrufer darf auf demselben Handle nicht
+/// erneut synchronisieren (fsyncgate).
+#[cfg(unix)]
+pub fn pwrite_dsync_aligned(file: &File, offset: u64, buf: &AlignedBuffer) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+
+    schreibe_dauerhaft(
+        buf,
+        offset,
+        |teil, ab| pwritev2_dsync(file, &[io::IoSlice::new(teil)], ab),
+        |daten, ab| {
+            file.write_all_at(daten, ab)?;
+            crate::durability::durable_flush_file(file, false)
+        },
+    )
+}
+
+/// Fallback auf Plattformen ohne `pwrite`.
+#[cfg(not(unix))]
+pub fn pwrite_dsync_aligned(_file: &File, _offset: u64, _buf: &AlignedBuffer) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "pwrite_dsync_aligned nur unter Unix unterstützt",
+    ))
+}
+
+/// Schreibschleife von [`pwrite_dsync_aligned`]; `dsync` darf kurz schreiben, `ersatz` übernimmt
+/// den Rest, wenn `dsync` [`io::ErrorKind::Unsupported`] meldet.
+#[cfg(unix)]
+fn schreibe_dauerhaft(
+    daten: &[u8],
+    offset: u64,
+    mut dsync: impl FnMut(&[u8], u64) -> io::Result<usize>,
+    ersatz: impl FnOnce(&[u8], u64) -> io::Result<()>,
+) -> io::Result<()> {
+    let ungueltig = |grund| io::Error::new(io::ErrorKind::InvalidInput, grund);
+    if offset % (IO_ALIGN as u64) != 0 || daten.len() % IO_ALIGN != 0 {
+        return Err(ungueltig(
+            "pwrite_dsync_aligned erfordert 4-KiB-ausgerichtetes Offset und Länge",
+        ));
+    }
+    let mut geschrieben = 0usize;
+    while let Some(rest) = daten.get(geschrieben..).filter(|rest| !rest.is_empty()) {
+        let ab = offset
+            .checked_add(geschrieben as u64)
+            .ok_or_else(|| ungueltig("offset overflow"))?;
+        match dsync(rest, ab) {
+            Ok(n) => {
+                // Ein angebrochener Block wird wiederholt, damit Offset und Länge ausgerichtet
+                // bleiben; der Folgeaufruf meldet dann auch die Ursache (etwa `ENOSPC`).
+                let ganz = n.min(rest.len()) / IO_ALIGN * IO_ALIGN;
+                if ganz == 0 {
+                    return Err(io::ErrorKind::WriteZero.into());
+                }
+                geschrieben = geschrieben.saturating_add(ganz);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => return ersatz(rest, ab),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Art der Blöcke, die [`preallocate`] belegt hat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preallocation {
+    /// Geschriebene Nullblöcke: Spätere Schreibzugriffe ändern keine Extents mehr.
+    Zeroed,
+    /// Nur reservierter Platz (unbeschriebene Extents): Der erste Schreibzugriff ändert noch
+    /// Metadaten. Wer das vermeiden will, schreibt den Bereich selbst mit Nullen.
+    Reserved,
+}
+
+/// Belegt `[offset, offset + len)` hinter dem Dateiende, möglichst mit geschriebenen Nullblöcken
+/// (`B-204`).
+///
+/// Die neue Länge wird erst mit einem `fsync`/`fdatasync` des Aufrufers dauerhaft. Der Aufrufer
+/// muss der einzige Schreiber der Datei sein.
+///
+/// # Errors
+/// [`io::ErrorKind::InvalidInput`], wenn `offset` vor dem Dateiende liegt (Nullen würden Daten
+/// überschreiben); [`io::ErrorKind::Unsupported`], wenn Plattform oder Dateisystem nichts
+/// vorbelegen können; sonst der Fehler des Betriebssystems, etwa `ENOSPC`.
+pub fn preallocate(file: &File, offset: u64, len: u64) -> io::Result<Preallocation> {
+    if offset < file.metadata()?.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "preallocate nur hinter dem Dateiende",
+        ));
+    }
+    if len == 0 {
+        return Ok(Preallocation::Reserved);
+    }
+    match fallocate_write_zeroes(file, offset, len) {
+        Ok(()) => Ok(Preallocation::Zeroed),
+        // Alter Kernel (`EOPNOTSUPP`, `EINVAL`) oder Seccomp-Filter (`EPERM`).
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::Unsupported
+                    | io::ErrorKind::InvalidInput
+                    | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            fallocate_reserve(file, offset, len).map(|()| Preallocation::Reserved)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -769,6 +891,148 @@ mod tests {
         }
         match pwritev2_dontcache(&f, &iov, 512) {
             Ok(n) => assert_eq!(n, 512),
+            Err(e) => assert_eq!(e.kind(), io::ErrorKind::Unsupported),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dsync_setzt_kurze_schreibvorgaenge_auf_der_blockgrenze_fort() {
+        let daten = vec![7u8; 3 * IO_ALIGN];
+        let mut aufrufe = Vec::new();
+        schreibe_dauerhaft(
+            &daten,
+            IO_ALIGN as u64,
+            |teil, ab| {
+                aufrufe.push((ab, teil.len()));
+                Ok(IO_ALIGN + 100)
+            },
+            |_, _| Err(io::Error::other("kein Ersatz")),
+        )
+        .unwrap();
+        let block = IO_ALIGN as u64;
+        assert_eq!(
+            aufrufe,
+            [
+                (block, 3 * IO_ALIGN),
+                (2 * block, 2 * IO_ALIGN),
+                (3 * block, IO_ALIGN)
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dsync_meldet_nie_erfolg_ohne_vollstaendiges_schreiben() {
+        let daten = vec![7u8; 2 * IO_ALIGN];
+        let kein_ersatz = |_: &[u8], _: u64| Err(io::Error::other("kein Ersatz"));
+        for kurz in [0, IO_ALIGN - 1] {
+            let fehler = schreibe_dauerhaft(&daten, 0, |_, _| Ok(kurz), kein_ersatz).unwrap_err();
+            assert_eq!(fehler.kind(), io::ErrorKind::WriteZero, "{kurz}");
+        }
+        let mut erster = true;
+        let fehler = schreibe_dauerhaft(
+            &daten,
+            0,
+            |_, _| {
+                if std::mem::take(&mut erster) {
+                    Ok(IO_ALIGN)
+                } else {
+                    Err(io::Error::other("EIO"))
+                }
+            },
+            kein_ersatz,
+        )
+        .unwrap_err();
+        assert_eq!(fehler.to_string(), "EIO");
+        for (offset, len) in [(1, IO_ALIGN), (0, 100)] {
+            let fehler =
+                schreibe_dauerhaft(&daten[..len], offset, |_, _| Ok(len), kein_ersatz).unwrap_err();
+            assert_eq!(fehler.kind(), io::ErrorKind::InvalidInput);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dsync_ersatz_uebernimmt_den_rest_und_seinen_fehler() {
+        let daten = vec![7u8; 2 * IO_ALIGN];
+        let mut erster = true;
+        let fehler = schreibe_dauerhaft(
+            &daten,
+            0,
+            |_, _| {
+                if std::mem::take(&mut erster) {
+                    Ok(IO_ALIGN)
+                } else {
+                    Err(io::ErrorKind::Unsupported.into())
+                }
+            },
+            |rest, ab| {
+                assert_eq!((rest.len(), ab), (IO_ALIGN, IO_ALIGN as u64));
+                Err(io::Error::other("fdatasync"))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(fehler.to_string(), "fdatasync");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn pwrite_dsync_aligned_schreibt_auch_mit_o_direct() {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let base = std::path::PathBuf::from("target/sys-direct-io-test");
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = tempfile::tempdir_in(&base).unwrap();
+        let mut puffer = AlignedBuffer::new_zeroed(2 * IO_ALIGN).unwrap();
+        puffer.fill(0x42);
+        for (name, flags) in [("gepuffert", 0), ("direkt", libc::O_DIRECT)] {
+            let pfad = dir.path().join(name);
+            let geoeffnet = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .custom_flags(flags)
+                .open(&pfad);
+            let datei = match geoeffnet {
+                Err(e) if e.raw_os_error() == Some(libc::EINVAL) && flags != 0 => continue,
+                sonst => sonst.unwrap(),
+            };
+            pwrite_dsync_aligned(&datei, IO_ALIGN as u64, &puffer).unwrap();
+            let inhalt = std::fs::read(&pfad).unwrap();
+            assert_eq!(inhalt.len(), 3 * IO_ALIGN);
+            assert_eq!(inhalt[IO_ALIGN..], puffer[..]);
+        }
+        let (_leser, schreiber) = io::pipe().unwrap();
+        let pipe = File::from(std::os::fd::OwnedFd::from(schreiber));
+        let fehler = pwrite_dsync_aligned(&pipe, 0, &puffer).unwrap_err();
+        assert_eq!(fehler.raw_os_error(), Some(libc::ESPIPE));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn preallocate_verlaengert_mit_nullen_und_schont_vorhandene_daten() {
+        let dir = tempfile::tempdir().unwrap();
+        let pfad = dir.path().join("segment");
+        std::fs::write(&pfad, [9u8; 100]).unwrap();
+        let datei = std::fs::OpenOptions::new().write(true).open(&pfad).unwrap();
+
+        let fehler = preallocate(&datei, 99, 4_096).unwrap_err();
+        assert_eq!(fehler.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            preallocate(&datei, 100, 0).unwrap(),
+            Preallocation::Reserved
+        );
+        assert_eq!(std::fs::read(&pfad).unwrap(), [9u8; 100]);
+
+        match preallocate(&datei, 100, 64 * 1024) {
+            Ok(_) => {
+                let inhalt = std::fs::read(&pfad).unwrap();
+                assert_eq!(inhalt.len(), 100 + 64 * 1024);
+                assert_eq!(inhalt[..100], [9u8; 100]);
+                assert!(inhalt[100..].iter().all(|&b| b == 0));
+            }
             Err(e) => assert_eq!(e.kind(), io::ErrorKind::Unsupported),
         }
     }
