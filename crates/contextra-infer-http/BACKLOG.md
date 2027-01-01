@@ -14,7 +14,6 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 | `B-662` | P3 | `validate_model_name` lehnt `/` ab (`hf.co/…`, `BAAI/bge-m3`) und meldet das als `EgressViolation`, obwohl der Name nur im JSON-Körper steht. Lockerung ändert Verhalten einer öffentlichen Funktion. | — | `D-200` | Verifiziert |
 | `B-663` | P3 | Messlücke: Das Lesen und Prüfen großer Embedding-Antworten (`wire::parse_json`, `validate_embeddings`) hat kein Bench-Ziel; `benches/ollama_bench.rs` misst nur den Prompt-Bau. | — | `D-200` | Verifiziert |
 | `B-664` | P3 | `synthesize_segment` setzt Erinnerungstexte ohne Trennung von den Anweisungen in den Prompt (Prompt-Injection; `client/trait_impls.rs`). | — | `D-200` | Statisch geprüft |
-| `B-665` | P2 | `embed_batch` fällt nach jedem Fehler außer `EgressViolation` auf Einzelaufrufe zurück, auch bei Zeitüberschreitung: ein hängender Server bekommt je Stapel bis zu 512 Einzelaufrufe mit Wiederholungen. Gedacht ist der Rückfall für fehlendes `/api/embed`. | — | `D-200` | Statisch geprüft |
 
 ## Wissen für Änderungen
 

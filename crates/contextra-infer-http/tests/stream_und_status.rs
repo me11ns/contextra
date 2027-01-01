@@ -250,3 +250,44 @@ async fn schraegstrich_am_ende_verdoppelt_keinen_pfad() {
         assert!(!zeile.contains("//"), "{zeile}");
     }
 }
+
+#[tokio::test]
+async fn toter_server_bekommt_keinen_rueckfall_auf_einzelaufrufe() {
+    // Schwelle 1: Ein Einzelaufruf nach dem Stapel meldete `CircuitBreakerOpen` statt der Ursache.
+    let client = OllamaClient::with_config(OllamaConfig {
+        base_url: "http://127.0.0.1:1".into(),
+        max_retries: 1,
+        failure_threshold: 1,
+        ..Default::default()
+    });
+    let err = client.embed_batch("m", &["a", "b"]).await.unwrap_err();
+    assert!(matches!(err, OllamaError::Network(_)), "{err}");
+}
+
+#[tokio::test]
+async fn zu_langsamer_stapel_faellt_auf_einzelaufrufe_zurueck() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let mut haengend = Vec::new();
+        while let Ok((mut socket, _)) = listener.accept().await {
+            if lies(&mut socket).await.starts_with("POST /api/embed ") {
+                haengend.push(socket);
+                continue;
+            }
+            let body = r#"{"embedding":[1.0]}"#;
+            let antwort = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(antwort.as_bytes()).await.unwrap();
+        }
+    });
+    let client = OllamaClient::with_config(OllamaConfig {
+        base_url: url,
+        read_timeout: std::time::Duration::from_millis(200),
+        ..Default::default()
+    });
+    let vektoren = client.embed_batch("m", &["a", "b"]).await.unwrap();
+    assert_eq!(vektoren, [[1.0], [1.0]]);
+}

@@ -132,7 +132,21 @@ impl OllamaClient {
     }
 
     /// Wiederholt vorübergehende Fehler mit wachsender Pause, höchstens [`Self::attempts`] mal.
-    async fn with_retry<T, Fut>(&self, operation: &str, mut call: impl FnMut() -> Fut) -> Result<T>
+    async fn with_retry<T, Fut>(&self, operation: &str, call: impl FnMut() -> Fut) -> Result<T>
+    where
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        self.with_retry_if(operation, is_transient_error, call)
+            .await
+    }
+
+    /// Wie [`Self::with_retry`], aber nur für Fehler, die `wiederholbar` annimmt.
+    async fn with_retry_if<T, Fut>(
+        &self,
+        operation: &str,
+        wiederholbar: impl Fn(&OllamaError) -> bool,
+        mut call: impl FnMut() -> Fut,
+    ) -> Result<T>
     where
         Fut: std::future::Future<Output = Result<T>>,
     {
@@ -140,7 +154,7 @@ impl OllamaClient {
         let mut attempt = 1;
         loop {
             match call().await {
-                Err(e) if attempt < attempts && is_transient_error(&e) => {
+                Err(e) if attempt < attempts && wiederholbar(&e) => {
                     let base_delay = Duration::from_millis(100 * 2u64.pow(attempt - 1));
                     let delay =
                         (base_delay + retry_jitter(self.rng.as_ref())).min(Duration::from_secs(5));
@@ -224,11 +238,21 @@ impl OllamaClient {
     }
 
     /// Ein Stapel bis `MAX_BATCH_SIZE`; ohne nutzbares `/api/embed` einzeln nacheinander.
+    /// Ist der Server nicht erreichbar, hilft das nicht: Dann wird nur der Stapel wiederholt.
+    /// Eine Zeitüberschreitung fällt zurück, weil ein großer Stapel zu langsam sein kann.
     async fn embed_chunk(&self, model: &str, texts: &[&str]) -> Result<Vec<Vec<f32>>> {
-        match self.try_embed_batch(model, texts).await {
+        let netz = |e: &OllamaError| matches!(e, OllamaError::Network(_));
+        match self
+            .with_retry_if("embed_batch", netz, || self.try_embed_batch(model, texts))
+            .await
+        {
             // `try_embed_batch` hat die Anzahl bereits geprüft.
             Ok(embeddings) => return Ok(embeddings),
-            Err(e @ OllamaError::EgressViolation(_)) => return Err(e),
+            Err(
+                e @ (OllamaError::EgressViolation(_)
+                | OllamaError::Network(_)
+                | OllamaError::CircuitBreakerOpen),
+            ) => return Err(e),
             Err(e) => {
                 tracing::warn!(
                     error = %e,
