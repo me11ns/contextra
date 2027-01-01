@@ -41,3 +41,15 @@ fn debug_zeigt_kein_geheimnis() {
     let text = format!("{s:?}");
     assert!(!text.contains("sehr-geheim"), "{text}");
 }
+
+/// `B-319` (`SPEC §4 R-2`): SHA-256- und HMAC-Zustände tragen Schlüsselmaterial und werden beim
+/// Freigeben genullt. Ohne die `zeroize`-Features von `sha2` und `hmac` übersetzt das nicht.
+/// `Hmac` selbst trägt die Markierung nicht, geprüft werden seine Bestandteile: Kerne und Puffer.
+#[test]
+fn hash_und_hmac_zustaende_werden_beim_freigeben_genullt() {
+    use hmac::digest::block_api::{Buffer, CoreProxy};
+    fn nullt<T: zeroize::ZeroizeOnDrop>() {}
+    nullt::<sha2::Sha256>();
+    nullt::<<sha2::Sha256 as CoreProxy>::Core>();
+    nullt::<Buffer<hmac::block_api::HmacCore<sha2::Sha256>>>();
+}

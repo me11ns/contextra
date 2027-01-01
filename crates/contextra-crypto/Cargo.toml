@@ -19,13 +19,14 @@ ignored = ["aes", "polyval"]
 
 [dependencies]
 thiserror = { workspace = true }
-sha2 = "0.10"
-hmac = "0.12"
+# `B-319`: `zeroize` nullt Hash- und HMAC-Zustände beim Freigeben (SPEC R-2).
+sha2 = { version = "0.11", features = ["zeroize"] }
+hmac = { version = "0.13", features = ["zeroize"] }
 aes-gcm-siv = "0.11"
 # Direkt gelistet, damit `zeroize` für die Rundenschlüssel von `aes-gcm-siv` aktiv ist (SPEC R-2).
 aes = { version = "0.8", features = ["zeroize"] }
 polyval = { version = "0.6", features = ["zeroize"] }
-hkdf = "0.12"
+hkdf = "0.13"
 # `B-303`: Key-Commitment der Record-Umschläge (keyed BLAKE3).
 blake3 = { workspace = true, features = ["zeroize"] }
 # AU-S01: Passphrase-Stretching (Argon2id, RFC 9106); reines Rust, ohne unsafe-Feature.

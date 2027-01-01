@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
@@ -82,7 +82,7 @@ impl InstallKey {
     /// # Errors
     /// `Crypto`, falls die MAC-Initialisierung scheitert (bei 32-Byte-Schlüssel nicht erwartet).
     pub fn marker(&self, text: &str) -> Result<[u8; 8]> {
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(self.0.as_slice())
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(self.0.as_slice())
             .map_err(|e| CryptoError::Crypto(format!("Marker-MAC: {e}")))?;
         mac.update(MARKER_DOMAIN);
         mac.update(text.as_bytes());
@@ -99,7 +99,7 @@ impl InstallKey {
     /// # Errors
     /// `Crypto`, falls die MAC-Initialisierung scheitert.
     pub fn uri_doc_key(&self, uri: &str) -> Result<[u8; 32]> {
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(self.0.as_slice())
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(self.0.as_slice())
             .map_err(|e| CryptoError::Crypto(format!("URI-Doc-Key-MAC: {e}")))?;
         mac.update(URI_DOC_KEY_DOMAIN);
         mac.update(uri.as_bytes());
