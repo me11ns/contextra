@@ -11,9 +11,7 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
 | `B-661` | P3 | Dialekt `OpenAi`: `list_models`, `ensure_model_available`, `show_model` und die Textgenerierung sprechen weiter Ollama-Routen. | — | `D-200` | Statisch geprüft |
-| `B-662` | P3 | `validate_model_name` lehnt `/` ab (`hf.co/…`, `BAAI/bge-m3`) und meldet das als `EgressViolation`, obwohl der Name nur im JSON-Körper steht. Lockerung ändert Verhalten einer öffentlichen Funktion. | — | `D-200` | Verifiziert |
 | `B-663` | P3 | Messlücke: Das Lesen und Prüfen großer Embedding-Antworten (`wire::parse_json`, `validate_embeddings`) hat kein Bench-Ziel; `benches/ollama_bench.rs` misst nur den Prompt-Bau. | — | `D-200` | Verifiziert |
-| `B-664` | P3 | `synthesize_segment` setzt Erinnerungstexte ohne Trennung von den Anweisungen in den Prompt (Prompt-Injection; `client/trait_impls.rs`). | — | `D-200` | Statisch geprüft |
 
 ## Wissen für Änderungen
 

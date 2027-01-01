@@ -46,14 +46,17 @@ pub fn validate_batch_size(count: usize) -> Result<()> {
     Ok(())
 }
 
-/// Validates that model name does not contain invalid path traversal or whitespace control characters.
+/// Lehnt leere Namen, Zeilenumbrüche und Pfadtricks ab. `/` trennt Namensräume
+/// (`hf.co/…`, `BAAI/bge-m3`); der Name steht nur im JSON-Körper, nie im URL-Pfad.
 pub fn validate_model_name(name: &str) -> Result<()> {
     if name.is_empty() {
         return Err(OllamaError::InvalidInput(
             "Model name cannot be empty".into(),
         ));
     }
-    if name.contains('/') || name.contains('\n') || name.contains('\r') {
+    let pfadtrick =
+        name.contains('/') && name.split('/').any(|teil| matches!(teil, "" | "." | ".."));
+    if pfadtrick || name.contains('\n') || name.contains('\r') {
         return Err(OllamaError::EgressViolation(format!(
             "Model name '{name}' contains invalid characters"
         )));

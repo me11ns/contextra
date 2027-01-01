@@ -351,14 +351,21 @@ impl OllamaClient {
         let wanted = model.to_lowercase();
         // Ohne Tag passt jedes geladene Tag; ein genanntes Tag muss stimmen, sonst scheitert
         // erst der eigentliche Aufruf.
-        let tagged = wanted.contains(':');
+        // Ein `:` vor dem letzten `/` ist der Port einer Registry, kein Tag.
+        let tagged = wanted
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.contains(':'));
         Ok(self.list_models().await?.iter().any(|m| {
             let m = m.to_lowercase();
             m == wanted
                 || if tagged {
                     wanted.strip_suffix(":latest") == Some(m.as_str())
                 } else {
-                    m.split(':').next() == Some(wanted.as_str())
+                    m.rsplit_once(':')
+                        .filter(|(_, tag)| !tag.contains('/'))
+                        .map_or(m.as_str(), |(name, _)| name)
+                        == wanted
                 }
         }))
     }
