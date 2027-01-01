@@ -5,6 +5,7 @@ This directory contains `cargo-fuzz` targets for `contextra-vector`.
 ## Targets
 
 - `hnsw_insert_search`: Fuzzes sequences of `HnswIndex` operations (insert, search, delete) with arbitrary dimensions, vector values (including NaN/Inf), and `k` values.
+- `from_cache`: Fuzzes `VectorWriter::from_cache` with foreign bytes (raw header and correctly sealed body).
 
 ## Running locally
 

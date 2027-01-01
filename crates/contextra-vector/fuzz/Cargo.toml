@@ -33,11 +33,18 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 arbitrary = { version = "1.4", features = ["derive"] }
+contextra-ports = { path = "../../contextra-ports" }
 contextra-types = { path = "../../contextra-types" }
 contextra-vector = { path = ".." }
 
 [[bin]]
 name = "hnsw_insert_search"
 path = "fuzz_targets/hnsw_insert_search.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "from_cache"
+path = "fuzz_targets/from_cache.rs"
 test = false
 doc = false
