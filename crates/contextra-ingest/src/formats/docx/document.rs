@@ -70,7 +70,7 @@ pub fn parse_document_xml(
     let mut reader = SafeXmlReader::new(bytes, ctx.limits.max_xml_depth);
     let mut result = DocumentParseResult::default();
 
-    let mut runs = RunFilter::default();
+    let mut runs = RunFilter::new(styles);
 
     // Current paragraph state
     let mut in_p = false;

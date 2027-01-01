@@ -15,8 +15,9 @@
 // STAND: TS:2026-10-31T00:00:00Z
 
 use crate::error::IngestError;
-use crate::extractor::{ExtractContext, ResourceBudget};
+use crate::extractor::ExtractContext;
 use crate::formats::docx::runs::{Fate, RunFilter};
+use crate::formats::docx::styles::StyleMap;
 use crate::ir::NoteKind;
 use crate::limits::ExtractPolicy;
 use crate::safe::xml::{attribute, SafeXmlReader};
@@ -31,13 +32,13 @@ pub struct ExtractedNote {
 
 /// Sammelt den Text eines Teils und meldet, ob Ausgeblendetes ausgelassen wurde.
 #[derive(Debug, Default)]
-struct NoteText {
-    runs: RunFilter,
+struct NoteText<'a> {
+    runs: RunFilter<'a>,
     text: String,
     hidden_skipped: bool,
 }
 
-impl NoteText {
+impl NoteText<'_> {
     fn start(&mut self, element: &BytesStart<'_>, policy: &ExtractPolicy) {
         if !self.runs.start(element) || !self.runs.in_run() {
             return;
@@ -86,19 +87,22 @@ pub(super) fn collect(
     bytes: &[u8],
     tag: Option<&[u8]>,
     kind: NoteKind,
-    max_xml_depth: u32,
-    budget: &ResourceBudget,
-    policy: &ExtractPolicy,
+    ctx: &ExtractContext<'_>,
+    styles: &StyleMap,
     hidden_skipped: &mut bool,
 ) -> Result<Vec<ExtractedNote>, IngestError> {
-    let mut reader = SafeXmlReader::new(bytes, max_xml_depth);
+    let policy = ctx.policy;
+    let mut reader = SafeXmlReader::new(bytes, ctx.limits.max_xml_depth);
     let mut notes = Vec::new();
-    let mut note = NoteText::default();
+    let mut note = NoteText {
+        runs: RunFilter::new(styles),
+        ..NoteText::default()
+    };
     let mut current_type: Option<String> = None;
     let mut in_note = tag.is_none();
 
     loop {
-        match reader.next_event(budget)? {
+        match reader.next_event(ctx.budget)? {
             Event::Start(ref e) | Event::Empty(ref e) => {
                 if tag == Some(e.local_name().as_ref()) {
                     in_note = true;
@@ -152,6 +156,8 @@ pub fn parse_header_footer(
     bytes: &[u8],
     is_footer: bool,
     ctx: &ExtractContext<'_>,
+    styles: &StyleMap,
+    hidden_skipped: &mut bool,
 ) -> Result<Option<ExtractedNote>, IngestError> {
     if !ctx.policy.include_headers_footers {
         return Ok(None);
@@ -161,14 +167,6 @@ pub fn parse_header_footer(
     } else {
         NoteKind::Header
     };
-    let notes = collect(
-        bytes,
-        None,
-        kind,
-        ctx.limits.max_xml_depth,
-        ctx.budget,
-        ctx.policy,
-        &mut false,
-    )?;
+    let notes = collect(bytes, None, kind, ctx, styles, hidden_skipped)?;
     Ok(notes.into_iter().next())
 }

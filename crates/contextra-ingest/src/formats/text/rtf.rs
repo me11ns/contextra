@@ -76,6 +76,7 @@ pub fn parse_rtf(input: &[u8], ctx: &ExtractContext<'_>) -> Result<DocumentIr, I
     let mut sink = RtfSink::default();
 
     let mut codepage = 1252u16;
+    let mut headers_skipped = false;
     let mut idx = 0usize;
 
     while idx < input.len() {
@@ -234,6 +235,18 @@ pub fn parse_rtf(input: &[u8], ctx: &ExtractContext<'_>) -> Result<DocumentIr, I
                     // Ersatzdarstellung für Leser ohne Unicode verzehren.
                     idx = skip_fallback(input, idx, state.uc_count);
                 }
+                b"header" | b"headerl" | b"headerr" | b"headerf" | b"footer" | b"footerl"
+                | b"footerr" | b"footerf"
+                    if !ctx.policy.include_headers_footers =>
+                {
+                    // Nur als Ziel einer Gruppe; in der Wurzel verschwände sonst der Rest.
+                    if stack.len() > 2 {
+                        if let Some(top) = stack.last_mut() {
+                            top.skip_group = true;
+                            headers_skipped = true;
+                        }
+                    }
+                }
                 b"par" => sink.paragraph(&mut ir),
                 b"pard" => sink.in_table = false,
                 b"intbl" | b"trowd" => sink.in_table = true,
@@ -267,6 +280,13 @@ pub fn parse_rtf(input: &[u8], ctx: &ExtractContext<'_>) -> Result<DocumentIr, I
     sink.in_table = false;
     sink.paragraph(&mut ir);
     sink.table(&mut ir);
+
+    if headers_skipped {
+        ir.warnings.push(ExtractWarning {
+            code: WarningCode::FeatureLimited,
+            detail: "Kopf- und Fußzeilen wurden nicht extrahiert".into(),
+        });
+    }
 
     if sink.unknown_codepage {
         ir.warnings.push(ExtractWarning {

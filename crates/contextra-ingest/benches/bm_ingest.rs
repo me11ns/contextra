@@ -87,6 +87,12 @@ fn bench_office_formats(c: &mut Criterion) {
     );
     bench_format(c, "rtf", FormatId::Rtf, rtf.as_bytes());
 
+    let eml = format!(
+        "From: a@example.org\r\nSubject: Bericht\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{}",
+        format!("{paragraph}\r\n\r\n").repeat(100)
+    );
+    bench_format(c, "eml", FormatId::Eml, eml.as_bytes());
+
     bench_format(c, "docx", FormatId::Docx, &docx(&paragraph, 500));
     bench_format(c, "pdf", FormatId::Pdf, &pdf(20));
 }

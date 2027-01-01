@@ -154,9 +154,8 @@ impl DocumentExtractor for DocxExtractor {
                     &bytes,
                     Some(tag),
                     kind,
-                    ctx.limits.max_xml_depth,
-                    ctx.budget,
-                    ctx.policy,
+                    ctx,
+                    &styles,
                     &mut parse_res.hidden_content_skipped,
                 )?;
                 push_notes(&mut ir, found);
@@ -170,9 +169,8 @@ impl DocumentExtractor for DocxExtractor {
                     &bytes,
                     Some(b"comment"),
                     NoteKind::Comment,
-                    ctx.limits.max_xml_depth,
-                    ctx.budget,
-                    ctx.policy,
+                    ctx,
+                    &styles,
                     &mut parse_res.hidden_content_skipped,
                 )?;
                 push_notes(&mut ir, found);
@@ -190,7 +188,13 @@ impl DocumentExtractor for DocxExtractor {
             for (paths, is_footer) in [(header_parts, false), (footer_parts, true)] {
                 for path in paths {
                     if let Some(bytes) = read_referenced(&mut package, Some(&path), &mut ir, ctx)? {
-                        let found = notes::parse_header_footer(&bytes, is_footer, ctx)?;
+                        let found = notes::parse_header_footer(
+                            &bytes,
+                            is_footer,
+                            ctx,
+                            &styles,
+                            &mut parse_res.hidden_content_skipped,
+                        )?;
                         push_notes(&mut ir, found);
                     }
                 }

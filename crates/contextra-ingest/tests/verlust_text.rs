@@ -97,6 +97,26 @@ mod rtf {
     }
 
     #[test]
+    fn kopf_und_fusszeilen_folgen_der_richtlinie() {
+        let source =
+            r"{\rtf1{\header Kopftext\par}{\footerf Fusstext\par}{\headerl\b Links\par}Inhalt\par}";
+        let ir = extract(FormatId::Rtf, source);
+        assert_eq!(canonical(&ir).text, "Inhalt");
+        assert!(ir
+            .warnings
+            .iter()
+            .any(|w| w.code == WarningCode::FeatureLimited));
+
+        let mut policy = ExtractPolicy::default();
+        policy.include_headers_footers = true;
+        let ir = extract_with(FormatId::Rtf, source.as_bytes(), &policy).unwrap();
+        assert_contains(
+            &canonical(&ir).text,
+            &["Kopftext", "Fusstext", "Links", "Inhalt"],
+        );
+    }
+
+    #[test]
     fn abgeschnittene_datei_ist_ein_fehler() {
         let result = extract_with(
             FormatId::Rtf,

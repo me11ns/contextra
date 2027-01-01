@@ -3,6 +3,7 @@
 //! Hauptteil, Fußnoten, Kommentare und Kopfzeilen nutzen dieselbe Regel: Text steht nur in
 //! `t` und `delText`; Gelöschtes und Ausgeblendetes folgt der [`ExtractPolicy`].
 
+use crate::formats::docx::styles::{is_on, StyleMap};
 use crate::limits::ExtractPolicy;
 use crate::safe::xml::attribute;
 use quick_xml::events::BytesStart;
@@ -19,20 +20,48 @@ pub(super) enum Fate {
 
 /// Zustand beim Durchlaufen eines Teils. Jedes `Start` und `End` muss durchgereicht werden.
 #[derive(Debug, Default)]
-pub(super) struct RunFilter {
+pub(super) struct RunFilter<'a> {
+    styles: Option<&'a StyleMap>,
     /// Offene Elemente eines ausgelassenen Zweigs.
     skipped: u32,
     /// Je offenem `AlternateContent`: ob schon ein `Choice` gelesen wurde.
     alternates: Vec<bool>,
     /// Offene `del`/`moveFrom`; sie können verschachtelt sein.
     deleted: u32,
-    /// Je offenem Lauf: ausgeblendet. Ein Textfeld im Lauf erbt das.
-    runs: Vec<bool>,
+    /// Je offenem Lauf. Ein Textfeld im Lauf erbt dessen Zustand.
+    runs: Vec<Run>,
+    /// Je offenem Absatz: ob seine Vorlage ausblendet.
+    paragraphs: Vec<bool>,
+    /// Offene `pPr`; ihr `rPr` betrifft nur die Absatzmarke, nicht den Text.
+    paragraph_properties: u32,
     in_text: bool,
     in_deleted_text: bool,
 }
 
-impl RunFilter {
+/// Die Angaben zur Ausblendung eines Laufs.
+#[derive(Debug, Default, Clone, Copy)]
+struct Run {
+    inherited: bool,
+    /// `w:vanish` am Lauf selbst; geht allem anderen vor.
+    direct: Option<bool>,
+    /// Aus der Zeichenvorlage.
+    style: bool,
+}
+
+impl<'a> RunFilter<'a> {
+    pub(super) fn new(styles: &'a StyleMap) -> Self {
+        Self {
+            styles: Some(styles),
+            ..Self::default()
+        }
+    }
+
+    fn style_hides(&self, element: &BytesStart<'_>) -> bool {
+        self.styles
+            .zip(attribute(element, b"val"))
+            .is_some_and(|(styles, id)| styles.hidden(&id))
+    }
+
     /// `false`: Das Element liegt in einem ausgelassenen Zweig und ist zu übergehen.
     pub(super) fn start(&mut self, element: &BytesStart<'_>) -> bool {
         if self.skipped > 0 {
@@ -60,16 +89,34 @@ impl RunFilter {
                 return false;
             }
             b"del" | b"moveFrom" => self.deleted = self.deleted.saturating_add(1),
+            b"p" => self.paragraphs.push(false),
+            b"pPr" => {
+                self.paragraph_properties = self.paragraph_properties.saturating_add(1);
+            }
+            b"pStyle" => {
+                let hides = self.style_hides(element);
+                if let Some(paragraph) = self.paragraphs.last_mut() {
+                    *paragraph = hides;
+                }
+            }
             b"r" => {
                 let inherited = self.hidden();
-                self.runs.push(inherited);
+                self.runs.push(Run {
+                    inherited,
+                    ..Run::default()
+                });
             }
-            // Außerhalb eines Laufs betrifft `vanish` nur die Absatzmarke, nicht den Text.
-            b"vanish" => {
-                let off = attribute(element, b"val")
-                    .is_some_and(|v| matches!(v.as_str(), "0" | "false" | "off" | "none"));
-                if let Some(hidden) = self.runs.last_mut() {
-                    *hidden = !off;
+            // Außerhalb eines Laufs betreffen diese Angaben nur die Absatzmarke.
+            b"rStyle" if self.paragraph_properties == 0 => {
+                let hides = self.style_hides(element);
+                if let Some(run) = self.runs.last_mut() {
+                    run.style = hides;
+                }
+            }
+            b"vanish" if self.paragraph_properties == 0 => {
+                let on = is_on(element);
+                if let Some(run) = self.runs.last_mut() {
+                    run.direct = Some(on);
                 }
             }
             b"t" => self.in_text = true,
@@ -93,6 +140,12 @@ impl RunFilter {
             b"r" => {
                 self.runs.pop();
             }
+            b"p" => {
+                self.paragraphs.pop();
+            }
+            b"pPr" => {
+                self.paragraph_properties = self.paragraph_properties.saturating_sub(1);
+            }
             b"t" => self.in_text = false,
             b"delText" => self.in_deleted_text = false,
             _ => {}
@@ -106,7 +159,13 @@ impl RunFilter {
     }
 
     fn hidden(&self) -> bool {
-        self.runs.last().copied().unwrap_or(false)
+        let Some(run) = self.runs.last() else {
+            return false;
+        };
+        // Absatz- und Zeichenvorlage sind Umschalter: beide zusammen heben sich auf.
+        let paragraph = self.paragraphs.last().copied().unwrap_or(false);
+        run.direct
+            .unwrap_or(run.inherited || (run.style ^ paragraph))
     }
 
     /// Verbleib eines Textereignisses.

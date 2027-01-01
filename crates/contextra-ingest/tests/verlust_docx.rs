@@ -254,3 +254,79 @@ fn notizen_folgen_der_richtlinie() {
         "{text}"
     );
 }
+
+#[test]
+fn vanish_aus_formatvorlagen_blendet_aus() {
+    let styles = part(
+        "styles",
+        r#"<w:style w:type="paragraph" w:styleId="Geheim"><w:rPr><w:vanish/></w:rPr></w:style>
+           <w:style w:type="paragraph" w:styleId="Erbe"><w:basedOn w:val="Geheim"/></w:style>
+           <w:style w:type="character" w:styleId="Weg"><w:rPr><w:vanish/></w:rPr></w:style>
+           <w:style w:type="character" w:styleId="Alt"><w:rPr><w:rPrChange><w:rPr><w:vanish/></w:rPr></w:rPrChange></w:rPr></w:style>"#,
+    );
+    let styled = |style: &str, direct: &str, text: &str| {
+        format!(r#"<w:r><w:rPr><w:rStyle w:val="{style}"/>{direct}</w:rPr><w:t>{text}</w:t></w:r>"#)
+    };
+    let para = |style: &str, runs: &str| {
+        format!(r#"<w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr>{runs}</w:p>"#)
+    };
+    let body = [
+        para("Geheim", &run("absatzvorlage")),
+        para("Erbe", &run("geerbt")),
+        format!(
+            "<w:p>{}{}</w:p>",
+            run("eins "),
+            styled("Weg", "", "zeichenvorlage")
+        ),
+        para(
+            "Geheim",
+            &format!(
+                r#"<w:r><w:rPr><w:vanish w:val="0"/></w:rPr><w:t>direkt sichtbar </w:t></w:r>{}"#,
+                // Umschalteigenschaft: Absatz- und Zeichenvorlage heben sich auf.
+                styled("Weg", "", "doppelt")
+            ),
+        ),
+        format!("<w:p>{}</w:p>", styled("Alt", "", "frueher versteckt")),
+    ]
+    .concat();
+    let doc = document(&body);
+    let note = part(
+        "footnotes",
+        &format!(
+            r#"<w:footnote w:id="1">{}<w:p>{}</w:p></w:footnote>"#,
+            para("Geheim", &run("notizgeheim")),
+            run("Notiz")
+        ),
+    );
+    let rels = r#"<Relationships><Relationship Id="r1" Type="x/styles" Target="styles.xml"/><Relationship Id="r2" Type="x/footnotes" Target="footnotes.xml"/></Relationships>"#;
+    let zip = zip_of(&[
+        ("word/_rels/document.xml.rels", rels.as_bytes()),
+        ("word/document.xml", doc.as_bytes()),
+        ("word/styles.xml", styles.as_bytes()),
+        ("word/footnotes.xml", note.as_bytes()),
+    ]);
+
+    let ir = extract_with(&zip, &ExtractPolicy::default()).unwrap();
+    let found = canonical(&ir).text;
+    for visible in [
+        "eins",
+        "direkt sichtbar",
+        "doppelt",
+        "frueher versteckt",
+        "Notiz",
+    ] {
+        assert!(found.contains(visible), "{visible} fehlt in {found:?}");
+    }
+    for hidden in ["absatzvorlage", "geerbt", "zeichenvorlage", "notizgeheim"] {
+        assert!(!found.contains(hidden), "{hidden} in {found:?}");
+    }
+    assert!(ir
+        .warnings
+        .iter()
+        .any(|w| w.code == WarningCode::HiddenContentSkipped));
+
+    let mut policy = ExtractPolicy::default();
+    policy.include_hidden = true;
+    let all = canonical(&extract_with(&zip, &policy).unwrap()).text;
+    assert!(all.contains("absatzvorlage") && all.contains("zeichenvorlage"));
+}
