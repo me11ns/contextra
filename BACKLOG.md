@@ -62,7 +62,7 @@ Regeln für jedes Modul: `SPEC §3.2`. Quellen sind Teilequellen, keine Vorlage 
 
 Neue Kennungen: `B-1450` bis `B-1459`.
 
-**Stand beim Abschluss (2026-12-31):** `main` ist gepusht. Seit dem Graph-Modul (`B-1237`) integriert: Historie je Sammlung im Store (`B-599c`, `D-249`) und CI-Reparaturen (Abnahme, Dateigrößen-Ratsche, AGPL-Ausnahmen für `graph` und `kvcache` in `deny.toml`, Windows und macOS). Nächste Arbeit: `B-1450`, `B-749h`, `B-1233`.
+**Stand beim Abschluss (2026-12-31):** `main` ist gepusht. Seit dem Graph-Modul (`B-1237`) integriert: Historie je Sammlung im Store (`B-599c`, `D-249`) und CI-Reparaturen (Abnahme, Dateigrößen-Ratsche, AGPL-Ausnahmen für `graph` und `kvcache` in `deny.toml`, Windows und macOS). Lauf 53018787748 ist bis auf den nicht blockierenden Job „Ignorierte Tests“ grün (`B-749n`). Nächste Arbeit: `B-749h`, `B-1233`.
 
 **Was schiefgelaufen ist, damit es sich nicht wiederholt:**
 
@@ -80,7 +80,6 @@ Neue Kennungen: `B-1450` bis `B-1459`.
 
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
-| `B-1450` | P1 | **CI auf `main` bis zu Ende bestätigen.** Lauf 53018787748 auf `9a195b525`: alles grün außer „Ignorierte Tests“ (`B-749n`, nicht blockierend); „Workspace Tests (macos-latest)“ lief beim Abschluss noch (Neustart nach Runner-Mangel). Prüfen: `gh run view 53018787748`. | — | Sichtung 2026-12-31 | Ungeprüft |
 | `B-1451` | P1 | **Stromausfall-Gate `aead` hat wenig Luft:** 2038 s von 2400 s. Ursache: seit `B-584` (4-KiB-Seiten) prüft `full` gut 12 000 Byte-Positionen je Variante. Bei erneutem Zeitlimit auf mehrere CI-Jobs aufteilen (Positionen modulo Anzahl, Vereinigung nachweisen); Positionen nicht auslassen, Limit nicht anheben. Datei: `crates/contextra-store/tests/core/crash_prefix_enumeration.rs`, `.github/workflows/ci.yml`. | — | `D-183` | Verifiziert |
 | `B-1452` | P1 | **Lokale Gates decken die CI nicht ab.** `gate.sh ci` führt keine Tests, kein `cargo deny`, keine Abnahme (außer mit `e2e`), kein Stromausfall-Gate und nur Linux aus. Die CI war dadurch tagelang unbemerkt rot (Abnahme, Ratsche, Lizenzen, Windows, macOS). Ziel: ein Befehl, der die auf Linux möglichen Pflichtjobs ausführt, und eine Pflicht, vor „verifiziert“ `gh run list --branch main` zu lesen (Regel steht in `AGENTS.md`). | — | `R-12` | Verifiziert |
 | `B-1453` | P2 | **`RESERVE` (276 MB) bremst Tests, die Bestände kopieren oder byteweise durchsuchen.** Behoben in Abnahme-Scanner und `p6`; andere Stellen ungeprüft. Ziel: Testkonfigurationen setzen `erase_reserve_bytes: 0`, wo die Reserve nicht Prüfgegenstand ist. | — | `D-176` | Statisch geprüft |
