@@ -11,30 +11,18 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
 | `B-300` | P2 | Rest: `ScopeKeyring` (`5eb77c97d`). Registratur, `keys.hdr` v2 und Recovery-Slot sind umgesetzt. Erst schreiben, wenn es einen Nutzer gibt. | erster Nutzer | `D-200`, `D-203`, `D-215` | Soll |
-| `B-304` | P1 | Befunde der Angreiferprüfung außerhalb dieses Crates umsetzen (Liste unten unter „Befunde für `store`, `engine` und Doku“); SSTable-AAD erledigt. | — | `SPEC §9.1` | Statisch geprüft |
 | `B-308` | P3 | Rest: Ingest-Zeit vorher und nachher messen. `ensure_keys` steht (Sync-Werte unten); Aufrufer ist `LsmStorage::ensure_document_keys`, die noch kein Schreibpfad nutzt. | `D-229` Teilschritt 5 | `D-221`, `D-229` | Soll |
 | `B-319` | P3 | Rest: `sha2`/`hmac` nullen Zustände und Puffer beim Freigeben. Auf dem Stapel bleiben der Block `Schlüssel ^ Pad` in `hmac::new_from_slice` und die OKM-Blöcke in `hkdf::expand`. | neue Version der Abhängigkeiten | `SPEC §4 R-2` | Statisch geprüft |
-| `B-321` | P3 | Audit 2026-12-28: `rustix` steht in `Cargo.toml` nur für 2 Stellen in `src/provider.rs` (`geteuid`, `open` mit `O_NOFOLLOW`). Bei Gelegenheit nach `contextra-sys` (OS-/Syscall-Insel) verlagern, um die direkte OS-Abhängigkeit abzubauen. | — | Audit 2026-12-28 | Statisch geprüft |
+| `B-321` | P3 | Audit 2026-12-28: `rustix` steht in `Cargo.toml` nur für 2 Stellen in `src/provider.rs` (`geteuid`, `open` mit `O_NOFOLLOW`). Bei Gelegenheit nach `contextra-sys` (OS-/Syscall-Insel) verlagern, um die direkte OS-Abhängigkeit abzubauen. | `contextra-sys` (`B-221`) | Audit 2026-12-28 | Statisch geprüft |
 | `B-322` | P3 | Leistung, erst messen, dann ändern: (a) Die Registratur liegt im `store` unter exklusivem `Mutex` auch während der Entschlüsselung (`lsm/batch_read.rs`); `RwLock` prüfen. (b) `RecordCipher::open` leitet für frühere Boot-Epochen den Teilschlüssel je Lesen neu ab; Cache prüfen (mehr Schlüssel im RAM). (c) `KeyTable::leaf_kek` sucht linear. | Messung (`record_envelope/open_earlier_epoch`, Ladezeit bei vielen Blättern) | `L-9`, `AB-6` | Statisch geprüft |
+| `B-323` | P3 | `keys.hdr` darf bis `m_kib = 1 GiB` verlangen. Wer schreiben kann, bringt kleine Geräte beim Öffnen zum Speicherabbruch. Eine Grenze je Profil (`SPEC-IMPL-DR1` §6) lehnte Bestände ab, die unter einem anderen Profil angelegt wurden; `KeyManager::create` lässt ebenfalls bis 1 GiB zu. | Entscheidung des Besitzers zur Grenze | `SPEC §9.1` | Statisch geprüft |
 
 ## Lücken der Registratur (statisch geprüft)
 
-- **Dokument-DEK:** Der Eintrag trägt nur eine `id_hash`, die des Dokuments, und keinen Bezug zu den Subjekten. `revoke(Subject, …)` lässt ihn stehen. Der Store muss die betroffenen Dokumente kennen und `revoke(Document, …)` selbst aufrufen, sonst bleiben Mehr-Subjekt-Dokumente nach der Löschung lesbar.
-- **Ohne Test:** Beim Öffnen mit offener Rotation wird `keys.hdr` neu geschrieben, weil ein `rename` vor gescheitertem `sync_dir` nur im Seitencache stehen kann. `CrashVfs` behandelt `write_atomic_private` als unteilbar und kann das nicht nachstellen.
+- **Dokument-DEK:** Der Eintrag trägt nur eine `id_hash`, die des Dokuments, und keinen Bezug zu den Subjekten. `revoke(Subject, …)` lässt ihn stehen. Der Store muss die betroffenen Dokumente kennen und `revoke(Document, …)` selbst aufrufen, sonst bleiben Mehr-Subjekt-Dokumente nach der Löschung lesbar. Heute nicht erreichbar: Außerhalb dieses Crates legt niemand Subjekt-DEKs an.
+- **Nur teilweise testbar:** Beim Öffnen mit offener Rotation wird `keys.hdr` neu geschrieben (`oeffnen_mit_offener_rotation_schreibt_den_kopf_neu`). Den Stromausfall nach `rename` vor gescheitertem `sync_dir` stellt `CrashVfs` nicht nach: `write_atomic_private` gilt dort als unteilbar.
 
 - Windows (`B-771`): `CredentialFileProvider` lehnt ohne Unix absichtlich mit `CapabilityUnsupported` ab; der Test erwartet das jetzt je Plattform (auf Windows ungeprüft).
-
-## Befunde für `store`, `engine` und Doku (`B-304`)
-
-Alle statisch am Code geprüft, ohne Angriffstest.
-
-- SSTable-Blöcke: erledigt ab Format 6 (AAD aus Datei und Offset, `contextra-store/src/sstable/block_codec.rs`, `D-229` Nr. 4).
-- Zurückrollen ganzer Dateien (`keys.hdr`, SSTable, `sealed_blob`; AAD dort nur Magic und Klasse) wird nicht erkannt. Eine alte Kopie von `keys.hdr` samt alter Passphrase öffnet auch alle späteren Daten, weil der DEK beim Wechsel bleibt.
-- Erledigt: WAL-Frames nutzen `domain_key(Domain::Wal)` statt des DEK.
-- Der WAL-Nonce-Präfix `boot_random` kommt aus `SeededRng::from_entropy` (`lsm/actor.rs:394`, `io_seam/env.rs:34`), laut `contextra-ports/src/rng.rs` ausdrücklich nicht kryptografisch.
-- Erledigt (`D-229` Teilschritt 2): Neue Stores leiten mit `KdfParams::for_profile` ab.
-- Ohne Passphrase und mit entferntem `keys.hdr` hält `preflight` (`lsm/recovery.rs:186`) das Verzeichnis für unverschlüsselt. Ob danach Daten verändert werden (WAL-Abschneiden), ist ungeprüft.
-- `docs/SPEC.md:474` und `docs/OFFENE_BEFUNDE_UND_BENCHMARKS.md:101` nennen noch `p = 1`.
 
 ## Spezifikationen
 

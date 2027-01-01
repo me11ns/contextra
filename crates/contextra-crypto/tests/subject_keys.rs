@@ -271,6 +271,32 @@ fn passphrasenwechsel_rotiert_und_alte_passphrase_oeffnet_nicht() {
     ));
 }
 
+/// Garantiegrenze (`B-304`, `SPEC §9.2` Nr. 7): Wer Kopf, Tresor und `MANIFEST` gemeinsam
+/// zurückspielt, öffnet mit der alten Passphrase. Dokument-DEKs, die erst nach der Kopie entstanden,
+/// enthält dieser Stand nicht.
+#[test]
+fn alte_kopie_des_tresors_oeffnet_keine_spaeter_angelegten_dokumente() {
+    let vfs = CrashVfs::new(CrashSeed(24));
+    let mut store = create(&vfs, "alt").expect("create");
+    store.ensure_key(KeyKind::Document, &ALICE).expect("DEK");
+    let frueh = seal(&store, KeyKind::Document, &ALICE).expect("seal");
+    let namen = ["keys.hdr", "keys/subjects.kdb", "MANIFEST"];
+    let kopie = namen.map(|name| file(&vfs, name));
+
+    let _ = store.change_passphrase(&pw("neu")).expect("Wechsel");
+    anchor(&vfs, &mut store).expect("anchor");
+    store.ensure_key(KeyKind::Document, &BOB).expect("DEK");
+    drop(store);
+
+    for (name, bytes) in namen.iter().zip(&kopie) {
+        vfs.write_atomic(&dir().join(name), bytes)
+            .expect("zurückspielen");
+    }
+    let alt = open(&vfs, "alt").expect("der ganze alte Stand öffnet");
+    assert!(readable(&alt, KeyKind::Document, &ALICE, &frueh));
+    assert!(alt.find(KeyKind::Document, &BOB).is_none());
+}
+
 #[test]
 fn rotation_ohne_recovery_geheimnis_dann_recovery() {
     let vfs = CrashVfs::new(CrashSeed(7));
