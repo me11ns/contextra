@@ -7,9 +7,7 @@
 
 use contextra_ports::{seal_index_cache, IndexCacheKind, IndexCacheMeta};
 use contextra_types::{ChunkSlot, CommitSeq};
-use contextra_vector::{
-    DistanceMetric, RoaringBitmap, SearchRequest, VectorConfig, VectorWriter,
-};
+use contextra_vector::{DistanceMetric, RoaringBitmap, SearchRequest, VectorConfig, VectorWriter};
 use libfuzzer_sys::fuzz_target;
 
 const DIM: usize = 8;
