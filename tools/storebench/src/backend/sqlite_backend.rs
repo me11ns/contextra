@@ -25,6 +25,46 @@ fn map_sql_err(e: rusqlite::Error) -> ContextraError {
     ContextraError::Internal(format!("sqlite: {e}").into())
 }
 
+/// Ergebnis eines `PRAGMA wal_checkpoint(TRUNCATE)`-Aufrufs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CheckpointOutcome {
+    /// `0`, wenn kein anderer Leser/Schreiber den Checkpoint blockiert hat.
+    pub busy: i64,
+    /// Gesamtanzahl der Frames im WAL (negativ, wenn WAL nicht aktiv/fehlgeschlagen).
+    pub log: i64,
+    /// Anzahl der tatsächlich in die Haupt-DB übertragenen Frames.
+    pub checkpointed: i64,
+}
+
+fn validate_checkpoint_outcome(
+    busy: i64,
+    log: i64,
+    checkpointed: i64,
+) -> Result<CheckpointOutcome, ContextraError> {
+    if busy != 0 || log < 0 || checkpointed < 0 || checkpointed != log {
+        return Err(ContextraError::Storage(
+            format!(
+                "sqlite wal_checkpoint(TRUNCATE) unvollstaendig: busy={busy}, log={log}, checkpointed={checkpointed}"
+            )
+            .into(),
+        ));
+    }
+    Ok(CheckpointOutcome {
+        busy,
+        log,
+        checkpointed,
+    })
+}
+
+fn checkpoint_truncate(conn: &Connection) -> Result<CheckpointOutcome, ContextraError> {
+    let (busy, log, checkpointed): (i64, i64, i64) = conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .map_err(map_sql_err)?;
+    validate_checkpoint_outcome(busy, log, checkpointed)
+}
+
 fn configure_connection(conn: &Connection, read_only: bool) -> Result<(), ContextraError> {
     if !read_only {
         conn.execute_batch(
@@ -103,6 +143,29 @@ impl SqliteBackend {
         .map_err(map_sql_err)?;
         configure_connection(&conn, true)?;
         Ok(conn)
+    }
+
+    fn clear_readers(&self) -> Result<(), ContextraError> {
+        let mut guard = self
+            .readers
+            .lock()
+            .map_err(|_| ContextraError::Internal("sqlite reader pool poisoned".into()))?;
+        guard.clear();
+        Ok(())
+    }
+
+    /// Führt gezielt ein `VACUUM` aus (z. B. am Phasenende oder nach Bedarf statt bei jeder
+    /// Einzellöschung) und leert anschließend das WAL mit geprüfter Rückgabe.
+    pub fn vacuum(&self) -> Result<CheckpointOutcome, ContextraError> {
+        let writer = self
+            .writer
+            .lock()
+            .map_err(|_| ContextraError::Internal("sqlite writer lock poisoned".into()))?;
+        self.clear_readers()?;
+        writer
+            .execute_batch("PRAGMA secure_delete = ON; VACUUM;")
+            .map_err(map_sql_err)?;
+        checkpoint_truncate(&writer)
     }
 
     fn release_reader(&self, conn: Connection) {
@@ -219,7 +282,8 @@ impl Backend for SqliteBackend {
                 END;
                 CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
                     INSERT INTO chunks_fts(chunks_fts, rowid, tokenized_text) VALUES ('delete', old.id, old.tokenized_text);
-                END;",
+                END;
+                INSERT INTO chunks_fts(chunks_fts, rank) VALUES('secure-delete', 1);",
             )
             .map_err(map_sql_err)?;
 
@@ -339,20 +403,29 @@ impl Backend for SqliteBackend {
         tx.execute("DELETE FROM chunks WHERE doc_key = ?1", params![doc_key])
             .map_err(map_sql_err)?;
         tx.commit().map_err(map_sql_err)?;
-        // Bestehende Reader schließen, damit wal_checkpoint(TRUNCATE) und VACUUM greifen.
-        if let Ok(mut guard) = self.readers.lock() {
-            guard.clear();
-        }
-        writer
-            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")
-            .map_err(map_sql_err)?;
+        // Gepoolte Reader schließen, damit `wal_checkpoint(TRUNCATE)` alle WAL-Frames abbauen kann.
+        // Kein `VACUUM` je Einzellöschung (`B-1229`); gezieltes `VACUUM` erfolgt über `Self::vacuum`.
+        self.clear_readers()?;
+        checkpoint_truncate(&writer)?;
         Ok(())
     }
 
+    fn compact_now(&self) -> Result<bool, ContextraError> {
+        let writer = self
+            .writer
+            .lock()
+            .map_err(|_| ContextraError::Internal("sqlite writer lock poisoned".into()))?;
+        // FTS5-Segmente zusammenführen und WAL in die Hauptdatei überführen, ohne teures VACUUM.
+        writer
+            .execute_batch("INSERT INTO chunks_fts(chunks_fts) VALUES('optimize');")
+            .map_err(map_sql_err)?;
+        self.clear_readers()?;
+        checkpoint_truncate(&writer)?;
+        Ok(true)
+    }
+
     fn close(self) -> Result<(), ContextraError> {
-        if let Ok(mut guard) = self.readers.lock() {
-            guard.clear();
-        }
+        self.clear_readers()?;
         let writer = self
             .writer
             .into_inner()
@@ -363,7 +436,7 @@ impl Backend for SqliteBackend {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod durability_tests {
     use super::*;
 
@@ -380,5 +453,257 @@ mod durability_tests {
             .query_row("PRAGMA synchronous", [], |r| r.get(0))
             .unwrap();
         assert_eq!((mode.as_str(), sync), ("wal", 2));
+    }
+
+    fn count_marker_in_dir(dir: &Path, marker: &str) -> usize {
+        let needles = [
+            marker.as_bytes().to_vec(),
+            marker.to_lowercase().into_bytes(),
+        ];
+        let mut hits = 0usize;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_file() {
+                let bytes = std::fs::read(&path).unwrap();
+                for needle in &needles {
+                    hits += bytes
+                        .windows(needle.len())
+                        .filter(|w| *w == needle.as_slice())
+                        .count();
+                }
+            }
+        }
+        hits
+    }
+
+    #[test]
+    fn b1229_fts5_hat_secure_delete_aktiv() {
+        let dir = tempfile::tempdir().unwrap();
+        let be = SqliteBackend::open(dir.path(), 4).unwrap();
+        let conn = be.writer.lock().unwrap();
+        let secure_delete: i64 = conn
+            .query_row("PRAGMA secure_delete", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(secure_delete, 1, "PRAGMA secure_delete muss aktiv sein");
+        let fts_secure: i64 = conn
+            .query_row(
+                "SELECT CAST(v AS INTEGER) FROM chunks_fts_config WHERE k = 'secure-delete'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            fts_secure, 1,
+            "FTS5 secure-delete muss in chunks_fts_config aktiv sein"
+        );
+    }
+
+    #[test]
+    fn b1229_delete_doc_vermeidet_vacuum_pro_loeschung() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut be = SqliteBackend::open(dir.path(), 4).unwrap();
+        let payload = "Hintergrundtext fuer SQLite-Freelist-Test. ".repeat(40);
+        for i in 0..80 {
+            be.insert_doc(
+                &format!("doc-{i}"),
+                &[ChunkInput {
+                    text: format!("{payload} nummer{i}"),
+                    vector: Some(vec![1.0, 0.0, 0.0, 0.0]),
+                }],
+            )
+            .unwrap();
+        }
+        // WAL in Hauptdatei uebertragen
+        {
+            let conn = be.writer.lock().unwrap();
+            let _: (i64, i64, i64) = conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .unwrap();
+        }
+        for i in 0..40 {
+            be.delete_doc(&format!("doc-{i}")).unwrap();
+        }
+        let freelist_after_delete: i64 = be
+            .writer
+            .lock()
+            .unwrap()
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+            .unwrap();
+        assert!(
+            freelist_after_delete > 0,
+            "delete_doc darf kein VACUUM je Einzelloeschung ausfuehren (freelist_count={freelist_after_delete})"
+        );
+
+        // Gezieltes VACUUM am Phasenende gibt die Freelist wieder frei.
+        let ckpt = be.vacuum().unwrap();
+        assert_eq!(ckpt.busy, 0);
+        let freelist_after_vacuum: i64 = be
+            .writer
+            .lock()
+            .unwrap()
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            freelist_after_vacuum, 0,
+            "gezieltes vacuum() muss die Freelist abbauen"
+        );
+    }
+
+    #[test]
+    fn b1229_checkpoint_validierung_weist_unvollstaendige_werte_ab() {
+        assert_eq!(
+            validate_checkpoint_outcome(0, 0, 0).unwrap(),
+            CheckpointOutcome {
+                busy: 0,
+                log: 0,
+                checkpointed: 0
+            }
+        );
+        assert_eq!(
+            validate_checkpoint_outcome(0, 12, 12).unwrap(),
+            CheckpointOutcome {
+                busy: 0,
+                log: 12,
+                checkpointed: 12
+            }
+        );
+        assert!(validate_checkpoint_outcome(1, 12, 12).is_err());
+        assert!(validate_checkpoint_outcome(0, 12, 8).is_err());
+        assert!(validate_checkpoint_outcome(0, -1, -1).is_err());
+    }
+
+    #[test]
+    fn b1229_fts5_loeschkanarie_verschwindet_vollstaendig() {
+        let dir = tempfile::tempdir().unwrap();
+        let canary_v1 = "Altfassung9Kp3Xm7Rt2";
+        let canary_v2 = "Neufassung6Bw2Jn8Cg4";
+        let control = "Kontrollmarke5Fq9Zr1Wb";
+        {
+            let be = SqliteBackend::open(dir.path(), 4).unwrap();
+            for i in 0..200 {
+                be.insert_doc(
+                    &format!("bg-{i}"),
+                    &[ChunkInput {
+                        text: format!(
+                            "Hintergrunddokument {i} ueber Bestandsgebaeude und Waermepumpen."
+                        ),
+                        vector: Some(vec![0.1, 0.2, 0.3, 0.4]),
+                    }],
+                )
+                .unwrap();
+            }
+            be.insert_doc(
+                "canary-doc",
+                &[ChunkInput {
+                    text: format!("Vertraulich {canary_v1} erste Fassung."),
+                    vector: Some(vec![1.0, 0.0, 0.0, 0.0]),
+                }],
+            )
+            .unwrap();
+            be.insert_doc(
+                "canary-doc",
+                &[ChunkInput {
+                    text: format!("Vertraulich {canary_v2} zweite Fassung."),
+                    vector: Some(vec![0.0, 1.0, 0.0, 0.0]),
+                }],
+            )
+            .unwrap();
+            be.insert_doc(
+                "control-doc",
+                &[ChunkInput {
+                    text: format!("Bleibender Eintrag {control} zur Positivkontrolle."),
+                    vector: Some(vec![0.0, 0.0, 1.0, 0.0]),
+                }],
+            )
+            .unwrap();
+            be.close().unwrap();
+        }
+
+        // Positivkontrolle vor dem Loeschen
+        assert!(
+            count_marker_in_dir(dir.path(), canary_v2) > 0,
+            "Kanarie v2 muss vor dem Loeschen auf der Platte stehen"
+        );
+        assert!(
+            count_marker_in_dir(dir.path(), control) > 0,
+            "Kontrolle muss vor dem Loeschen auf der Platte stehen"
+        );
+
+        {
+            let mut be = SqliteBackend::open(dir.path(), 4).unwrap();
+            be.delete_doc("canary-doc").unwrap();
+            be.close().unwrap();
+        }
+
+        assert_eq!(
+            count_marker_in_dir(dir.path(), canary_v1),
+            0,
+            "Kanarie v1 darf nach Loeschung nicht mehr auf der Platte liegen"
+        );
+        assert_eq!(
+            count_marker_in_dir(dir.path(), canary_v2),
+            0,
+            "Kanarie v2 darf nach Loeschung nicht mehr auf der Platte liegen"
+        );
+        assert!(
+            count_marker_in_dir(dir.path(), control) > 0,
+            "Kontrolle muss erhalten bleiben"
+        );
+
+        // Nach Neustart darf FTS5 weder Fassung 1 noch Fassung 2 finden, wohl aber die Kontrolle.
+        let be = SqliteBackend::open(dir.path(), 4).unwrap();
+        assert!(be.search(Some(canary_v1), None, 5).unwrap().is_empty());
+        assert!(be.search(Some(canary_v2), None, 5).unwrap().is_empty());
+        let ctrl_hits = be.search(Some(control), None, 5).unwrap();
+        assert_eq!(ctrl_hits.len(), 1);
+        assert_eq!(ctrl_hits[0].doc_key, "control-doc");
+        be.close().unwrap();
+    }
+
+    #[test]
+    fn b1229_wal_checkpoint_meldet_fehler_bei_blockiertem_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut be = SqliteBackend::open(dir.path(), 4).unwrap();
+        be.writer
+            .lock()
+            .unwrap()
+            .busy_timeout(std::time::Duration::from_millis(50))
+            .unwrap();
+        be.insert_doc(
+            "canary-doc",
+            &[ChunkInput {
+                text: "BlockierteKanarie8Xy2Zq".to_string(),
+                vector: Some(vec![1.0, 0.0, 0.0, 0.0]),
+            }],
+        )
+        .unwrap();
+
+        // Externe Lesetransaktion blockiert wal_checkpoint(TRUNCATE).
+        let blocker = Connection::open_with_flags(
+            dir.path().join(DB_FILENAME),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        blocker.execute_batch("BEGIN DEFERRED;").unwrap();
+        let _cnt: i64 = blocker
+            .query_row("SELECT count(*) FROM chunks", [], |r| r.get(0))
+            .unwrap();
+
+        let err = be.delete_doc("canary-doc").unwrap_err();
+        assert!(
+            err.to_string().contains("wal_checkpoint") || err.to_string().contains("busy"),
+            "erwartet Fehler wegen blockiertem wal_checkpoint, erhielt: {err}"
+        );
+
+        drop(blocker);
+        // Nach Freigabe des Readers muss erneutes Loeschen / Checkpoint gelingen.
+        be.delete_doc("canary-doc").unwrap();
+        be.close().unwrap();
+        assert_eq!(
+            count_marker_in_dir(dir.path(), "BlockierteKanarie8Xy2Zq"),
+            0
+        );
     }
 }

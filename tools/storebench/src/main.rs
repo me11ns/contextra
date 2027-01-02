@@ -171,6 +171,24 @@ fn require_backend(cfg: &CliArgs) -> Result<BackendKind, ContextraError> {
         .ok_or_else(|| ContextraError::InvalidInput("--backend fehlt".into()))
 }
 
+/// Entfernt veraltete Ausgabedateien vor einem neuen Lauf, damit nach einem Abbruch
+/// keine Berichte des Vorlaufs als aktuell gelten (`B-1110`).
+fn remove_stale_outputs(paths: &[&Path]) -> Result<(), ContextraError> {
+    for stale in paths {
+        match std::fs::remove_file(stale) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
+/// Meldet bei `--stages` die tatsächlich größte gemessene Stufe statt des oberen `--count` (`B-1110`).
+fn effective_corpus_chunks(configured_count: usize, stages: &[StageReport]) -> usize {
+    stages.last().map_or(configured_count, |s| s.count)
+}
+
 fn require_dir(cfg: &CliArgs) -> Result<&Path, ContextraError> {
     cfg.dir
         .as_deref()
@@ -687,13 +705,7 @@ fn run(cfg: CliArgs) -> Result<(), ContextraError> {
                 ));
             }
             // Sonst gälten nach einem Abbruch die Berichte des Vorlaufs.
-            for stale in [&cfg.out, &cfg.entscheidung] {
-                match std::fs::remove_file(stale) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e.into()),
-                }
-            }
+            remove_stale_outputs(&[cfg.out.as_path(), cfg.entscheidung.as_path()])?;
             let env = EnvironmentInfo::collect(Path::new("."));
             let hygiene_before = HygieneSnapshot::capture(&env.filesystem);
             let validation = run_recall_validation(cfg.seed)?;
@@ -755,7 +767,7 @@ fn run(cfg: CliArgs) -> Result<(), ContextraError> {
             }
             let rule_eval = evaluate_rule(&contextra_res, &sqlite_res, cfg.repeats, hygiene.valid);
             // Mit `--stages` endet der Lauf an der größten Stufe unter `--count`.
-            let corpus_chunks = stages.last().map_or(cfg.count, |s| s.count);
+            let corpus_chunks = effective_corpus_chunks(cfg.count, &stages);
             let red: Vec<String> = stages
                 .iter()
                 .flat_map(|s| red_findings(&s.contextra))
@@ -833,5 +845,103 @@ fn main() -> ExitCode {
             eprintln!("storebench Fehler: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use storebench::measure::{CrashResult, Measured, SummaryStats};
+
+    fn dummy_backend_results() -> BackendResults {
+        let stat = Measured::Ok {
+            data: SummaryStats {
+                samples: vec![1.0],
+                median: 1.0,
+                min: 1.0,
+                max: 1.0,
+            },
+        };
+        BackendResults {
+            backend: "test".into(),
+            build_stats: None,
+            rss_10k_mib: stat.clone(),
+            hwm_10k_mib: stat.clone(),
+            rss_50k_mib: stat.clone(),
+            hwm_50k_mib: stat.clone(),
+            rss_100k_mib: stat.clone(),
+            hwm_100k_mib: stat.clone(),
+            cold_start_total_ms: stat.clone(),
+            cold_start_open_ms: stat.clone(),
+            search_1t_p50_ms: stat.clone(),
+            search_1t_p95_ms: stat.clone(),
+            search_1t_p99_ms: stat.clone(),
+            search_8t_p50_ms: stat.clone(),
+            search_8t_p95_ms: stat.clone(),
+            search_8t_p99_ms: stat.clone(),
+            search_vec_1t_p50_ms: None,
+            search_vec_1t_p95_ms: None,
+            search_vec_1t_p99_ms: None,
+            search_hybrid_1t_p50_ms: None,
+            search_hybrid_1t_p95_ms: None,
+            search_hybrid_1t_p99_ms: None,
+            recall_at_10: stat.clone(),
+            mrr: stat.clone(),
+            write_docs_per_sec: stat.clone(),
+            erasure_hits: stat.clone(),
+            erasure_files_scanned: stat,
+            cgroup_build: None,
+            cgroup_search: None,
+            crash: Measured::Ok {
+                data: CrashResult {
+                    cycles: MIN_DECISIVE_CRASH_CYCLES,
+                    total_acked_writes: 100,
+                    lost_acked_writes: 0,
+                    partial_states: 0,
+                    open_failures: 0,
+                    min_acked_per_cycle: 1,
+                    first_open_failure: None,
+                },
+            },
+            search_under_load: None,
+            loc_rust: 10,
+            test_runtime_note: String::new(),
+        }
+    }
+
+    #[test]
+    fn b1110_remove_stale_outputs_entfernt_vorlauf_und_toleriert_fehlend() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("results.json");
+        let md = dir.path().join("ENTSCHEIDUNG.md");
+        std::fs::write(&out, "{}").unwrap();
+        std::fs::write(&md, "# alt").unwrap();
+        assert!(out.exists() && md.exists());
+
+        remove_stale_outputs(&[out.as_path(), md.as_path()]).unwrap();
+        assert!(!out.exists() && !md.exists());
+
+        // Zweiter Aufruf auf bereits entfernte Dateien darf nicht scheitern.
+        remove_stale_outputs(&[out.as_path(), md.as_path()]).unwrap();
+    }
+
+    #[test]
+    fn b1110_effective_corpus_chunks_meldet_groesste_gemessene_stufe() {
+        assert_eq!(effective_corpus_chunks(30_000, &[]), 30_000);
+        let dummy = dummy_backend_results();
+        let stages = vec![
+            StageReport {
+                count: 10_000,
+                contextra: dummy.clone(),
+                sqlite: dummy.clone(),
+            },
+            StageReport {
+                count: 25_000,
+                contextra: dummy.clone(),
+                sqlite: dummy,
+            },
+        ];
+        assert_eq!(effective_corpus_chunks(30_000, &stages), 25_000);
     }
 }

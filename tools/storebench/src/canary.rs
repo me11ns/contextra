@@ -11,8 +11,9 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::time::Instant;
 
 use contextra::{
-    AwaitLevel, CollectionName, Contextra, ContextraError, DocKey, DocumentWrite, EraseTarget,
-    ExpectedVersion, IngestChunk, ManifestSource, MetadataScalar, RecordFlags, SearchQuery,
+    drop_collection, erase_tenant, AwaitLevel, CollectionName, Contextra, ContextraError, DocKey,
+    DocumentWrite, EraseStage, EraseTarget, ExpectedVersion, IngestChunk, ManifestSource,
+    MetadataScalar, RecordFlags, SearchQuery, SourceEraseOptions,
 };
 use contextra_text::{analyze, Analysis, AnalyzerConfig, Lang};
 use rand::rngs::StdRng;
@@ -27,6 +28,7 @@ const DIM: usize = 16;
 const SEED: u64 = 42;
 const PASSPHRASE: &str = "storebench-kanarie-passphrase";
 const COLLECTION: &str = "bench";
+const DEFAULT_COLLECTION: &str = "default";
 const FINGERPRINT: &[u8] = b"storebench-v1";
 const CANARY_KEY: &str = "kanarie-schluessel-Qm4Tz9Lc2Xv";
 const CANARY_URI: &str = "mem://quelle-Hs7Wn3Pd8Rk";
@@ -51,6 +53,12 @@ fn sql(e: rusqlite::Error) -> ContextraError {
 enum Engine {
     Own,
     Kv,
+    /// `B-1111`: Löschkanarie über `contextra::drop_collection` (Kontrolle liegt in `"default"`).
+    OwnDropCollection,
+    /// `B-1111`: Löschkanarie über `contextra::erase_tenant` (Kanarien in `"default"` und `"bench"`).
+    OwnEraseTenant,
+    /// `B-1111`: Kryptolöschung über `AwaitLevel::CryptoErased` (nur verschlüsselt zulässig).
+    OwnCryptoShred,
 }
 
 impl Engine {
@@ -58,6 +66,16 @@ impl Engine {
         match self {
             Self::Own => "own",
             Self::Kv => "kv",
+            Self::OwnDropCollection => "own-drop-collection",
+            Self::OwnEraseTenant => "own-erase-tenant",
+            Self::OwnCryptoShred => "own-crypto-shred",
+        }
+    }
+
+    fn encrypted_modes(self) -> &'static [bool] {
+        match self {
+            Self::OwnCryptoShred => &[true],
+            _ => &[false, true],
         }
     }
 }
@@ -403,7 +421,12 @@ fn collection() -> Result<CollectionName, ContextraError> {
     CollectionName::try_new(COLLECTION.to_string())
 }
 
-fn write_of(
+fn default_collection() -> Result<CollectionName, ContextraError> {
+    CollectionName::try_new(DEFAULT_COLLECTION.to_string())
+}
+
+fn write_of_in_collection(
+    col: CollectionName,
     key: &str,
     uri: &str,
     text: String,
@@ -411,7 +434,7 @@ fn write_of(
     vector: Vec<f32>,
 ) -> Result<DocumentWrite, ContextraError> {
     Ok(DocumentWrite {
-        collection: collection()?,
+        collection: col,
         doc_key: DocKey::try_new(key.as_bytes().to_vec())?,
         chunks: vec![IngestChunk {
             chunk_index: 0,
@@ -431,6 +454,16 @@ fn write_of(
         embedding_fingerprint: FINGERPRINT.to_vec(),
         ingested_at_ms: 0,
     })
+}
+
+fn write_of(
+    key: &str,
+    uri: &str,
+    text: String,
+    meta: &str,
+    vector: Vec<f32>,
+) -> Result<DocumentWrite, ContextraError> {
+    write_of_in_collection(collection()?, key, uri, text, meta, vector)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -476,11 +509,12 @@ fn load_plan(count: usize) -> impl Iterator<Item = Doc> {
 
 fn load(engine: Engine, dir: &Path, encrypted: bool, count: usize) -> Result<(), ContextraError> {
     match engine {
-        Engine::Own => runtime()?.block_on(async {
+        Engine::Own | Engine::OwnCryptoShred => runtime()?.block_on(async {
             let db = own_open(dir, encrypted).await?;
+            let col = collection()?;
             let handle = db
                 .create_collection(
-                    collection()?,
+                    col.clone(),
                     u32::try_from(DIM).map_err(internal)?,
                     FINGERPRINT,
                 )
@@ -490,6 +524,80 @@ fn load(engine: Engine, dir: &Path, encrypted: bool, count: usize) -> Result<(),
                     .upsert(write_of(&key, &uri, text, &meta, vector)?)
                     .await?;
             }
+            db.compact_now(&col).await?;
+            db.close().await
+        }),
+        Engine::OwnDropCollection => runtime()?.block_on(async {
+            let db = own_open(dir, encrypted).await?;
+            let dim = u32::try_from(DIM).map_err(internal)?;
+            let def = default_collection()?;
+            let col = collection()?;
+            let def_handle = db.create_collection(def.clone(), dim, FINGERPRINT).await?;
+            let col_handle = db.create_collection(col.clone(), dim, FINGERPRINT).await?;
+            for (key, uri, text, meta, vector) in load_plan(count) {
+                if key == CONTROL_KEY {
+                    def_handle
+                        .upsert(write_of_in_collection(
+                            def.clone(),
+                            &key,
+                            &uri,
+                            text,
+                            &meta,
+                            vector,
+                        )?)
+                        .await?;
+                } else {
+                    col_handle
+                        .upsert(write_of_in_collection(
+                            col.clone(),
+                            &key,
+                            &uri,
+                            text,
+                            &meta,
+                            vector,
+                        )?)
+                        .await?;
+                }
+            }
+            db.compact_now(&def).await?;
+            db.compact_now(&col).await?;
+            db.close().await
+        }),
+        Engine::OwnEraseTenant => runtime()?.block_on(async {
+            let db = own_open(dir, encrypted).await?;
+            let dim = u32::try_from(DIM).map_err(internal)?;
+            let def = default_collection()?;
+            let col = collection()?;
+            let def_handle = db.create_collection(def.clone(), dim, FINGERPRINT).await?;
+            let col_handle = db.create_collection(col.clone(), dim, FINGERPRINT).await?;
+            let (ckey, curi, ctext, cmeta, cvec) = canary_doc(1);
+            def_handle
+                .upsert(write_of_in_collection(
+                    def.clone(),
+                    &ckey,
+                    &curi,
+                    ctext,
+                    &cmeta,
+                    cvec,
+                )?)
+                .await?;
+            for (key, uri, text, meta, vector) in load_plan(count) {
+                if key == CONTROL_KEY {
+                    continue;
+                }
+                col_handle
+                    .upsert(write_of_in_collection(
+                        col.clone(),
+                        &key,
+                        &uri,
+                        text,
+                        &meta,
+                        vector,
+                    )?)
+                    .await?;
+            }
+            db.compact_now(&def).await?;
+            db.compact_now(&col).await?;
             db.close().await
         }),
         Engine::Kv => {
@@ -588,6 +696,41 @@ fn delete(engine: Engine, dir: &Path, encrypted: bool) -> Result<Claim, Contextr
             own_delete_source(&db, &mut claim).await?;
             db.close().await
         })?,
+        Engine::OwnDropCollection => runtime()?.block_on(async {
+            let db = own_open(dir, encrypted).await?;
+            let report = drop_collection(&db, &collection()?, false).await?;
+            claim.purged = report.stage == Some(EraseStage::Purged);
+            claim.states.push(format!(
+                "drop_collection: stage={:?} chunks={}",
+                report.stage, report.chunks
+            ));
+            db.close().await
+        })?,
+        Engine::OwnEraseTenant => runtime()?.block_on(async {
+            let db = own_open(dir, encrypted).await?;
+            let report = erase_tenant(&db, false).await?;
+            claim.purged = report.stage == Some(EraseStage::Purged);
+            claim.states.push(format!(
+                "erase_tenant: stage={:?} chunks={}",
+                report.stage, report.chunks
+            ));
+            db.close().await
+        })?,
+        Engine::OwnCryptoShred => runtime()?.block_on(async {
+            let db = own_open(dir, encrypted).await?;
+            let opts = SourceEraseOptions {
+                await_level: AwaitLevel::CryptoErased,
+                ..SourceEraseOptions::default()
+            };
+            let report = db.delete_source(&collection()?, CANARY_URI, opts).await?;
+            // Kryptolöschung darf niemals fälschlich `Purged` melden (`B-862`/`B-1111`).
+            claim.purged = false;
+            claim.states.push(format!(
+                "crypto_shred: stage={:?} disk={:?}",
+                report.stage, report.disk_check
+            ));
+            db.close().await
+        })?,
         Engine::Kv => {
             let mut kv = KvStore::open(dir, encrypted)?;
             kv.erase(CANARY_KEY)?;
@@ -632,6 +775,69 @@ fn recover(engine: Engine, dir: &Path, encrypted: bool) -> Result<Claim, Context
             let mut query = SearchQuery::new(db.tenant(), 3);
             query.text = Some(CONTROL_WORD.to_string());
             claim.control_present = !handle.search(query).await?.hits.is_empty();
+            db.close().await
+        })?,
+        Engine::OwnDropCollection => runtime()?.block_on(async {
+            let db = own_open(dir, encrypted).await?;
+            match db.resume_erasures().await {
+                Ok(b) => claim.states.push(format!("resume: offen={}", b.open_jobs)),
+                Err(e) => claim.states.push(format!("resume: Fehler {e}")),
+            }
+            let col = collection()?;
+            if db.collection(&col).await.is_ok() {
+                let rep = drop_collection(&db, &col, false).await?;
+                claim.purged |= rep.stage == Some(EraseStage::Purged);
+                claim
+                    .states
+                    .push(format!("drop_collection(recover): stage={:?}", rep.stage));
+            } else {
+                claim.purged = true;
+            }
+            let def_handle = db.collection(&default_collection()?).await?;
+            let mut query = SearchQuery::new(db.tenant(), 3);
+            query.text = Some(CONTROL_WORD.to_string());
+            claim.control_present = !def_handle.search(query).await?.hits.is_empty();
+            db.close().await
+        })?,
+        Engine::OwnEraseTenant => runtime()?.block_on(async {
+            let db = own_open(dir, encrypted).await?;
+            match db.resume_erasures().await {
+                Ok(b) => claim.states.push(format!("resume: offen={}", b.open_jobs)),
+                Err(e) => claim.states.push(format!("resume: Fehler {e}")),
+            }
+            if !db.collections().await?.is_empty() {
+                let rep = erase_tenant(&db, false).await?;
+                claim.purged |= rep.stage == Some(EraseStage::Purged);
+                claim
+                    .states
+                    .push(format!("erase_tenant(recover): stage={:?}", rep.stage));
+            } else {
+                claim.purged = true;
+            }
+            // Nach vollständigem Mandanten-Löschen gibt es keine Kontroll-Collection mehr;
+            // Positivprüfung ist, dass keine Collection mehr verbleibt.
+            claim.control_present = db.collections().await?.is_empty();
+            db.close().await
+        })?,
+        Engine::OwnCryptoShred => runtime()?.block_on(async {
+            let db = own_open(dir, encrypted).await?;
+            let handle = db.collection(&collection()?).await?;
+            let key = DocKey::try_new(CANARY_KEY.as_bytes().to_vec())?;
+            let evidence = handle.erasure_evidence(&key).await?;
+            claim
+                .states
+                .push(format!("crypto_shred beleg={evidence:?}"));
+            let mut q_canary = SearchQuery::new(db.tenant(), 3);
+            q_canary.text = Some(version(2).word.to_string());
+            let canary_hits = handle.search(q_canary).await?.hits.len();
+            if canary_hits > 0 {
+                return Err(internal(format!(
+                    "crypto_shred: Kanarie nach Neustart noch auffindbar ({canary_hits} Treffer)"
+                )));
+            }
+            let mut q_ctrl = SearchQuery::new(db.tenant(), 3);
+            q_ctrl.text = Some(CONTROL_WORD.to_string());
+            claim.control_present = !handle.search(q_ctrl).await?.hits.is_empty();
             db.close().await
         })?,
         Engine::Kv => {
@@ -1007,7 +1213,7 @@ impl Runner {
         }
         let (canary, control_found) = split_hits(scan(&case.root, &self.marks)?, &self.marks);
         trial.canary_hits = canary;
-        if !encrypted {
+        if !encrypted && engine != Engine::OwnEraseTenant {
             trial.control_present &= control_found;
         }
         Ok(trial)
@@ -1217,7 +1423,7 @@ fn summary(v: &Variant, failed: &[String]) -> String {
 
 /// Einstieg für `storebench canary-…`.
 ///
-/// `canary-run <Ausgabeordner> <Dokumente je Haelfte> <maximale Abbruchpunkte> [own|kv]`
+/// `canary-run <Ausgabeordner> <Dokumente je Haelfte> <maximale Abbruchpunkte> [own|kv|own-drop-collection|own-erase-tenant|own-crypto-shred]`
 ///
 /// # Fehler
 /// Falsche Argumente, E/A-Fehler oder ein gescheiterter Unterprozess.
@@ -1230,6 +1436,9 @@ pub fn main(args: &[String]) -> Result<(), ContextraError> {
     let engine_of = |s: &str| match s {
         "own" => Ok(Engine::Own),
         "kv" => Ok(Engine::Kv),
+        "own-drop-collection" => Ok(Engine::OwnDropCollection),
+        "own-erase-tenant" => Ok(Engine::OwnEraseTenant),
+        "own-crypto-shred" => Ok(Engine::OwnCryptoShred),
         other => Err(ContextraError::InvalidInput(
             format!("canary: unbekannte Engine {other}").into(),
         )),
@@ -1258,7 +1467,7 @@ pub fn main(args: &[String]) -> Result<(), ContextraError> {
         let mut lines = Vec::new();
         let mut red = 0usize;
         for engine in engines {
-            for encrypted in [false, true] {
+            for &encrypted in engine.encrypted_modes() {
                 let path = runner
                     .out
                     .join(format!("{}-{encrypted}.json", engine.name()));
@@ -1396,5 +1605,121 @@ mod tests {
         let (after, control) = split_hits(scan(dir.path(), &marks).unwrap(), &marks);
         assert!(after.is_empty(), "{after:?}");
         assert!(control);
+    }
+
+    /// `B-1111`: `drop_collection` entfernt alle Fassungen der Kanarie physisch und lässt
+    /// die Kontroll-Collection (`"default"`) unberührt.
+    #[test]
+    fn b1111_drop_collection_entfernt_alle_fassungen_und_bewahrt_kontrolle() {
+        let dir = tempfile::tempdir().unwrap();
+        let marks = marks().unwrap();
+        load(Engine::OwnDropCollection, dir.path(), false, 20).unwrap();
+        let (before, control_before) = split_hits(scan(dir.path(), &marks).unwrap(), &marks);
+        assert!(
+            !before.is_empty(),
+            "Kanarie muss vor drop_collection auf Platte stehen"
+        );
+        assert!(
+            control_before,
+            "Kontrolle muss vor drop_collection auf Platte stehen"
+        );
+
+        let claim = delete(Engine::OwnDropCollection, dir.path(), false).unwrap();
+        assert!(
+            claim.purged,
+            "drop_collection muss Purged melden: {claim:?}"
+        );
+
+        let rec = recover(Engine::OwnDropCollection, dir.path(), false).unwrap();
+        assert!(
+            rec.control_present,
+            "Kontrolle in default muss suchbar bleiben: {rec:?}"
+        );
+
+        let (after, control_after) = split_hits(scan(dir.path(), &marks).unwrap(), &marks);
+        assert!(
+            after.is_empty(),
+            "Kanarienreste nach drop_collection: {after:?}"
+        );
+        assert!(
+            control_after,
+            "Kontrolle muss nach drop_collection auf Platte bleiben"
+        );
+    }
+
+    /// `B-1111`: `erase_tenant` entfernt alle Collections (`"default"` + `"bench"`) und
+    /// alle Fassungen der Kanarie vollständig von der Platte.
+    #[test]
+    fn b1111_erase_tenant_entfernt_alle_collections_und_fassungen() {
+        let dir = tempfile::tempdir().unwrap();
+        let marks = marks().unwrap();
+        load(Engine::OwnEraseTenant, dir.path(), false, 20).unwrap();
+        let (before, _) = split_hits(scan(dir.path(), &marks).unwrap(), &marks);
+        assert!(
+            !before.is_empty(),
+            "Kanarie muss vor erase_tenant auf Platte stehen"
+        );
+
+        let claim = delete(Engine::OwnEraseTenant, dir.path(), false).unwrap();
+        assert!(claim.purged, "erase_tenant muss Purged melden: {claim:?}");
+
+        let rec = recover(Engine::OwnEraseTenant, dir.path(), false).unwrap();
+        assert!(
+            rec.control_present,
+            "nach erase_tenant duerfen keine Collections bleiben: {rec:?}"
+        );
+
+        let (after, _) = split_hits(scan(dir.path(), &marks).unwrap(), &marks);
+        assert!(
+            after.is_empty(),
+            "Kanarienreste nach erase_tenant: {after:?}"
+        );
+    }
+
+    /// `B-1111`: `CryptoShred` (`AwaitLevel::CryptoErased`) erfordert einen verschlüsselten Store,
+    /// lehnt Klartext-Stores mit `CapabilityUnsupported` ab und meldet verschlüsselt ehrlich
+    /// `CryptoErased` (niemals fälschlich `Purged`).
+    #[test]
+    fn b1111_crypto_shred_erfordert_verschluesselung_und_meldet_ehrlich() {
+        let plain_dir = tempfile::tempdir().unwrap();
+        load(Engine::OwnCryptoShred, plain_dir.path(), false, 10).unwrap();
+        let err = delete(Engine::OwnCryptoShred, plain_dir.path(), false).unwrap_err();
+        assert!(
+            matches!(err, ContextraError::CapabilityUnsupported { .. }),
+            "unverschluesseltes CryptoShred muss CapabilityUnsupported liefern, erhielt: {err:?}"
+        );
+
+        let enc_dir = tempfile::tempdir().unwrap();
+        let marks = marks().unwrap();
+        load(Engine::OwnCryptoShred, enc_dir.path(), true, 10).unwrap();
+        let (bytes_before, fp_before) = dir_fingerprint(enc_dir.path()).unwrap();
+
+        let claim = delete(Engine::OwnCryptoShred, enc_dir.path(), true).unwrap();
+        assert!(
+            !claim.purged,
+            "CryptoShred darf niemals faelschlich Purged melden: {claim:?}"
+        );
+        assert!(
+            claim.states.iter().any(|s| s.contains("CryptoErased")),
+            "erwartet Stage CryptoErased im Bericht: {:?}",
+            claim.states
+        );
+
+        let rec = recover(Engine::OwnCryptoShred, enc_dir.path(), true).unwrap();
+        assert!(
+            rec.control_present,
+            "Kontrolle muss nach CryptoShred suchbar bleiben"
+        );
+
+        let (after, _) = split_hits(scan(enc_dir.path(), &marks).unwrap(), &marks);
+        assert!(
+            after.is_empty(),
+            "kein Klartext nach verschluesseltem CryptoShred: {after:?}"
+        );
+        let (bytes_after, fp_after) = dir_fingerprint(enc_dir.path()).unwrap();
+        assert!(
+            bytes_after != bytes_before || fp_after != fp_before,
+            "Datenverzeichnis muss sich nach CryptoShred veraendert haben"
+        );
     }
 }
