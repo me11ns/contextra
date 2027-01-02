@@ -305,7 +305,7 @@ fn harmlose_makros_brechen_nicht() {
 }
 
 /// `B-356`: Der Index schreibt keine Dateien. `contextra-sys` ist nur noch Dev-Dependency
-/// (Allokationszähler); die Ausnahme in `ALLOWLIST` darf keine Produktionskante verdecken.
+/// (Allokationszähler); die Ausnahme in `DEV_ALLOWLIST` darf keine Produktionskante verdecken.
 #[test]
 fn vector_hat_keine_produktionskante_zu_sys() {
     let manifest = std::fs::read_to_string(vector_dir().join("Cargo.toml")).expect("Cargo.toml");

@@ -83,7 +83,8 @@ fn fas1_nutzer_ohne_kante_hinter_die_fassade() -> Result<(), String> {
             .iter()
             .find(|k| k.name == nutzer)
             .ok_or_else(|| format!("Crate {nutzer} fehlt im Workspace"))?;
-        verstoesse.extend(verbotene_kanten(nutzer, &krate.deps));
+        verstoesse.extend(verbotene_kanten(nutzer, &krate.prod_deps));
+        verstoesse.extend(verbotene_kanten(nutzer, &krate.dev_deps));
     }
     if verstoesse.is_empty() {
         Ok(())

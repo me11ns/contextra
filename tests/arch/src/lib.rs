@@ -57,9 +57,8 @@ pub const RING_TABLE: &[(&str, Ring)] = &[
 /// Crates, in denen `unsafe` erlaubt ist (NFR-2).
 pub const UNSAFE_ISLANDS: &[&str] = &["contextra-sys", "contextra-simd"];
 
-/// Befristete Ausnahme von Ring- und Capability-Regeln (F4-07). Jede Ausnahme braucht eine
-/// Begründung und ein Ablaufdatum; nach `bis` ist sie rot. Entscheidungen über die Kanten trifft
-/// der Auftraggeber (`capabilities.toml` ist für diesen Schritt gesperrt).
+/// Befristete Ausnahme von Ring- und Capability-Regeln für Produktionskanten (F4-07).
+/// Jede Ausnahme braucht eine Begründung und ein Ablaufdatum; nach `bis` ist sie rot.
 #[derive(Debug, Clone, Copy)]
 pub struct Ausnahme {
     pub von: &'static str,
@@ -69,60 +68,70 @@ pub struct Ausnahme {
     pub bis: &'static str,
 }
 
-const AUSNAHME_BIS: &str = "2027-04-30";
+/// Offene befristete Ausnahmen für Produktionskanten (`B-1212`: derzeit leer).
+///
+/// Reine Test-/Benchmark-Abhängigkeiten stehen getrennt in [`DEV_ALLOWLIST`] und schalten
+/// niemals Produktionskanten (`[dependencies]` / `[build-dependencies]`) frei.
+pub const ALLOWLIST: &[Ausnahme] = &[];
 
-const HARNESS_GRUND: &str = "Test-Harness contextra-testkit als Dev-Dependency; in capabilities.toml may_depend_on nicht eingetragen. Auftraggeber entscheidet: Kante zulassen oder Harness auslagern.";
-const TOKIO_DEV_GRUND: &str = "tokio nur als Dev-Dependency fuer async-Tests in einer Ring-0-Crate. Auftraggeber entscheidet: Dev-Kante zulassen oder Tests verschieben.";
+/// Dauerhafte Ausnahme ausschließlich für `[dev-dependencies]` (`B-1212`).
+///
+/// Gilt **niemals** für `[dependencies]` oder `[build-dependencies]`. Jeder Eintrag braucht eine
+/// Begründung und muss im Workspace tatsächlich als Dev-Dependency vorkommen (Ratsche: ungenutzte
+/// oder veraltete Einträge werden über [`check_dev_allowlist`] rot).
+#[derive(Debug, Clone, Copy)]
+pub struct DevAusnahme {
+    pub von: &'static str,
+    pub nach: &'static str,
+    pub grund: &'static str,
+}
 
-/// Offene Ausnahmen (Stand F4-07). Abschluss erst nach Auftraggeber-Entscheidung.
-pub const ALLOWLIST: &[Ausnahme] = &[
-    Ausnahme {
+const HARNESS_DEV_GRUND: &str = "Test-Harness contextra-testkit (CrashVfs/Fixtures/Bench-Support) ausschließlich in [dev-dependencies]; gelangt nie in Produktionsbuilds.";
+const TOKIO_DEV_GRUND: &str = "tokio ausschließlich in [dev-dependencies] für #[tokio::test]-Prüfungen einer Ring-0-Crate; Produktionscode bleibt frei von tokio.";
+
+/// Dauerhafte Test-Dev-Dependency-Ausnahmen (`B-1212`).
+///
+/// Keine dieser Kanten darf in `[dependencies]` oder `[build-dependencies]` stehen.
+pub const DEV_ALLOWLIST: &[DevAusnahme] = &[
+    DevAusnahme {
         von: "contextra-crypto",
         nach: "contextra-testkit",
-        grund: HARNESS_GRUND,
-        bis: AUSNAHME_BIS,
+        grund: HARNESS_DEV_GRUND,
     },
-    Ausnahme {
+    DevAusnahme {
         von: "contextra-engine",
         nach: "contextra-testkit",
-        grund: HARNESS_GRUND,
-        bis: AUSNAHME_BIS,
+        grund: HARNESS_DEV_GRUND,
     },
-    Ausnahme {
+    DevAusnahme {
         von: "contextra-store",
         nach: "contextra-testkit",
-        grund: HARNESS_GRUND,
-        bis: AUSNAHME_BIS,
+        grund: HARNESS_DEV_GRUND,
     },
-    Ausnahme {
+    DevAusnahme {
         von: "contextra-sys",
         nach: "contextra-testkit",
-        grund: HARNESS_GRUND,
-        bis: AUSNAHME_BIS,
+        grund: HARNESS_DEV_GRUND,
     },
-    Ausnahme {
+    DevAusnahme {
         von: "contextra-crypto",
         nach: "tokio",
         grund: TOKIO_DEV_GRUND,
-        bis: AUSNAHME_BIS,
     },
-    Ausnahme {
+    DevAusnahme {
         von: "contextra-ports",
         nach: "tokio",
         grund: TOKIO_DEV_GRUND,
-        bis: AUSNAHME_BIS,
     },
-    Ausnahme {
+    DevAusnahme {
         von: "contextra-vector",
         nach: "contextra-sys",
-        grund: "nur Dev-Dependency (CountingAlloc in den Allokationstests); die Produktionskante sperrt public_api_gate::vector_hat_keine_produktionskante_zu_sys",
-        bis: AUSNAHME_BIS,
+        grund: "Zählallokator CountingAlloc in tests/hnsw_alloc.rs und tests/flat_alloc.rs ausschließlich in [dev-dependencies].",
     },
-    Ausnahme {
+    DevAusnahme {
         von: "contextra-vector",
         nach: "tokio",
-        grund: TOKIO_DEV_GRUND,
-        bis: AUSNAHME_BIS,
+        grund: "derzeit noch in crates/contextra-vector/Cargo.toml [dev-dependencies] eingetragen (im Code ungenutzt; nach dem Entfernen dort erzwingt check_dev_allowlist das Streichen).",
     },
 ];
 
@@ -202,27 +211,85 @@ fn verstoesse_mit(liste: &[Ausnahme], heute: i64) -> Vec<String> {
     out
 }
 
+/// Gilt eine dauerhafte Dev-Dependency-Ausnahme für `von -> nach`?
+/// Darf ausschließlich bei `[dev-dependencies]` befragt werden.
+pub fn dev_ausnahme_gilt(von: &str, nach: &str) -> bool {
+    DEV_ALLOWLIST.iter().any(|a| a.von == von && a.nach == nach)
+}
+
+/// Prüft die Dev-Ausnahmeliste gegen das Workspace (`B-1212`):
+/// - Jede Ausnahme braucht eine Begründung.
+/// - Keine doppelten Einträge.
+/// - Jede Ausnahme muss in `[dev-dependencies]` von `von` tatsächlich existieren (kein toter Eintrag).
+/// - Keine Dev-Ausnahme darf zugleich in `[dependencies]`/`[build-dependencies]` von `von` stehen.
+pub fn check_dev_allowlist(crates: &[Krate], liste: &[DevAusnahme]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut gesehen: BTreeSet<(&str, &str)> = BTreeSet::new();
+    for a in liste {
+        if a.grund.trim().is_empty() {
+            out.push(format!(
+                "Dev-Ausnahme {}->{}: Begründung fehlt",
+                a.von, a.nach
+            ));
+        }
+        if !gesehen.insert((a.von, a.nach)) {
+            out.push(format!(
+                "Dev-Ausnahme {}->{}: doppelter Eintrag in DEV_ALLOWLIST",
+                a.von, a.nach
+            ));
+            continue;
+        }
+        let Some(krate) = crates.iter().find(|k| k.name == a.von) else {
+            out.push(format!(
+                "Dev-Ausnahme {}->{}: Crate '{}' existiert nicht im Workspace",
+                a.von, a.nach, a.von
+            ));
+            continue;
+        };
+        if krate.prod_deps.iter().any(|d| d == a.nach) {
+            out.push(format!(
+                "Dev-Ausnahme {}->{}: steht in Produktionsabhängigkeiten (nur [dev-dependencies] erlaubt)",
+                a.von, a.nach
+            ));
+        }
+        if !krate.dev_deps.iter().any(|d| d == a.nach) {
+            out.push(format!(
+                "Dev-Ausnahme {}->{}: kein Treffer mehr in [dev-dependencies], bitte aus DEV_ALLOWLIST streichen",
+                a.von, a.nach
+            ));
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone)]
 pub struct Krate {
     pub name: String,
     pub dir: PathBuf,
-    /// Namen aller Abhängigkeiten: `[dependencies]`, `[dev-dependencies]`,
-    /// `[build-dependencies]` und `[target.*.…]` (F4-07: alle Abhängigkeitsarten).
-    pub deps: Vec<String>,
+    /// Produktions- und Build-Abhängigkeiten: `[dependencies]`, `[build-dependencies]` und
+    /// `[target.*.(build-)dependencies]`. Hier gelten keine [`DEV_ALLOWLIST`]-Ausnahmen.
+    pub prod_deps: Vec<String>,
+    /// Test- und Benchmark-Abhängigkeiten: `[dev-dependencies]` und `[target.*.dev-dependencies]`.
+    pub dev_deps: Vec<String>,
 }
 
 pub fn ring_of(name: &str) -> Option<Ring> {
     RING_TABLE.iter().find(|(n, _)| *n == name).map(|(_, r)| *r)
 }
 
-/// Abhängigkeitstabellen, die geprüft werden (F4-07).
+/// Produktions- und Build-Abhängigkeitstabellen.
+const PROD_DEP_TABLES: &[&str] = &["dependencies", "build-dependencies"];
+
+/// Dev-Abhängigkeitstabellen.
+const DEV_DEP_TABLES: &[&str] = &["dev-dependencies"];
+
+/// Alle Abhängigkeitstabellen, die geprüft werden (F4-07).
 const DEP_TABLES: &[&str] = &["dependencies", "dev-dependencies", "build-dependencies"];
 
 /// Verzeichnisse, in denen Workspace-Crates liegen: `crates/*` und `benchmarks/*`.
 const CRATE_PARENTS: &[&str] = &["crates", "benchmarks"];
 
-/// Sammelt die Paketnamen aller Abhängigkeiten eines Manifests, unabhängig von der Art.
-pub fn collect_dep_names(doc: &toml::Table) -> Vec<String> {
+fn collect_dep_names_from_tables(doc: &toml::Table, tables: &[&str]) -> Vec<String> {
     fn push_all(out: &mut Vec<String>, table: &toml::Table) {
         for (key, val) in table {
             // Umbenannte Abhängigkeiten: `alias = { package = "echter-name" }`
@@ -233,8 +300,8 @@ pub fn collect_dep_names(doc: &toml::Table) -> Vec<String> {
             out.push(name.to_string());
         }
     }
-    fn push_kinds(out: &mut Vec<String>, spec: &toml::Table) {
-        for table in DEP_TABLES {
+    fn push_kinds(out: &mut Vec<String>, spec: &toml::Table, tables: &[&str]) {
+        for table in tables {
             if let Some(t) = spec.get(*table).and_then(|d| d.as_table()) {
                 push_all(out, t);
             }
@@ -242,11 +309,11 @@ pub fn collect_dep_names(doc: &toml::Table) -> Vec<String> {
     }
 
     let mut out = Vec::new();
-    push_kinds(&mut out, doc);
+    push_kinds(&mut out, doc, tables);
     if let Some(targets) = doc.get("target").and_then(|t| t.as_table()) {
         for (_cfg, spec) in targets {
             if let Some(spec) = spec.as_table() {
-                push_kinds(&mut out, spec);
+                push_kinds(&mut out, spec, tables);
             }
         }
     }
@@ -255,8 +322,25 @@ pub fn collect_dep_names(doc: &toml::Table) -> Vec<String> {
     out
 }
 
+/// Sammelt Produktions- und Build-Abhängigkeiten (`[dependencies]`, `[build-dependencies]`,
+/// inklusive `[target.*]`).
+pub fn collect_prod_dep_names(doc: &toml::Table) -> Vec<String> {
+    collect_dep_names_from_tables(doc, PROD_DEP_TABLES)
+}
+
+/// Sammelt reine Test-/Benchmark-Abhängigkeiten (`[dev-dependencies]`, inklusive `[target.*]`).
+pub fn collect_dev_dep_names(doc: &toml::Table) -> Vec<String> {
+    collect_dep_names_from_tables(doc, DEV_DEP_TABLES)
+}
+
+/// Sammelt die Paketnamen aller Abhängigkeiten eines Manifests, unabhängig von der Art.
+pub fn collect_dep_names(doc: &toml::Table) -> Vec<String> {
+    collect_dep_names_from_tables(doc, DEP_TABLES)
+}
+
 /// Liest `crates/*/Cargo.toml` und `benchmarks/*/Cargo.toml` aus dem Workspace-Root und sammelt
-/// Name und alle Abhängigkeiten. `crates/` ist Pflicht; `benchmarks/` darf fehlen.
+/// Name sowie Produktions- und Dev-Abhängigkeiten getrennt. `crates/` ist Pflicht; `benchmarks/`
+/// darf fehlen.
 pub fn load_crates(root: &Path) -> Result<Vec<Krate>, String> {
     let mut out = Vec::new();
     for parent in CRATE_PARENTS {
@@ -288,8 +372,14 @@ pub fn load_crates(root: &Path) -> Result<Vec<Krate>, String> {
                 .and_then(|n| n.as_str())
                 .ok_or_else(|| format!("{}: [package].name fehlt", manifest.display()))?
                 .to_string();
-            let deps = collect_dep_names(&doc);
-            out.push(Krate { name, dir, deps });
+            let prod_deps = collect_prod_dep_names(&doc);
+            let dev_deps = collect_dev_dep_names(&doc);
+            out.push(Krate {
+                name,
+                dir,
+                prod_deps,
+                dev_deps,
+            });
         }
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -297,6 +387,8 @@ pub fn load_crates(root: &Path) -> Result<Vec<Krate>, String> {
 }
 
 /// Prüft die Ring-Regeln. Gibt eine Liste von Verstößen zurück, leer bedeutet bestanden.
+///
+/// [`DEV_ALLOWLIST`] gilt ausschließlich für `dev_deps`, niemals für `prod_deps`.
 pub fn check_layering(crates: &[Krate]) -> Vec<String> {
     let mut violations = ausnahme_verstoesse();
     for krate in crates {
@@ -304,38 +396,49 @@ pub fn check_layering(crates: &[Krate]) -> Vec<String> {
             violations.push(format!("{}: nicht in RING_TABLE eingetragen", krate.name));
             continue;
         };
-        for dep in &krate.deps {
-            if dep == &krate.name {
-                continue; // Selbstbezug (Feature-Test-Konstrukt in Dev-Dependencies)
-            }
-            if ausnahme_gilt(&krate.name, dep) {
-                continue;
-            }
-            if my_ring == Ring::Ring0 && dep == "tokio" {
-                violations.push(format!(
-                    "Ring 0 verletzt: {} hängt von tokio ab",
-                    krate.name
-                ));
-                continue;
-            }
-            let Some(dep_ring) = ring_of(dep) else {
-                continue; // externe Crates sind hier nicht relevant
+        let mut pruefe_kanten = |deps: &[String], ist_dev: bool| {
+            let art = if ist_dev {
+                "dev-dependencies"
+            } else {
+                "dependencies"
             };
-            if my_ring == Ring::Tooling {
-                continue;
+            for dep in deps {
+                if dep == &krate.name {
+                    continue; // Selbstbezug (Feature-Test-Konstrukt in Dev-Dependencies)
+                }
+                if ausnahme_gilt(&krate.name, dep)
+                    || (ist_dev && dev_ausnahme_gilt(&krate.name, dep))
+                {
+                    continue;
+                }
+                if my_ring == Ring::Ring0 && dep == "tokio" {
+                    violations.push(format!(
+                        "Ring 0 verletzt ({art}): {} hängt von tokio ab",
+                        krate.name
+                    ));
+                    continue;
+                }
+                let Some(dep_ring) = ring_of(dep) else {
+                    continue; // externe Crates sind hier nicht relevant
+                };
+                if my_ring == Ring::Tooling {
+                    continue;
+                }
+                if dep_ring == Ring::Tooling {
+                    violations.push(format!(
+                        "{} ({:?}, {art}) hängt von Tooling-Crate {} ab",
+                        krate.name, my_ring, dep
+                    ));
+                } else if dep_ring > my_ring {
+                    violations.push(format!(
+                        "{} ({:?}, {art}) hängt von höherem Ring ab: {} ({:?})",
+                        krate.name, my_ring, dep, dep_ring
+                    ));
+                }
             }
-            if dep_ring == Ring::Tooling {
-                violations.push(format!(
-                    "{} ({:?}) hängt von Tooling-Crate {} ab",
-                    krate.name, my_ring, dep
-                ));
-            } else if dep_ring > my_ring {
-                violations.push(format!(
-                    "{} ({:?}) hängt von höherem Ring ab: {} ({:?})",
-                    krate.name, my_ring, dep, dep_ring
-                ));
-            }
-        }
+        };
+        pruefe_kanten(&krate.prod_deps, false);
+        pruefe_kanten(&krate.dev_deps, true);
     }
     violations
 }
@@ -402,15 +505,25 @@ fn check_capabilities_tables(
             .map(|arr| arr.iter().filter_map(|item| item.as_str()).collect())
             .unwrap_or_default();
 
-        for dep in &krate.deps {
-            if dep == &krate.name || ausnahme_gilt(&krate.name, dep) {
-                continue;
-            }
-            if dep.starts_with("contextra") && !allowed.contains(dep.as_str()) {
-                violations.push(format!(
-                    "{}: interne Abhängigkeit '{}' fehlt in capabilities.toml may_depend_on",
-                    krate.name, dep
-                ));
+        for (deps, ist_dev) in [(&krate.prod_deps, false), (&krate.dev_deps, true)] {
+            for dep in deps {
+                if dep == &krate.name
+                    || ausnahme_gilt(&krate.name, dep)
+                    || (ist_dev && dev_ausnahme_gilt(&krate.name, dep))
+                {
+                    continue;
+                }
+                if dep.starts_with("contextra") && !allowed.contains(dep.as_str()) {
+                    let art = if ist_dev {
+                        "dev-dependencies"
+                    } else {
+                        "dependencies"
+                    };
+                    violations.push(format!(
+                        "{}: interne Abhängigkeit '{}' ({art}) fehlt in capabilities.toml may_depend_on",
+                        krate.name, dep
+                    ));
+                }
             }
         }
 
@@ -621,12 +734,16 @@ fn enthaelt_unsafe_wort(code: &str) -> bool {
     })
 }
 
-/// `unsafe` in `tests/`, `benches/` und `examples/` der Nicht-Inseln (`DR2-15`).
-fn check_unsafe_zusatzverzeichnisse(root: &Path, krate: &Krate) -> Vec<String> {
+/// `unsafe` in `tests/`, `benches/`, `examples/` und `build.rs` einer Nicht-Insel (`DR2-15`, `B-951`).
+fn check_unsafe_zusatzverzeichnisse_pfad(root: &Path, dir: &Path, crate_name: &str) -> Vec<String> {
     let mut violations = Vec::new();
     let mut files = Vec::new();
-    for dir in UNSAFE_FREIE_ZUSATZVERZEICHNISSE {
-        collect_rs_files(&krate.dir.join(dir), &mut files);
+    for subdir in UNSAFE_FREIE_ZUSATZVERZEICHNISSE {
+        collect_rs_files(&dir.join(subdir), &mut files);
+    }
+    let build_rs = dir.join("build.rs");
+    if build_rs.is_file() {
+        files.push(build_rs);
     }
     for file in files {
         let rel = rel_pfad(root, &file);
@@ -640,9 +757,8 @@ fn check_unsafe_zusatzverzeichnisse(root: &Path, krate: &Krate) -> Vec<String> {
         for (idx, line) in strip_comments_and_strings(&text).lines().enumerate() {
             if enthaelt_unsafe_wort(line) {
                 violations.push(format!(
-                    "{rel}:{}: unsafe in Nicht-Insel {}",
+                    "{rel}:{}: unsafe in Nicht-Insel {crate_name}",
                     idx + 1,
-                    krate.name
                 ));
             }
         }
@@ -656,7 +772,11 @@ pub fn check_unsafe(root: &Path, crates: &[Krate]) -> Vec<String> {
     for krate in crates {
         let island = UNSAFE_ISLANDS.contains(&krate.name.as_str());
         if !island {
-            violations.extend(check_unsafe_zusatzverzeichnisse(root, krate));
+            violations.extend(check_unsafe_zusatzverzeichnisse_pfad(
+                root,
+                &krate.dir,
+                &krate.name,
+            ));
         }
         let lib_rs = krate.dir.join("src").join("lib.rs");
         if !island {
@@ -718,7 +838,105 @@ pub fn check_unsafe(root: &Path, crates: &[Krate]) -> Vec<String> {
             }
         }
     }
+    // Auch Abnahmetests unter `tests/e2e` sind keine Unsafe-Insel (`B-951`).
+    let e2e_dir = root.join("tests").join("e2e");
+    if e2e_dir.is_dir() {
+        violations.extend(check_unsafe_zusatzverzeichnisse_pfad(
+            root,
+            &e2e_dir,
+            "contextra-e2e",
+        ));
+        let mut src_files = Vec::new();
+        collect_rs_files(&e2e_dir.join("src"), &mut src_files);
+        for file in src_files {
+            let rel = rel_pfad(root, &file);
+            match fs::read_to_string(&file) {
+                Ok(text) => {
+                    for (idx, line) in strip_comments_and_strings(&text).lines().enumerate() {
+                        if enthaelt_unsafe_wort(line) {
+                            violations.push(format!(
+                                "{rel}:{}: unsafe in Nicht-Insel contextra-e2e",
+                                idx + 1
+                            ));
+                        }
+                    }
+                }
+                Err(e) => violations.push(format!("{rel}: nicht lesbar: {e}")),
+            }
+        }
+    }
     violations
+}
+
+/// Prüft `B-951`/`B-1060`: Die entfernte Messprobe `exp1-sst-only-probe` darf in keinem
+/// Workspace-Manifest definiert oder eingeschaltet und im Produktionscode unter `crates/*/src`
+/// nicht mehr über `cfg` referenziert werden.
+pub fn check_exp1_probe_absent(root: &Path) -> Result<Vec<String>, String> {
+    const PROBE: &str = "exp1-sst-only-probe";
+    let mut violations = Vec::new();
+    let mut manifests = Vec::new();
+    let root_manifest = root.join("Cargo.toml");
+    if root_manifest.is_file() {
+        manifests.push(root_manifest);
+    }
+    for dir in ["crates", "benchmarks", "tests", "tools"] {
+        let base = root.join(dir);
+        if !base.is_dir() {
+            continue;
+        }
+        let entries = fs::read_dir(&base).map_err(|e| format!("{dir}: {e}"))?;
+        for entry in entries {
+            let manifest = entry
+                .map_err(|e| format!("{dir}: {e}"))?
+                .path()
+                .join("Cargo.toml");
+            if manifest.is_file() {
+                manifests.push(manifest);
+            }
+        }
+    }
+    for manifest in manifests {
+        let rel = rel_pfad(root, &manifest);
+        let text = fs::read_to_string(&manifest).map_err(|e| format!("{rel}: {e}"))?;
+        for (idx, line) in text.lines().enumerate() {
+            let trimmed = line.trim();
+            if !trimmed.starts_with('#') && trimmed.contains(PROBE) {
+                violations.push(format!(
+                    "{rel}:{}: {PROBE} darf nicht definiert oder eingeschaltet werden: {trimmed}",
+                    idx + 1
+                ));
+            }
+        }
+    }
+    let crates_dir = root.join("crates");
+    if crates_dir.is_dir() {
+        let entries = fs::read_dir(&crates_dir).map_err(|e| format!("crates: {e}"))?;
+        for entry in entries {
+            let src_dir = entry
+                .map_err(|e| format!("crates: {e}"))?
+                .path()
+                .join("src");
+            if !src_dir.is_dir() {
+                continue;
+            }
+            let mut files = Vec::new();
+            collect_rs_files(&src_dir, &mut files);
+            for file in files {
+                let rel = rel_pfad(root, &file);
+                let text = fs::read_to_string(&file).map_err(|e| format!("{rel}: {e}"))?;
+                for (idx, line) in text.lines().enumerate() {
+                    let trimmed = line.trim();
+                    if !trimmed.starts_with("//") && trimmed.contains(PROBE) {
+                        violations.push(format!(
+                            "{rel}:{}: {PROBE} darf im Crate-Quellcode nicht mehr vorkommen: {trimmed}",
+                            idx + 1
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(violations)
 }
 
 /// Geschlossene Kategorienliste für `D-93` `#[expect(..., reason = "D-93/<kategorie>: ...")]`.
@@ -1481,7 +1699,17 @@ mod tests {
         Krate {
             name: name.to_string(),
             dir: PathBuf::from("/nonexistent"),
-            deps: deps.iter().map(|d| d.to_string()).collect(),
+            prod_deps: deps.iter().map(|d| d.to_string()).collect(),
+            dev_deps: Vec::new(),
+        }
+    }
+
+    fn krate_mit_dev(name: &str, prod_deps: &[&str], dev_deps: &[&str]) -> Krate {
+        Krate {
+            name: name.to_string(),
+            dir: PathBuf::from("/nonexistent"),
+            prod_deps: prod_deps.iter().map(|d| d.to_string()).collect(),
+            dev_deps: dev_deps.iter().map(|d| d.to_string()).collect(),
         }
     }
 
@@ -1580,6 +1808,101 @@ mod tests {
         for want in ["a", "contextra-testkit", "b", "c", "contextra-engine"] {
             assert!(deps.iter().any(|d| d == want), "{want} fehlt in {deps:?}");
         }
+        let prod = collect_prod_dep_names(&doc);
+        let dev = collect_dev_dep_names(&doc);
+        assert_eq!(prod, vec!["a", "b", "c"]);
+        assert_eq!(dev, vec!["contextra-engine", "contextra-testkit"]);
+    }
+
+    #[test]
+    fn dev_ausnahme_schaltet_keine_produktionskante_frei() -> Result<(), String> {
+        // R-12 (B-1212): Steht eine DEV_ALLOWLIST-Kante in `[dependencies]`, muss das Gate rot sein.
+        let prod_tokio = check_layering(&[krate_mit_dev("contextra-crypto", &["tokio"], &[])]);
+        assert_eq!(prod_tokio.len(), 1, "{prod_tokio:?}");
+
+        let prod_testkit = check_layering(&[krate_mit_dev(
+            "contextra-store",
+            &["contextra-testkit"],
+            &[],
+        )]);
+        assert_eq!(prod_testkit.len(), 1, "{prod_testkit:?}");
+
+        // Als reine `[dev-dependencies]` sind beide über DEV_ALLOWLIST zulässig.
+        assert!(check_layering(&[krate_mit_dev("contextra-crypto", &[], &["tokio"])]).is_empty());
+        assert!(check_layering(&[krate_mit_dev(
+            "contextra-store",
+            &[],
+            &["contextra-testkit"]
+        )])
+        .is_empty());
+
+        // Auch in capabilities.toml darf DEV_ALLOWLIST keine Produktionskante verdecken.
+        let caps: toml::Table = r#"
+[crates.contextra-vector]
+unsafe_island = false
+may_depend_on = ["contextra-ports", "contextra-simd", "contextra-types"]
+"#
+        .parse()
+        .map_err(|e| format!("TOML parse: {e}"))?;
+        let members = BTreeSet::from(["crates/contextra-vector".to_string()]);
+        let prod_sys = [Krate {
+            name: "contextra-vector".to_string(),
+            dir: PathBuf::from("/ws/crates/contextra-vector"),
+            prod_deps: vec!["contextra-sys".to_string()],
+            dev_deps: Vec::new(),
+        }];
+        let v_prod = check_capabilities_tables(&caps, &members, Path::new("/ws"), &prod_sys)?;
+        assert_eq!(v_prod.len(), 1, "{v_prod:?}");
+
+        let dev_sys = [Krate {
+            name: "contextra-vector".to_string(),
+            dir: PathBuf::from("/ws/crates/contextra-vector"),
+            prod_deps: Vec::new(),
+            dev_deps: vec!["contextra-sys".to_string()],
+        }];
+        let v_dev = check_capabilities_tables(&caps, &members, Path::new("/ws"), &dev_sys)?;
+        assert!(v_dev.is_empty(), "{v_dev:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn dev_allowlist_erkennt_veraltete_doppelte_und_unbegruendete_eintraege() {
+        const VERALTET: DevAusnahme = DevAusnahme {
+            von: "contextra-vector",
+            nach: "tokio",
+            grund: "alter eintrag",
+        };
+        const DOPPELT: DevAusnahme = DevAusnahme {
+            von: "contextra-vector",
+            nach: "contextra-sys",
+            grund: "ok",
+        };
+        const OHNE_GRUND: DevAusnahme = DevAusnahme {
+            von: "contextra-crypto",
+            nach: "tokio",
+            grund: "   ",
+        };
+        let crates = [
+            krate_mit_dev("contextra-vector", &[], &["contextra-sys"]),
+            krate_mit_dev("contextra-crypto", &["tokio"], &["tokio"]),
+        ];
+        let v = check_dev_allowlist(&crates, &[VERALTET, DOPPELT, DOPPELT, OHNE_GRUND]);
+        assert!(
+            v.iter().any(|m| m.contains("kein Treffer mehr")),
+            "veralteter Eintrag nicht erkannt: {v:?}"
+        );
+        assert!(
+            v.iter().any(|m| m.contains("doppelter Eintrag")),
+            "doppelter Eintrag nicht erkannt: {v:?}"
+        );
+        assert!(
+            v.iter().any(|m| m.contains("Begründung fehlt")),
+            "fehlende Begründung nicht erkannt: {v:?}"
+        );
+        assert!(
+            v.iter().any(|m| m.contains("Produktionsabhängigkeiten")),
+            "Produktionskante nicht erkannt: {v:?}"
+        );
     }
 
     #[test]
@@ -1602,8 +1925,8 @@ mod tests {
         let crates = load_crates(&root)?;
         let _ = fs::remove_dir_all(&root);
         let b1 = crates.iter().find(|k| k.name == "b1").ok_or("b1 fehlt")?;
-        if !b1.deps.iter().any(|d| d == "x") {
-            return Err(format!("dev-dep x fehlt: {:?}", b1.deps));
+        if !b1.dev_deps.iter().any(|d| d == "x") {
+            return Err(format!("dev-dep x fehlt: {:?}", b1.dev_deps));
         }
         if !crates.iter().any(|k| k.name == "c1") {
             return Err("c1 fehlt".into());
@@ -1643,6 +1966,8 @@ mod tests {
         write("crates/c1/tests/a.rs", "fn f() {\n    unsafe { g() }\n}\n")?;
         write("crates/c1/benches/sub/b.rs", "unsafe impl Send for X {}\n")?;
         write("crates/c1/examples/c.rs", "unsafe extern \"C\" {}\n")?;
+        write("crates/c1/build.rs", "fn main() { unsafe { g() } }\n")?;
+        write("tests/e2e/tests/e.rs", "fn t() { unsafe { g() } }\n")?;
         write(
             "crates/c1/tests/ok.rs",
             "#![allow(unsafe_code)]\n// unsafe { g() }\nconst S: &str = \"unsafe {\";\n",
@@ -1654,7 +1979,55 @@ mod tests {
 
         let v = check_unsafe(&root, &load_crates(&root)?);
         fs::remove_dir_all(&root).map_err(|e| e.to_string())?;
-        for erwartet in ["tests/a.rs:2:", "benches/sub/b.rs:1:", "examples/c.rs:1:"] {
+        for erwartet in [
+            "tests/a.rs:2:",
+            "benches/sub/b.rs:1:",
+            "examples/c.rs:1:",
+            "crates/c1/build.rs:1:",
+            "tests/e2e/tests/e.rs:1:",
+        ] {
+            assert!(v.iter().any(|m| m.contains(erwartet)), "{erwartet}: {v:?}");
+        }
+        assert_eq!(v.len(), 5, "{v:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn b951_exp1_probe_gate_erkennt_verstoesse() -> Result<(), String> {
+        let root = std::env::temp_dir().join(format!("arch-exp1-{}", std::process::id()));
+        if root.exists() {
+            fs::remove_dir_all(&root).map_err(|e| e.to_string())?;
+        }
+        let write = |rel: &str, text: &str| -> Result<(), String> {
+            let path = root.join(rel);
+            let parent = path.parent().ok_or("Pfad ohne Elternverzeichnis")?;
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            fs::write(path, text).map_err(|e| e.to_string())
+        };
+        write(
+            "Cargo.toml",
+            "# exp1-sst-only-probe im Kommentar ist erlaubt\n[workspace]\n",
+        )?;
+        write(
+            "crates/c1/Cargo.toml",
+            "[package]\nname = \"c1\"\n[features]\nexp1-sst-only-probe = []\n",
+        )?;
+        write(
+            "crates/c1/src/lib.rs",
+            "// exp1-sst-only-probe\n#[cfg(feature = \"exp1-sst-only-probe\")]\nfn f() {}\n",
+        )?;
+        write(
+            "tests/e2e/Cargo.toml",
+            "[package]\nname = \"e2e\"\n[dependencies]\nc1 = { features = [\"exp1-sst-only-probe\"] }\n",
+        )?;
+
+        let v = check_exp1_probe_absent(&root)?;
+        fs::remove_dir_all(&root).map_err(|e| e.to_string())?;
+        for erwartet in [
+            "crates/c1/Cargo.toml:4:",
+            "crates/c1/src/lib.rs:2:",
+            "tests/e2e/Cargo.toml:4:",
+        ] {
             assert!(v.iter().any(|m| m.contains(erwartet)), "{erwartet}: {v:?}");
         }
         assert_eq!(v.len(), 3, "{v:?}");
@@ -1718,7 +2091,8 @@ may_depend_on = []
         let crates = [Krate {
             name: "contextra-types".to_string(),
             dir: PathBuf::from("/ws/crates/contextra-types"),
-            deps: vec!["contextra-store".to_string()],
+            prod_deps: vec!["contextra-store".to_string()],
+            dev_deps: Vec::new(),
         }];
         let v = check_capabilities_tables(&caps, &members, Path::new("/ws"), &crates)?;
         assert_eq!(v.len(), 1, "{v:?}");

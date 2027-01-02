@@ -2,9 +2,10 @@
 //! Prüfungen in keiner Pipeline laufen (Spezifikation N1).
 
 use contextra_arch_tests::{
-    check_capabilities, check_d93_expect_reasons, check_d94_seq_rules, check_layering,
-    check_osrng_allowlist, check_store_env_injection, check_sync_ausserhalb_sys, check_unsafe,
-    load_crates, OSRNG_ALLOWLIST, SYNC_AUSNAHMEN,
+    check_capabilities, check_d93_expect_reasons, check_d94_seq_rules, check_dev_allowlist,
+    check_exp1_probe_absent, check_layering, check_osrng_allowlist, check_store_env_injection,
+    check_sync_ausserhalb_sys, check_unsafe, load_crates, DEV_ALLOWLIST, OSRNG_ALLOWLIST,
+    SYNC_AUSNAHMEN,
 };
 use std::path::PathBuf;
 
@@ -21,6 +22,18 @@ fn ring_regeln_gelten() -> Result<(), String> {
     assert!(
         violations.is_empty(),
         "Ring-Verstöße:\n{}",
+        violations.join("\n")
+    );
+    Ok(())
+}
+
+#[test]
+fn dev_allowlist_ist_aktuell_und_begruendet() -> Result<(), String> {
+    let crates = load_crates(&workspace_root())?;
+    let violations = check_dev_allowlist(&crates, DEV_ALLOWLIST);
+    assert!(
+        violations.is_empty(),
+        "DEV_ALLOWLIST-Verstöße (B-1212):\n{}",
         violations.join("\n")
     );
     Ok(())
@@ -393,35 +406,16 @@ fn engine_hat_keinen_zweiten_tokenizer() {
     );
 }
 
-/// `B-1060`: Die Messprobe `exp1-sst-only-probe` wurde entfernt und darf in keinem Manifest
-/// mehr definiert oder eingeschaltet werden.
+/// `B-951` / `B-1060`: Die Messprobe `exp1-sst-only-probe` wurde entfernt und darf in keinem
+/// Workspace-Manifest definiert oder eingeschaltet und im Crate-Quellcode nicht mehr
+/// referenziert werden.
 #[test]
 fn b1060_messprobe_wird_nirgends_eingeschaltet() -> Result<(), String> {
-    const PROBE: &str = "exp1-sst-only-probe";
-    let root = workspace_root();
-    let mut manifests = vec![root.join("Cargo.toml")];
-    for dir in ["crates", "benchmarks"] {
-        let entries = std::fs::read_dir(root.join(dir)).map_err(|e| format!("{dir}: {e}"))?;
-        for entry in entries {
-            let manifest = entry
-                .map_err(|e| format!("{dir}: {e}"))?
-                .path()
-                .join("Cargo.toml");
-            if manifest.exists() {
-                manifests.push(manifest);
-            }
-        }
-    }
-    for manifest in manifests {
-        let text = std::fs::read_to_string(&manifest)
-            .map_err(|e| format!("{}: {e}", manifest.display()))?;
-        for line in text.lines().map(str::trim) {
-            assert!(
-                line.starts_with('#') || !line.contains(PROBE),
-                "{}: {PROBE} darf nicht mehr definiert oder eingeschaltet werden: {line}",
-                manifest.display()
-            );
-        }
-    }
+    let violations = check_exp1_probe_absent(&workspace_root())?;
+    assert!(
+        violations.is_empty(),
+        "exp1-sst-only-probe Verstöße (B-951/B-1060):\n{}",
+        violations.join("\n")
+    );
     Ok(())
 }

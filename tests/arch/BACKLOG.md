@@ -10,9 +10,8 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 
 | ID | Prio | Aufgabe | Wartet auf | Grundlage | Evidenz |
 | --- | --- | --- | --- | --- | --- |
-| `B-955` | P2 | **Gate für Module (`D-248`):** Ohne Feature gelangt keine Abhängigkeit eines Moduls in den Build der Fassade; der Kern hängt von keinem Modul ab. Rot: probeweise eingetragene Kante lässt das Gate scheitern. Test: `tools/cc/iso.sh cargo test -p contextra-arch-tests --locked`. | — | `D-248` | Soll |
 | `B-950` | P2 | `RankedMutex`/`LockScope`-Gate für alle `Mutex`/`RwLock` im Produktionscode (`R-5`) und CRA-SBOM-Prüfung (`R-7`). Die Lints `await_holding_*` und `string_slice` stehen seit 2026-12-23 workspace-weit im `-F`-Gate. | — | `D-203`, `D-204`, `D-207` | Soll |
-| `B-951` | P2 | Alle Test-`unsafe` außerhalb der Inseln entfernen; `exp1-sst-only-probe` nie im Release-Build; `csg2` nach `B-1200` im Produktionscode gesperrt. Jede Regel einmal rot zeigen (`R-12`). | — | `D-241` | Soll |
+| `B-951` | P2 | **Rest nach `B-1200`:** `csg2` im Produktionscode sperren (mit `R-12`-Rot-Probe). Erledigt: 0 Test-`unsafe` außerhalb der Inseln (inkl. `build.rs` und `tests/e2e` abgesichert) sowie `exp1-sst-only-probe` über alle Workspace-Manifeste und `crates/*/src` gesperrt. | `B-1200` | `D-241` | Verifiziert |
 
 ## Spezifikationen
 
@@ -25,6 +24,8 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 
 - Ring- und Kantenregeln kommen aus `capabilities.toml`, nicht aus dem Testcode.
 - Jedes neue Gate einmal absichtlich rot prüfen (`R-12`).
+- **`B-1212` (erledigt):** `ALLOWLIST` (befristete Produktionsausnahmen) ist leer; dauerhafte Test-Dev-Dependency-Ausnahmen stehen getrennt in `DEV_ALLOWLIST` (`src/lib.rs`), wirken niemals auf `[dependencies]`/`[build-dependencies]` und werden über `dev_allowlist_ist_aktuell_und_begruendet` auf Veraltung/Doppelung geprüft. Hinweis: `contextra-vector -> tokio` steht nur noch in `crates/contextra-vector/Cargo.toml` `[dev-dependencies]` (im Code ungenutzt); sobald dort entfernt, erzwingt die Ratsche das Streichen aus `DEV_ALLOWLIST`.
+- **`B-955` (erledigt):** `tests/module_features.rs` entdeckt optionale `D-248`-Module dynamisch aus `capabilities.toml` (Ring 2 außer `contextra-ingest`/`contextra-infer-http`) und `crates/contextra/Cargo.toml`, prüft Kern-Freiheit (Ring 0/1/3 direkt, `dev-dependencies`, transitiv und `capabilities.toml`) sowie den aufgelösten Default-Build von `contextra` via `cargo tree --locked --offline`.
 - `pub fn`-Gate (`B-952`, `src/public_api_ast.rs`, `tests/public_api_gate.rs`, nur `contextra-vector`): zählt erreichbare `pub fn` auf dem `syn`-Baum, Trait-Methoden und `cfg(test)` nicht; nicht Auflösbares ist ein Fehler. Stand 87 Standard, 8 Opt-in, ohne Spielraum; Anheben nur mit Nutzer außerhalb des Crates. Der Nightly-Job `nightly-public-api` in `ci.yml` ist angelegt (nie gelaufen, Ungeprüft).
 - `tests/text_kern.rs` (`B-405`): `contextra-text` bleibt ohne `async` und `tokio`.
 - `await_holding_lock`, `await_holding_refcell_ref` und `string_slice` stehen mit `-F` in `gate.sh lint` und `ci.yml`. Hinter Features liegender Code (store `fault-injection`, simd `simd-avx512`) sieht diesen Lauf nicht.
