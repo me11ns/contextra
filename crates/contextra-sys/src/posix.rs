@@ -11,9 +11,11 @@
 //! ## Ring-Zugehörigkeit und Zweck
 //! - **Ring 0 (Kern / Unsafe-Insel):** FFI-Aufrufe (Schnittstelle zum Betriebssystem) für
 //!   Prozessgrenzen: FD-Limit (`ensure_fd_limit`, `set_fd_limit`), damit LSM-Speicher und
-//!   Vektorindex nicht an `EMFILE` scheitern, und freier Platz ([`available_space`]).
+//!   Vektorindex nicht an `EMFILE` scheitern, freier Platz ([`available_space`]),
+//!   Hardlink-Anzahl ([`hard_link_count`]), effektive Benutzer-ID ([`effective_uid`]) sowie
+//!   nicht-blockierendes Öffnen ohne Symlink-Verfolgung ([`open_readonly_nofollow_nonblock`]).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 // ANCHOR[contextra-sys:POSIX-ENSURE-FD-001]
 /// Stellt sicher, dass das weiche Limit für offene Dateideskriptoren (`RLIMIT_NOFILE`) mindestens
@@ -195,6 +197,121 @@ pub fn hard_link_count(path: &Path) -> std::io::Result<u64> {
     }
 }
 
+/// Effektive Benutzer-ID (`geteuid`) des aktuellen Prozesses (`B-221`).
+///
+/// # Errors
+/// [`std::io::ErrorKind::Unsupported`] auf Nicht-Unix-Plattformen; [`std::io::ErrorKind::InvalidData`],
+/// falls die plattformspezifische `uid_t` nicht in `u32` passt.
+pub fn effective_uid() -> std::io::Result<u32> {
+    #[cfg(unix)]
+    {
+        // SAFETY: `libc::geteuid` ist ein nebenwirkungsfreier POSIX-Systemaufruf ohne
+        // Zeigerargumente, der stets die effektive Benutzer-ID des Prozesses liefert.
+        let uid = unsafe { libc::geteuid() };
+        #[allow(clippy::useless_conversion, clippy::unnecessary_fallible_conversions)]
+        u32::try_from(uid).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "effektive UID passt nicht in u32",
+            )
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "effective_uid nur unter Unix unterstützt",
+        ))
+    }
+}
+
+/// Fehler beim nicht-blockierenden Öffnen ohne Symlink-Verfolgung (`B-221`).
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum OpenNoFollowError {
+    /// Der Pfad endet auf einem symbolischen Link oder enthält eine Symlink-Schleife (`ELOOP`).
+    #[error("Pfad ist ein symbolischer Link: {path}")]
+    Symlink {
+        /// Angefragter Pfad.
+        path: PathBuf,
+    },
+    /// Ein sonstiger Betriebssystemfehler beim Öffnen (einschließlich `Unsupported` außerhalb Unix).
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+impl From<OpenNoFollowError> for std::io::Error {
+    fn from(err: OpenNoFollowError) -> Self {
+        match err {
+            OpenNoFollowError::Symlink { path } => std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("Pfad ist ein symbolischer Link: {}", path.display()),
+            ),
+            OpenNoFollowError::Io(io_err) => io_err,
+        }
+    }
+}
+
+#[cfg(unix)]
+fn is_nofollow_symlink_errno(errno: i32) -> bool {
+    #[cfg(target_os = "freebsd")]
+    if errno == libc::EMLINK {
+        return true;
+    }
+    #[cfg(target_os = "netbsd")]
+    if errno == libc::EFTYPE {
+        return true;
+    }
+    errno == libc::ELOOP
+}
+
+/// Öffnet `path` nur lesend ohne Blockieren (`O_NONBLOCK`), mit `O_CLOEXEC` und ohne einem
+/// symbolischen Link als letzter Pfadkomponente zu folgen (`O_NOFOLLOW`) (`B-221`).
+///
+/// Typ (z. B. reguläre Datei statt FIFO), Zugriffsrechte und Eigentümer prüft der Aufrufer
+/// anschließend am geöffneten Dateideskriptor.
+///
+/// # Errors
+/// - [`OpenNoFollowError::Symlink`], wenn `path` ein symbolischer Link ist oder eine
+///   Symlink-Schleife enthält.
+/// - [`OpenNoFollowError::Io`] für alle übrigen Betriebssystemfehler.
+#[cfg(unix)]
+pub fn open_readonly_nofollow_nonblock(
+    path: &Path,
+) -> std::result::Result<std::fs::File, OpenNoFollowError> {
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+    {
+        Ok(file) => Ok(file),
+        Err(err) if err.raw_os_error().is_some_and(is_nofollow_symlink_errno) => {
+            Err(OpenNoFollowError::Symlink {
+                path: path.to_path_buf(),
+            })
+        }
+        Err(err) => Err(OpenNoFollowError::Io(err)),
+    }
+}
+
+/// Nicht-Unix-Fallback: Öffnen mit `O_NOFOLLOW`/`O_NONBLOCK`/`O_CLOEXEC` wird nur unter Unix
+/// unterstützt (`B-221`).
+///
+/// # Errors
+/// Liefert stets [`OpenNoFollowError::Io`] mit [`std::io::ErrorKind::Unsupported`].
+#[cfg(not(unix))]
+pub fn open_readonly_nofollow_nonblock(
+    _path: &Path,
+) -> std::result::Result<std::fs::File, OpenNoFollowError> {
+    Err(OpenNoFollowError::Io(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "open_readonly_nofollow_nonblock nur unter Unix unterstützt",
+    )))
+}
+
 /// Läuft ein Prozess mit dieser PID? `EPERM` heißt: ja, er gehört einem anderen Benutzer.
 #[cfg(target_os = "linux")]
 pub(crate) fn process_is_alive(pid: u32) -> bool {
@@ -224,5 +341,131 @@ mod tests {
         assert_eq!(hard_link_count(&erste).unwrap(), 2);
         let fehlt = hard_link_count(&dir.path().join("fehlt")).unwrap_err();
         assert_eq!(fehlt.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(miri, ignore = "requires OS geteuid and filesystem")]
+    fn effective_uid_entspricht_dateieigentuemer() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pfad = dir.path().join("probe");
+        std::fs::write(&pfad, b"ok").unwrap();
+        let meta = std::fs::metadata(&pfad).unwrap();
+        assert_eq!(effective_uid().unwrap(), meta.uid());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(miri, ignore = "requires OS open and fcntl")]
+    fn open_readonly_nofollow_nonblock_liest_datei_und_setzt_flags() {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pfad = dir.path().join("cred.txt");
+        std::fs::write(&pfad, b"geheimnis-inhalt").unwrap();
+
+        let mut file = open_readonly_nofollow_nonblock(&pfad).unwrap();
+        let raw_fd = file.as_raw_fd();
+
+        // SAFETY: `raw_fd` ist ein geöffneter Deskriptor von `file`; `F_GETFD` nimmt keine weiteren Argumente.
+        let fd_flags = unsafe { libc::fcntl(raw_fd, libc::F_GETFD) };
+        assert!(fd_flags >= 0);
+        assert_ne!(
+            fd_flags & libc::FD_CLOEXEC,
+            0,
+            "FD_CLOEXEC muss gesetzt sein"
+        );
+
+        // SAFETY: `raw_fd` ist ein geöffneter Deskriptor von `file`; `F_GETFL` nimmt keine weiteren Argumente.
+        let fl_flags = unsafe { libc::fcntl(raw_fd, libc::F_GETFL) };
+        assert!(fl_flags >= 0);
+        assert_eq!(
+            fl_flags & libc::O_ACCMODE,
+            libc::O_RDONLY,
+            "Datei muss nur lesend geöffnet sein"
+        );
+        assert_ne!(
+            fl_flags & libc::O_NONBLOCK,
+            0,
+            "O_NONBLOCK muss gesetzt sein"
+        );
+
+        let mut buf = Vec::new();
+        file.read_to_end(&mut buf).unwrap();
+        assert_eq!(buf, b"geheimnis-inhalt");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(miri, ignore = "requires OS symlink")]
+    fn open_readonly_nofollow_nonblock_lehnt_symlink_als_eigenen_fehler_ab() {
+        let dir = tempfile::tempdir().unwrap();
+        let ziel = dir.path().join("ziel");
+        std::fs::write(&ziel, b"daten").unwrap();
+
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&ziel, &link).unwrap();
+        let fehler = open_readonly_nofollow_nonblock(&link).unwrap_err();
+        assert!(
+            matches!(fehler, OpenNoFollowError::Symlink { ref path } if path == &link),
+            "erwartet Symlink-Fehler, erhalten: {fehler:?}"
+        );
+
+        // Auch ein hängender Symlink muss als Symlink-Fehler (nicht NotFound) abgewiesen werden.
+        let haengend = dir.path().join("haengend");
+        std::os::unix::fs::symlink(dir.path().join("existiert-nicht"), &haengend).unwrap();
+        let fehler = open_readonly_nofollow_nonblock(&haengend).unwrap_err();
+        assert!(
+            matches!(fehler, OpenNoFollowError::Symlink { ref path } if path == &haengend),
+            "erwartet Symlink-Fehler bei hängendem Link, erhalten: {fehler:?}"
+        );
+
+        let fehlt = dir.path().join("fehlt");
+        let fehler = open_readonly_nofollow_nonblock(&fehlt).unwrap_err();
+        assert!(
+            matches!(fehler, OpenNoFollowError::Io(ref e) if e.kind() == std::io::ErrorKind::NotFound),
+            "erwartet NotFound, erhalten: {fehler:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(miri, ignore = "requires OS mkfifo")]
+    fn open_readonly_nofollow_nonblock_blockiert_nicht_bei_fifo() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::FileTypeExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe");
+        let fifo_c = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `fifo_c` ist ein gültiger nullterminierter Pfad.
+        let rc = unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) };
+        assert_eq!(
+            rc,
+            0,
+            "mkfifo fehlgeschlagen: {}",
+            std::io::Error::last_os_error()
+        );
+
+        // Ohne Schreiber würde ein blockierendes `open` hier hängen bleiben.
+        let file = open_readonly_nofollow_nonblock(&fifo).unwrap();
+        assert!(file.metadata().unwrap().file_type().is_fifo());
+    }
+
+    #[test]
+    fn open_nofollow_error_wandelt_in_io_error() {
+        let symlink_io: std::io::Error = OpenNoFollowError::Symlink {
+            path: PathBuf::from("/tmp/link"),
+        }
+        .into();
+        assert_eq!(symlink_io.kind(), std::io::ErrorKind::InvalidInput);
+
+        let not_found_io: std::io::Error =
+            OpenNoFollowError::Io(std::io::ErrorKind::NotFound.into()).into();
+        assert_eq!(not_found_io.kind(), std::io::ErrorKind::NotFound);
     }
 }

@@ -14,8 +14,7 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 | `B-200` | P4 | Windows- und macOS-Pfade sind gebaut, aber nie ausgeführt worden. Befunde aus dem CI-Lauf von `B-33` hier beheben (Tier-2-CI ab erstem Windows-Pilot / 1.2). Dazu gehört die nur übersetzte Win32-Fehlerabbildung in `acl_win32.rs` (`B-216`, `6754691b3`). | `B-33` | `R-4`, `D-195` | Ungeprüft |
 | `B-208` | P4 | Nach 1.0: `statfs`/`statvfs`, `rlimit`, `fadvise`, `fallocate`, `pwritev2`, `clock_gettime` über `rustix` statt `libc`. `STATX_WRITE_ATOMIC` (`capabilities.rs`) fehlt auch in `rustix` 1.1.7 und bleibt eigen; macOS-Verhalten vorher prüfen. | — | `R-2` | Statisch geprüft |
 | `B-219` | P3 | Nicht gegen das Betriebssystem geprüft: gescheitertes `fsync` mit `EIO`/`ENOSPC` (nur Thread-Injektion in `durability.rs` und `EINVAL` auf Pipe; braucht dm-flakey, also root) und `EINTR` (nur Attrappe für `lies_bis_dateiende`). `ENOSPC` in `fallocate_reserve`, `preallocate`, `pwrite_dsync_aligned` und `probe` deckt `tests/voller_datentraeger.rs` auf echtem `tmpfs` ab; der Test läuft nur mit `-- --ignored` (braucht `unshare -rm`, auf Ubuntu-CI gesperrt). | Testumgebung | `R-4` | Verifiziert |
-| `B-220` | P3 | Ohne Produktnutzer, aber behalten (Ziel 1.0): `boot_id`/`boot_sample`/`boottime_nanos` (`B-151`, `D-202`); `write_all_durable` (`fsync`-Weg; nur Tests, Bench, Beispiel, der Store schreibt über `Vfs` und `durable::sync_file_*`); `ensure_fd_limit`/`set_fd_limit` (Tests und Bench anderer Crates); `pwritev2_dsync`, `fallocate_write_zeroes` (nur `probe`); `preallocate`, `pwrite_dsync_aligned` (bis der Store sie nutzt, `B-599g`). | `B-151`, `B-599g` | `D-207` | Statisch geprüft |
-| `B-221` | P3 | Für `contextra-crypto` (`B-321`): effektive UID und Öffnen ohne Symlink-Folge und ohne Blockieren (`O_NOFOLLOW`, `O_NONBLOCK`, `O_CLOEXEC`, Symlink als eigener Fehler) anbieten; danach entfällt dort `rustix`. | — | Audit 2026-12-28 | Statisch geprüft |
+| `B-220` | P3 | Ohne Produktnutzer, aber behalten (Ziel 1.0): `boot_id`/`boot_sample`/`boottime_nanos` (`B-151`, `D-202`); `write_all_durable` (`fsync`-Weg; nur Tests, Bench, Beispiel, der Store schreibt über `Vfs` und `durable::sync_file_*`); `ensure_fd_limit`/`set_fd_limit` (Tests und Bench anderer Crates); `pwritev2_dsync`, `fallocate_write_zeroes` (nur `probe`); `preallocate`, `pwrite_dsync_aligned` (bis der Store sie nutzt, `B-599g`); `effective_uid`, `open_readonly_nofollow_nonblock` (`B-221`, bis `contextra-crypto` `B-321` umstellt). | `B-151`, `B-599g`, `B-321` | `D-207` | Statisch geprüft |
 
 ## Stand der Durchsicht vom 2026-12-26 (`B-209` bis `B-217`)
 
@@ -42,6 +41,9 @@ Offene Arbeit dieses Crates (`D-194`). Regeln und Verträge über mehrere Crates
 - **Abgrenzung.** Die Bewertung der Schreibverstärkung gehört in den Messpfad (`EXP-1`/`EXP-2`), nicht in `doctor`; hier entstehen nur die Rohwerte. `/proc/self/io write_bytes` ist als alleinige Quelle **unzulässig** (`SPEC` §5.4).
 
 ## Wissen für Änderungen
+
+- `B-221` erledigt: `posix::effective_uid` (`geteuid`, `Unsupported` außerhalb Unix) und `posix::open_readonly_nofollow_nonblock` (`O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC`, `OpenNoFollowError::Symlink` bei `ELOOP`/`EMLINK`/`EFTYPE`, `Unsupported` außerhalb Unix) stehen bereit und entblocken `B-321` in `contextra-crypto`.
+- `direct_io`: Modultests ausgelagert nach `src/direct_io_tests.rs` (Dateigrößen-Ratsche).
 
 - `classify_filesystem`: Der Cloud-Sync-Ordnername schlägt auch `overlayfs` und `tmpfs`; bis 2026-12-25 galt ein `Dropbox`-Pfad im Container als `OverlayFs` und wurde nur gewarnt.
 

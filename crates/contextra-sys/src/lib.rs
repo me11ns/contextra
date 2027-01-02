@@ -72,7 +72,10 @@ pub use error::{Error, Result};
 pub use fsclass::{classify_filesystem, SysFsClass};
 pub use hardware_diag::{diagnose_storage_env, StorageEnvReport, StorageHint};
 pub use memory::physical_memory_bytes;
-pub use posix::{available_space, ensure_fd_limit, hard_link_count, set_fd_limit};
+pub use posix::{
+    available_space, effective_uid, ensure_fd_limit, hard_link_count,
+    open_readonly_nofollow_nonblock, set_fd_limit, OpenNoFollowError,
+};
 pub use random::fill_random_bytes;
 pub use vault::{
     LockedRegion, SysVaultError, VaultLockStatus, VaultPinPolicy, MAX_LOCKED_VAULT_BYTES,
